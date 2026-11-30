@@ -715,7 +715,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read email delivery metadata, addresses and attachment details */
+        /** Read email delivery metadata, addresses, attachments and entity references */
         get: operations["admin_get_email"];
         put?: never;
         post?: never;
@@ -1231,6 +1231,11 @@ export interface components {
             fileName: string;
             fileSize: number;
         };
+        AdminGetEmailReferencesItem: {
+            entityType: string;
+            entityId: string;
+            relationship: string;
+        };
         AdminGetEmailResponse: {
             id: string;
             subject: string;
@@ -1244,6 +1249,7 @@ export interface components {
             bodyLength: number;
             addresses: components["schemas"]["AdminGetEmailAddressesItem"][];
             attachments: components["schemas"]["AdminGetEmailAttachmentsItem"][];
+            references: components["schemas"]["AdminGetEmailReferencesItem"][];
         };
         AdminListUsersItemsItem: {
             id: string;

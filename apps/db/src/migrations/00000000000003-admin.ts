@@ -325,6 +325,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         bodyLength: odbType.number(),
         addresses: odbType.resultset(),
         attachments: odbType.resultset(),
+        references: odbType.resultset(),
       },
     },
     ({
@@ -342,6 +343,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         bodyLength,
         addresses,
         attachments,
+        references,
       },
       body,
     }) => {
@@ -400,6 +402,16 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
           .where(cond.eq(attachment.idEmail, id))
           .orderBy(attachment.idStorage),
       )
+      body.openFor(
+        references,
+        odbQuery()
+          .selectFrom(emailsRefs)
+          .select([emailsRefs.entityType, emailsRefs.entityId, emailsRefs.relationship])
+          .where(cond.eq(emailsRefs.idEmail, id))
+          .orderBy(emailsRefs.entityType)
+          .orderBy(emailsRefs.entityId)
+          .orderBy(emailsRefs.relationship),
+      )
       body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_EMAIL_NOT_FOUND'))
     },
   )
@@ -409,7 +421,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     basePath: '/admin',
     method: 'GET',
     path: '/emails/:id',
-    summary: 'Read email delivery metadata, addresses and attachment details',
+    summary: 'Read email delivery metadata, addresses, attachments and entity references',
     uri: { id: getEmail.parameters.id },
     response: {
       id: getEmail.parameters.emailId,
@@ -424,6 +436,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       bodyLength: getEmail.parameters.bodyLength,
       addresses: getEmail.parameters.addresses,
       attachments: getEmail.parameters.attachments,
+      references: getEmail.parameters.references,
     },
   })
 

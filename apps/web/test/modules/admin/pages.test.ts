@@ -673,6 +673,10 @@ describe('admin page metadata', () => {
           { addrType: 'Bcc', addrAddr: 'bcc@example.test', addrName: null },
         ],
         attachments: [{ fileName: 'receipt.pdf', fileSize: 1234 }],
+        references: [
+          { entityType: 'auth.user', entityId: user.id, relationship: 'recipient' },
+          { entityType: 'sales.order', entityId: 'order-123', relationship: 'subject' },
+        ],
       }
       get.mockResolvedValueOnce({
         data: email,
@@ -696,7 +700,7 @@ describe('admin page metadata', () => {
       expect(refetchTable).not.toHaveBeenCalled()
     })
 
-    it('shows an empty attachment list for messages without attachments', async () => {
+    it('shows empty attachment and reference lists when neither exists', async () => {
       const { wrapper } = await setup('emails')
       get.mockResolvedValueOnce({
         data: {
@@ -712,6 +716,7 @@ describe('admin page metadata', () => {
           bodyLength: 0,
           addresses: [],
           attachments: [],
+          references: [],
         },
         error: null,
         status: 200,
@@ -722,6 +727,7 @@ describe('admin page metadata', () => {
       expect(wrapper.findComponent(jsonViewer).props('data')).toMatchObject({
         bodyLength: 0,
         attachments: [],
+        references: [],
       })
     })
 

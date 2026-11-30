@@ -222,10 +222,12 @@ change does not change the association; emails without references are excluded.
 The admin list API also accepts the optional `recipient` query parameter for
 an exact address match, independently of the substring `address` filter.
 Its Details action opens a scrollable JSON dialog with delivery metadata, all
-addresses (including Bcc), attachment names and sizes in bytes, and the HTML
+addresses (including Bcc), attachment names and sizes in bytes, entity references, and the HTML
 body length as measured by Oracle's `DBMS_LOB.GETLENGTH` for a CLOB. The admin
 `GET /admin/emails/:id` response is that same metadata object, with `addresses`
-and `attachments` arrays. Missing emails return 404. The API does not return
+`attachments`, and `references` arrays. Each reference contains `entityType`,
+`entityId`, and `relationship`; references are ordered by those fields and the
+array is empty when there are none. Missing emails return 404. The API does not return
 the body; it remains stored in the queue for sending and
 retries. Details do not change the list's pagination. SMTP acceptance does not
 guarantee delivery to the recipient.

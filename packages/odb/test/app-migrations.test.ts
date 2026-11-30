@@ -57,6 +57,10 @@ describe('app-owned ORDS migrations', () => {
       .toNode()
     expect(details.source).toContain("'addresses' VALUE")
     expect(details.source).toContain("'attachments' VALUE")
+    expect(details.source).toContain("'references' VALUE")
+    expect(details.source).toContain("'entityType' VALUE")
+    expect(details.source).toContain("'entityId' VALUE")
+    expect(details.source).toContain("'relationship' VALUE")
     expect(details.source).toContain("'bodyLength' VALUE")
     expect(details.source).toContain("'fileName' VALUE")
     expect(details.source).toContain("'fileSize' VALUE")
@@ -77,11 +81,17 @@ describe('app-owned ORDS migrations', () => {
       'bodyLength',
       'addresses',
       'attachments',
+      'references',
     ])
     const attachmentColumns = details.params.find(
       (param) => param.name === 'attachments',
     )?.resultColumns
     expect(attachmentColumns?.map((column) => column.name)).toEqual(['file_name', 'file_size'])
+    expect(details.params.find((param) => param.name === 'references')?.resultColumns).toEqual([
+      { name: 'entity_type', type: 'string', nullable: false },
+      { name: 'entity_id', type: 'string', nullable: false },
+      { name: 'relationship', type: 'string', nullable: false },
+    ])
     const sql = migration.compile().up().join('\n')
     const listStart = sql.indexOf('PROCEDURE list_emails', sql.indexOf('PACKAGE BODY'))
     const listSql = sql.slice(listStart, sql.indexOf('END list_emails;', listStart))
@@ -177,6 +187,9 @@ describe('app-owned ORDS migrations', () => {
     expect(detailSql).toContain(`TO_CHAR(created, 'YYYY-MM-DD"T"HH24:MI:SS.FF6"Z"')`)
     expect(detailSql).not.toContain('content AS "content"')
     expect(detailSql).toContain('FROM odb_emails_addr WHERE id_email = p_id')
+    expect(detailSql).toContain(
+      'FROM odb_emails_refs WHERE id_email = p_id ORDER BY entity_type ASC, entity_id ASC, relationship ASC',
+    )
     expect(detailSql).toContain('FROM odb_emails_attc a')
     expect(detailSql).toContain('JOIN odb_storage_files s ON s.id = a.id_storage')
     expect(detailSql).toContain('s.file_name AS "fileName"')
@@ -201,7 +214,13 @@ describe('app-owned ORDS migrations', () => {
               postponed: { type: ['string', 'null'] },
               error: { type: ['string', 'null'] },
             },
-            required: expect.arrayContaining(['id', 'bodyLength', 'addresses', 'attachments']),
+            required: expect.arrayContaining([
+              'id',
+              'bodyLength',
+              'addresses',
+              'attachments',
+              'references',
+            ]),
           },
         },
       },
