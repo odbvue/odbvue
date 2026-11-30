@@ -101,6 +101,12 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(listSql).toContain('EXISTS (SELECT 1 FROM odb_emails_addr candidate')
     expect(listSql).toContain('INSTR(LOWER(candidate.addr_addr), LOWER(TRIM(p_address)))')
+    expect(listSql).toContain("entity_type = 'auth.user'")
+    expect(listSql).toContain('entity_id = p_user_id')
+    expect(listSql).toContain("relationship = 'recipient'")
+    expect(listSql.indexOf('entity_id = p_user_id')).toBeLessThan(
+      listSql.indexOf('ORDER BY created DESC'),
+    )
     expect(listSql).toContain('LOWER(candidate.addr_addr) = LOWER(TRIM(p_recipient))')
     expect(listSql).toMatch(
       /TRIM\(p_recipient\) IS NULL OR EXISTS \(SELECT 1 FROM odb_emails_addr candidate WHERE .*candidate\.addr_type = 'To' OR candidate\.addr_type = 'Cc' OR candidate\.addr_type = 'Bcc'.*LOWER\(candidate\.addr_addr\) = LOWER\(TRIM\(p_recipient\)\)/,
@@ -144,6 +150,23 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(listSql).not.toContain('content AS')
     const bootstrapSql = (await load('00000000000000-bootstrap')).compile().up().join('\n')
+    const userEmails = compileApplicationEndpoints(adminPackage.application())
+      .find((endpoint) => endpoint.effectivePattern === 'users/:id/emails')!
+      .toNode()
+    expect(userEmails.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    expect(userEmails.source).toContain("'nextCursor' VALUE")
+    expect(userEmails.source).toContain("'id' VALUE :userId")
+    expect(userEmails.params).toContainEqual(
+      expect.objectContaining({ name: 'id', sourceType: 'URI' }),
+    )
+    const userStart = sql.indexOf('PROCEDURE list_user_emails', sql.indexOf('PACKAGE BODY'))
+    const userSql = sql.slice(userStart, sql.indexOf('END list_user_emails;', userStart))
+    expect(userSql).toContain('FROM odb_auth_users WHERE id = p_user_id')
+    expect(userSql).toContain('ADMIN_USER_NOT_FOUND')
+    expect(userSql).toContain('entity_id = p_user_id')
+    expect(userSql.indexOf('entity_id = p_user_id')).toBeLessThan(
+      userSql.indexOf('ORDER BY created DESC'),
+    )
     expect(bootstrapSql).toContain('odb_emails_ix_history')
     expect(bootstrapSql).toContain(
       'created TIMESTAMP(6) DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL',
@@ -283,6 +306,7 @@ describe('app-owned ORDS migrations', () => {
       'GET',
       'GET',
       'GET',
+      'GET',
       'PUT',
       'GET',
       'GET',
@@ -301,7 +325,7 @@ describe('app-owned ORDS migrations', () => {
     expect(new Set(endpoints.map((endpoint) => endpoint.toNode().module))).toEqual(
       new Set(['admin']),
     )
-    for (const endpoint of endpoints.slice(2, 5)) {
+    for (const endpoint of endpoints.slice(3, 6)) {
       const node = endpoint.toNode()
       expect(node.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
       const columns = node.params.find((param) => param.resultColumns?.length)?.resultColumns
@@ -336,6 +360,7 @@ describe('app-owned ORDS migrations', () => {
     }
     expect(Object.keys(document.paths)).toEqual([
       '/admin/emails',
+      '/admin/users/{id}/emails',
       '/admin/emails/{id}',
       '/admin/users',
       '/admin/users/{id}',
@@ -522,7 +547,7 @@ describe('app-owned ORDS migrations', () => {
     const [catalog, grants, available, mutation] = compileApplicationEndpoints(
       adminPackage.application(),
     )
-      .slice(5)
+      .slice(6)
       .map((endpoint) => endpoint.toNode())
     for (const node of [catalog, grants, available, mutation]) {
       expect(node?.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
@@ -1242,9 +1267,11 @@ describe('app-owned ORDS migrations', () => {
     const sql = await loadUpSql()
     expect(sql).not.toContain('pck_registration')
     expect(sql).toContain("ODBVUE.odb_settings.write('APP_PUBLIC_URL', ''")
-    expect(sql).toContain('odb_auth.signup(p_email, p_password, p_full_name, l_token)')
+    expect(sql).toContain(
+      'odb_auth.signup_with_user(p_email, p_password, p_full_name, l_token, l_recipient_id)',
+    )
     expect(sql).toContain('odb_auth.confirm_email(p_token)')
-    expect(sql).toContain('odb_auth.recover_password(p_email, l_token)')
+    expect(sql).toContain('odb_auth.recover_password_with_user(p_email, l_token, l_recipient_id)')
     expect(sql).toContain('odb_auth.reset_password(p_token, p_password)')
     expect(sql).toContain('/reset-password#token=')
     expect(sql).toContain('PASSWORD_RESET_PASSWORD_MISMATCH')
@@ -1258,6 +1285,12 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('SIGNUP_URL_NOT_CONFIGURED')
     expect(sql).toContain('/confirm-email#token=')
     expect(sql).toContain('odb_emails.mail(l_address, NULL,')
+    expect(
+      sql.match(/odb_emails\.ref\(l_email_id, 'auth\.user', l_recipient_id, 'recipient'\)/g),
+    ).toHaveLength(2)
+    expect(sql).toMatch(
+      /odb_emails\.ref\(l_email_id, 'auth\.user', l_recipient_id, 'recipient'\);\s+COMMIT;\s+odb_emails\.send/,
+    )
     expect(sql).toMatch(/COMMIT;\s+odb_emails.send\(l_email_id, 300\)/)
     const publicApi = generateApplicationOpenApi(app.applications()[0]) as {
       paths: Record<

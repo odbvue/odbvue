@@ -8,4 +8,7 @@ export const emailsTypes = {
   content: odbType.clob(),
   priority: odbType.integer(),
   addressType: odbType.string(7),
+  entityType: odbType.string(64),
+  entityId: odbType.string(256),
+  relationship: odbType.string(64),
 }

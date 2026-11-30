@@ -2,8 +2,8 @@
   <div>
     <v-ov-table
       :options="options"
-      :title="recipient !== undefined ? undefined : 'admin.emails'"
-      :description="recipient !== undefined ? undefined : 'admin.emailsDescription'"
+      :title="userId !== undefined ? undefined : 'admin.emails'"
+      :description="userId !== undefined ? undefined : 'admin.emailsDescription'"
       @fetch="fetchEmails"
       @action="onAction"
     />
@@ -28,7 +28,7 @@ import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
-const props = defineProps<{ recipient?: string; stateKey?: string }>()
+const props = defineProps<{ userId?: string; stateKey?: string }>()
 
 const http = useHttp()
 const ui = useUi()
@@ -174,20 +174,24 @@ const options = computed<OvTableOptions>(() => ({
 
 async function fetchEmails({ cursor, limit, filter, signal, complete }: OvTableFetchRequest) {
   if (signal.aborted) return complete()
-  if (props.recipient !== undefined && !props.recipient.trim()) {
+  if (props.userId !== undefined && !props.userId.trim()) {
     ui.error('admin.loadEmailsError')
     return complete()
   }
   const result = await ui.action('admin.emails.list', async () => {
-    const { data, error } = await http.get<components['schemas']['AdminListEmailsResponse']>(
-      '/admin/emails',
+    const { data, error } = await http.get<
+      | components['schemas']['AdminListEmailsResponse']
+      | components['schemas']['AdminListUserEmailsResponse']
+    >(
+      props.userId !== undefined
+        ? `/admin/users/${encodeURIComponent(props.userId)}/emails`
+        : '/admin/emails',
       {
         query: {
           cursor,
           limit,
           search: filter?.subject?.[0]?.trim() || undefined,
           address: filter?.address?.[0]?.trim() || undefined,
-          ...(props.recipient !== undefined ? { recipient: props.recipient } : {}),
           from: filter?.from?.[0],
           to: filter?.to?.[0],
           deliveredFrom: filter?.deliveredFrom?.[0],

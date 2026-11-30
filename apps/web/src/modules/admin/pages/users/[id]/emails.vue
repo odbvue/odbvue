@@ -1,9 +1,5 @@
 <template>
-  <EmailsTable
-    :key="user.id"
-    :recipient="user.username"
-    :state-key="`admin.users.${user.id}.emails`"
-  />
+  <EmailsTable :key="user.id" :user-id="user.id" :state-key="`admin.users.${user.id}.emails`" />
 </template>
 
 <script setup lang="ts">

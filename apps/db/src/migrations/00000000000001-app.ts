@@ -583,13 +583,14 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
       },
     },
     ({ params: { email, fullName, password, passwordRepeat }, body }) => {
-      const { token, appUrl, meta, emailId, address, ip } = body.variables({
+      const { token, appUrl, meta, emailId, address, ip, recipientId } = body.variables({
         token: odbType.string(64),
         appUrl: odbSettings.types.value,
         meta: odbSettings.types.meta,
         emailId: odbEmails.types.id,
         address: odbType.string(128),
         ip: odbType.string(128),
+        recipientId: odbAuth.types.userId,
       })
       body.set(ip, odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('IP_ADDRESS')))
       body.call(odbRateLimitApi.enforce(odbLiteral('AUTH_SIGNUP_IP'), ip))
@@ -606,7 +607,7 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
         ]),
         (then) => then.invalid('SIGNUP_URL_NOT_CONFIGURED'),
       )
-      body.call(odbAuth.signup(email, password, fullName, token))
+      body.call(odbAuth.signupWithUser(email, password, fullName, token, recipientId))
       body.set(address, odbOracle.lower(odbOracle.trim(email)))
       const link = plsqlExpr.concat(
         odbOracle.rtrim(appUrl, odbLiteral('/')),
@@ -630,6 +631,9 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
           odbLiteral(1),
           emailId,
         ),
+      )
+      body.call(
+        odbEmails.ref(emailId, odbLiteral('auth.user'), recipientId, odbLiteral('recipient')),
       )
       // SMTP delivery runs autonomously and must see the committed queue entry.
       body.commit()
@@ -675,13 +679,14 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
     'recover_password',
     { in: { email: odbType.string(128) } },
     ({ params: { email }, body }) => {
-      const { token, appUrl, meta, emailId, address, ip } = body.variables({
+      const { token, appUrl, meta, emailId, address, ip, recipientId } = body.variables({
         token: odbType.string(64),
         appUrl: odbSettings.types.value,
         meta: odbSettings.types.meta,
         emailId: odbEmails.types.id,
         address: odbType.string(128),
         ip: odbType.string(128),
+        recipientId: odbAuth.types.userId,
       })
       body.set(ip, odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('IP_ADDRESS')))
       body.call(odbRateLimitApi.enforce(odbLiteral('AUTH_RECOVERY_IP'), ip))
@@ -694,7 +699,7 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
         ]),
         (then) => then.invalid('RECOVERY_URL_NOT_CONFIGURED'),
       )
-      body.call(odbAuth.password.recover(email, token))
+      body.call(odbAuth.password.recoverWithUser(email, token, recipientId))
       body.ifThen(cond.isNull(token), (then) => then.return())
       body.set(address, odbOracle.lower(odbOracle.trim(email)))
       const link = plsqlExpr.concat(
@@ -719,6 +724,9 @@ export const appPackage: Package<Record<never, never>> = odbPackage('pck_app', (
           odbLiteral(1),
           emailId,
         ),
+      )
+      body.call(
+        odbEmails.ref(emailId, odbLiteral('auth.user'), recipientId, odbLiteral('recipient')),
       )
       body.commit()
       body.call(odbEmails.send(emailId))

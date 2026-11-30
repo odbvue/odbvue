@@ -1,7 +1,7 @@
 import { odbLiteral, type PlsqlRenderable } from '../../schema/attribute.js'
 import { odbOracle } from '../../oracle/index.js'
 import { odbEmailsPackage } from './package.js'
-import { emails, emailsAddr, emailsAttc } from './tables.js'
+import { emails, emailsAddr, emailsAttc, emailsRefs } from './tables.js'
 import { emailsTypes } from './types.js'
 
 export { odbEmailsPackage } from './package.js'
@@ -11,6 +11,7 @@ export const odbEmails = {
     return [
       emails.toSQLUp(options),
       emailsAddr.toSQLUp(options),
+      emailsRefs.toSQLUp(options),
       emailsAttc.toSQLUp(options),
       odbEmailsPackage.toSQLUp(options),
     ].join('\n')
@@ -19,6 +20,7 @@ export const odbEmails = {
     return [
       odbEmailsPackage.toSQLDown(options),
       emailsAttc.toSQLDown(options),
+      emailsRefs.toSQLDown(options),
       emailsAddr.toSQLDown(options),
       emails.toSQLDown(options),
     ].join('\n')
@@ -44,6 +46,14 @@ export const odbEmails = {
   },
   attc(id: PlsqlRenderable, ownerId: PlsqlRenderable, storageId: PlsqlRenderable) {
     return odbEmailsPackage.attc(id, ownerId, storageId)
+  },
+  ref(
+    id: PlsqlRenderable,
+    entityType: PlsqlRenderable,
+    entityId: PlsqlRenderable,
+    relationship: PlsqlRenderable,
+  ) {
+    return odbEmailsPackage.ref(id, entityType, entityId, relationship)
   },
   /** Send a committed queue entry in an autonomous transaction; failures are persisted and raised. */
   send(id: PlsqlRenderable, postpone: PlsqlRenderable = odbLiteral(300)) {

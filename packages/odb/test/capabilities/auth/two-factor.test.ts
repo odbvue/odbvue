@@ -60,7 +60,7 @@ describe('auth policy and two-factor SQL', () => {
     expect(login.indexOf("enabled('twoFactor')")).toBeLessThan(login.indexOf('verify_credentials('))
     expect(login).toContain('TWO_FACTOR_REQUIRED')
     expect(procedure('verify_credentials')).toContain('PASSWORD_DISABLED')
-    expect(procedure('signup')).toContain('SIGNUP_DISABLED')
+    expect(procedure('signup_with_user')).toContain('SIGNUP_DISABLED')
     expect(procedure('login_google')).toContain('GOOGLE_DISABLED')
   })
 

@@ -49,6 +49,13 @@ export const odbAuth = {
     recover(username: PlsqlRenderable, resetToken: PlsqlRenderable) {
       return odbAuthPackage.recoverPassword(username, resetToken)
     },
+    recoverWithUser(
+      username: PlsqlRenderable,
+      resetToken: PlsqlRenderable,
+      userId: PlsqlRenderable,
+    ) {
+      return odbAuthPackage.recoverPasswordWithUser(username, resetToken, userId)
+    },
     /** Consumes a recovery token, changes the password, and revokes existing sessions. */
     reset(token: PlsqlRenderable, password: PlsqlRenderable) {
       return odbAuthPackage.resetPassword(token, password)
@@ -320,6 +327,15 @@ export const odbAuth = {
     confirmationToken: PlsqlRenderable,
   ) {
     return odbAuthPackage.signup(username, password, displayName, confirmationToken)
+  },
+  signupWithUser(
+    username: PlsqlRenderable,
+    password: PlsqlRenderable,
+    displayName: PlsqlRenderable,
+    confirmationToken: PlsqlRenderable,
+    userId: PlsqlRenderable,
+  ) {
+    return odbAuthPackage.signupWithUser(username, password, displayName, confirmationToken, userId)
   },
 
   /** Consumes an unexpired confirmation token and enables its account. */

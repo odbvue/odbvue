@@ -691,6 +691,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/users/{id}/emails": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List emails explicitly associated with a user as a recipient */
+        get: operations["admin_list_user_emails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/emails/{id}": {
         parameters: {
             query?: never;
@@ -1183,6 +1200,25 @@ export interface components {
         };
         AdminListEmailsResponse: {
             items: components["schemas"]["AdminListEmailsItemsItem"][];
+            /** @description Opaque continuation token; absent when pagination is exhausted. */
+            nextCursor?: string;
+        };
+        AdminListUserEmailsItemsItem: {
+            id: string;
+            subject: string;
+            status: string;
+            /** Format: date-time */
+            created: string;
+            /** Format: date-time */
+            delivered?: string | null;
+            attempts: number;
+            error?: string | null;
+            toRecipients?: string | null;
+            ccRecipients?: string | null;
+            bccRecipients?: string | null;
+        };
+        AdminListUserEmailsResponse: {
+            items: components["schemas"]["AdminListUserEmailsItemsItem"][];
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };
@@ -3433,6 +3469,7 @@ export interface operations {
                 search?: string;
                 address?: string;
                 recipient?: string;
+                userId?: string;
                 from?: string;
                 to?: string;
                 deliveredFrom?: string;
@@ -3451,6 +3488,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminListEmailsResponse"];
+                };
+            };
+            /** @description Invalid limit, cursor, or cursor query context */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Insufficient authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+        };
+    };
+    admin_list_user_emails: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                search?: string;
+                address?: string;
+                recipient?: string;
+                from?: string;
+                to?: string;
+                deliveredFrom?: string;
+                deliveredTo?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminListUserEmailsResponse"];
                 };
             };
             /** @description Invalid limit, cursor, or cursor query context */

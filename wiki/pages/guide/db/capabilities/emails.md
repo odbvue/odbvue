@@ -23,6 +23,9 @@ The capability installs:
 - `odb_emails_addr`: `From`, `ReplyTo`, `To`, `Cc`, and `Bcc` addresses.
 - `odb_emails_attc`: links to `odb_storage_files`, checked against the caller's
   owner ID when attached. Linked files cannot be deleted while referenced.
+- `odb_emails_refs`: explicit, message-level references to business entities.
+  References are deleted with the email, but do not depend on Auth or enforce
+  the existence of referenced entities.
 - `odb_emails`: PL/SQL API. The queue has a distinct name because Oracle tables
   and packages share an object namespace.
 
@@ -30,10 +33,10 @@ The package is defined in TypeScript using `odbPackage`, typed Oracle wrappers,
 and query builders, including SMTP connection records, MIME streaming, and cleanup.
 No separate PL/SQL source assets or raw SQL escape hatches are required.
 
-The public `odbEmails` calls and installation order are unchanged. Existing
-deployments need a package-only replacement migration; rebuilding the toolkit
-or editing bootstrap does not update an installed database package. Replace only
-the package, without reinstalling the queue, recipient, or attachment tables.
+Existing `odbEmails` calls remain available. On a fresh deployment the capability
+installs the reference table along with the existing objects. Editing an applied
+bootstrap migration does not upgrade an existing deployment; it would need an
+explicit migration for the reference table and package and service replacements.
 
 ## SMTP configuration
 
@@ -137,6 +140,7 @@ odbEmails.mail('p_address', 'p_name', 'p_subject', 'p_content', 'p_priority', 'l
 odbEmails.addr('l_id', "'Cc'", 'p_address', 'p_name')
 odbEmails.addr('l_id', "'Bcc'", 'p_private_address')
 odbEmails.attc('l_id', 'p_owner_id', 'p_storage_id')
+odbEmails.ref('l_id', "'auth.user'", 'p_user_id', "'recipient'")
 odbEmails.send('l_id') // Default retry delay: 300 seconds
 odbEmails.send('l_id', '60')
 odbEmails.list('p_after', 'p_limit', 'p_items')
@@ -150,8 +154,21 @@ UTF-8; Bcc addresses are used in the envelope but omitted from message headers.
 Attachment names use percent-encoded UTF-8 continuation parameters, with at most
 20 bytes per parameter; short names and final partial chunks are supported.
 
+`ref` associates the email with a stable entity ID and a relationship. Entity
+types and relationships are lowercase identifiers (letters, digits, `.`, `_`
+or `-`, starting with a letter); IDs are nonempty, case-sensitive strings with
+no surrounding whitespace or control characters. Add references explicitly:
+the caller is responsible for ensuring they are correct. A `recipient` reference
+means the entity was an intended recipient of the message, not that delivery
+succeeded or that a particular address belongs to that entity. Multiple
+entities and relationships may be linked to one email. Duplicate references
+are rejected.
+
 Composition uses the caller's transaction. **Commit the message and attachments
-before calling `send`.** Delivery runs in an autonomous transaction so status
+and references before calling `send`.** Recipient addresses and references
+cannot be changed after the first delivery attempt, even if it fails; create a
+new message to correct a recipient. Reply-To and attachments remain editable
+until the message is accepted. Delivery runs in an autonomous transaction so status
 and errors survive a failing HTTP request without committing unrelated caller
 work. Each attempt increments the counter. Success clears prior errors; failure
 stores the error and a retry time, then raises the original exception.
@@ -196,10 +213,14 @@ accepted. The list shows To, Cc, and Bcc recipients and delivery information.
 Long recipient cells can be expanded; exceptionally large recipient groups are
 truncated by Oracle's `LISTAGG` limit with an omitted-recipient count. Address
 filtering checks every stored recipient, including those omitted from display.
-The Emails tab on a user account shows the same history and filters, restricted
-to messages whose To, Cc, or Bcc address exactly matches that user's username
-case-insensitively. The admin list API accepts the optional `recipient` query
-parameter for this exact match, independently of the substring `address` filter.
+The Emails tab on a user account uses `GET /admin/users/:id/emails` to show the
+same history and filters, restricted to explicit `auth.user` / `recipient`
+references for that stable user ID. Signup and password recovery add these
+references in the same transaction as the email. Arbitrary-address sandbox
+emails are not automatically associated with a user. An address or username
+change does not change the association; emails without references are excluded.
+The admin list API also accepts the optional `recipient` query parameter for
+an exact address match, independently of the substring `address` filter.
 Its Details action opens a scrollable JSON dialog with delivery metadata, all
 addresses (including Bcc), attachment names and sizes in bytes, and the HTML
 body length as measured by Oracle's `DBMS_LOB.GETLENGTH` for a CLOB. The admin
@@ -208,3 +229,9 @@ and `attachments` arrays. Missing emails return 404. The API does not return
 the body; it remains stored in the queue for sending and
 retries. Details do not change the list's pagination. SMTP acceptance does not
 guarantee delivery to the recipient.
+
+The Oracle reference integration test is opt-in: configure `ODB_TEST_CONNECT_STRING`
+and the usual `ODB_TEST_USER`, `ODB_TEST_PASSWORD` and optional wallet variables
+for a deployed test schema, then set `ODB_TEST_EMAILS_APP=1` before running
+`pnpm --filter @odbvue/odb exec vitest run test/capabilities/emails/emails.oracle.test.ts`.
+The test inserts isolated fixtures and rolls them back.

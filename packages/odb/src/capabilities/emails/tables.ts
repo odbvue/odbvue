@@ -36,6 +36,21 @@ export const emailsAddr = odbTable('odb_emails_addr', (t) => ({
     },
   )
 
+export const emailsRefs = odbTable('odb_emails_refs', (t) => ({
+  idEmail: t.guid().primaryKey(),
+  entityType: t.string(64).primaryKey(),
+  entityId: t.string(256).primaryKey(),
+  relationship: t.string(64).primaryKey(),
+}))
+  .foreignKey(
+    'odb_emails_refs_fk_email',
+    (c) => [c.idEmail],
+    emails,
+    (c) => [c.id],
+    { onDelete: 'cascade' },
+  )
+  .index('odb_emails_refs_ix_entity', (c) => [c.entityType, c.entityId, c.relationship, c.idEmail])
+
 export const emailsAttc = odbTable('odb_emails_attc', (t) => ({
   idEmail: t.guid().primaryKey(),
   idStorage: t.guid().primaryKey(),

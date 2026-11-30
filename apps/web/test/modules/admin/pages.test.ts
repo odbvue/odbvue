@@ -1296,7 +1296,7 @@ describe('admin user details', () => {
     },
   )
 
-  it('filters user emails by exact recipient alongside the normal filters and cursor', async () => {
+  it('filters user emails by stable user ID alongside the normal filters and cursor', async () => {
     const { wrapper } = await setup('user-emails')
     const emails = wrapper.findComponent(table)
     expect(emails.props('options').stateKey).toBe(`admin.users.${user.id}.emails`)
@@ -1314,13 +1314,12 @@ describe('admin user details', () => {
     })
 
     await flushPromises()
-    expect(get).toHaveBeenLastCalledWith('/admin/emails', {
+    expect(get).toHaveBeenLastCalledWith(`/admin/users/${user.id}/emails`, {
       query: {
         cursor: 'opaque',
         limit: 5,
         search: 'notice',
         address: 'other@example.test',
-        recipient: user.username,
         from: undefined,
         to: undefined,
         deliveredFrom: undefined,
@@ -1343,8 +1342,8 @@ describe('admin user details', () => {
     })
   })
 
-  it('does not request unfiltered email history when the username is blank', async () => {
-    get.mockResolvedValueOnce(result([{ ...user, username: ' ' }]))
+  it('does not request unfiltered email history when the user ID is blank', async () => {
+    get.mockResolvedValueOnce(result([{ ...user, id: ' ' }]))
     const { wrapper } = await setup('user-emails')
     const complete = vi.fn<OvTableFetchRequest['complete']>()
     wrapper.findComponent(table).vm.$emit('fetch', {

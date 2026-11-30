@@ -65,10 +65,10 @@ describe('odbAuth framework package', () => {
       down.indexOf('DROP TABLE APP.odb_auth_users'),
     )
     const start = sql.indexOf(
-      'PROCEDURE recover_password(',
+      'PROCEDURE recover_password_with_user(',
       sql.indexOf('PACKAGE BODY APP.odb_auth AS'),
     )
-    const recovery = sql.slice(start, sql.indexOf('PROCEDURE reset_password(', start))
+    const recovery = sql.slice(start, sql.indexOf('END recover_password_with_user;', start))
     expect(recovery).toContain('p_reset_token := NULL')
     expect(recovery).toContain('l_email := LOWER(TRIM(p_username))')
     expect(recovery).toContain('enabled = 1')
@@ -81,6 +81,11 @@ describe('odbAuth framework package', () => {
     expect(recovery).not.toContain('UPDATE odb_auth_users')
     expect(recovery).not.toContain('odb_auth_confirmations')
     expect(recovery).toContain("odb_rate_limit.failure('AUTH_RECOVERY_EMAIL', l_email)")
+    const wrapperStart = sql.indexOf('PROCEDURE recover_password(', start)
+    const wrapper = sql.slice(wrapperStart, sql.indexOf('END recover_password;', wrapperStart))
+    expect(wrapper).toContain(
+      'recover_password_with_user(p_username, p_reset_token, l_recipient_id)',
+    )
     expect(odbAuth.password.recover('p_email', 'l_token').toSQL()).toBe(
       'odb_auth.recover_password(p_email, l_token)',
     )

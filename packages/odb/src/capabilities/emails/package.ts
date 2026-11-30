@@ -16,7 +16,7 @@ import { odbLob } from '../../helpers/lob/lob.js'
 import { odbSettings } from '../settings/settings.js'
 import { odbStorage } from '../storage/storage.js'
 import { storageFiles } from '../storage/tables.js'
-import { emails, emailsAddr, emailsAttc } from './tables.js'
+import { emails, emailsAddr, emailsAttc, emailsRefs } from './tables.js'
 import { emailsTypes } from './types.js'
 
 export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
@@ -76,6 +76,22 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
       )
       body.ifThen(cond.eq(status, 'S'), (then) => then.conflict('EMAILS_ALREADY_SENT'))
       body.when('NO_DATA_FOUND', (handler) => handler.notFound('EMAILS_NOT_FOUND'))
+    })
+  })
+
+  const lockRecipients = pkg.privateProc('lock_recipients', (proc) => {
+    const { id } = proc.parameters({ in: { id: emailsTypes.id } })
+    proc.body((body) => {
+      const { attempts } = body.variables({ attempts: odbType.integer() })
+      body.call(lockEditable.invoke(id))
+      body.query(
+        odbQuery()
+          .selectFrom(emails)
+          .select(emails.attempts)
+          .into(attempts)
+          .where(cond.eq(emails.id, id)),
+      )
+      body.ifThen(cond.gt(attempts, 0), (then) => then.conflict('EMAILS_RECIPIENTS_LOCKED'))
     })
   })
 
@@ -152,7 +168,11 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
         (then) => then.invalid('EMAILS_ADDRESS_TYPE_INVALID'),
       )
       body.call(validateAddress.invoke(address, name))
-      body.call(lockEditable.invoke(id))
+      body.ifThen(
+        cond.eq(type, 'ReplyTo'),
+        (then) => then.call(lockEditable.invoke(id)),
+        (otherwise) => otherwise.call(lockRecipients.invoke(id)),
+      )
       body.ifThen(cond.eq(type, 'ReplyTo'), (then) =>
         then.query(
           odbQuery()
@@ -168,6 +188,37 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
         addrAddr: address,
         addrName: name,
       })
+    },
+  )
+
+  const ref = pkg.proc(
+    'ref',
+    {
+      in: {
+        id: emailsTypes.id,
+        entityType: emailsTypes.entityType,
+        entityId: emailsTypes.entityId,
+        relationship: emailsTypes.relationship,
+      },
+    },
+    ({ params: { id, entityType, entityId, relationship }, body }) => {
+      body.ifThen(
+        cond.or([
+          cond.isNull(entityType),
+          cond.gt(odbOracle.length(entityType), 64),
+          cond.not(cond.regexpLike(entityType, '^[a-z][a-z0-9._-]*$', 'c')),
+          cond.isNull(odbOracle.trim(entityId)),
+          cond.gt(odbOracle.length(entityId), 256),
+          cond.ne(entityId, odbOracle.trim(entityId)),
+          cond.regexpLike(entityId, '[[:cntrl:]]'),
+          cond.isNull(relationship),
+          cond.gt(odbOracle.length(relationship), 64),
+          cond.not(cond.regexpLike(relationship, '^[a-z][a-z0-9._-]*$', 'c')),
+        ]),
+        (then) => then.invalid('EMAILS_REFERENCE_INVALID'),
+      )
+      body.call(lockRecipients.invoke(id))
+      body.insertInto(emailsRefs, { idEmail: id, entityType, entityId, relationship })
     },
   )
 
@@ -688,5 +739,5 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
     )
     .autonomous()
 
-  return { mail, addr, attc, send, list }
+  return { mail, addr, ref, attc, send, list }
 })

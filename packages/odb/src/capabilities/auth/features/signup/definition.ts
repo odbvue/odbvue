@@ -21,17 +21,17 @@ export function defineAuthSignup(
     readPasswordHash: ReturnType<typeof defineAuthIdentities>['readPasswordHash']
   },
 ) {
-  const signup = pkg.proc(
-    'signup',
+  const signupWithUser = pkg.proc(
+    'signup_with_user',
     {
       in: {
         username: authTypes.username,
         password: authTypes.password,
         displayName: authTypes.displayName,
       },
-      out: { confirmationToken: odbType.string(64) },
+      out: { confirmationToken: odbType.string(64), recipientId: authTypes.userId },
     },
-    ({ params: { username, password, displayName, confirmationToken }, body }) => {
+    ({ params: { username, password, displayName, confirmationToken, recipientId }, body }) => {
       body.ifThen(
         cond.or([
           cond.eq(featureEnabled.invoke(odbLiteral('password')), false),
@@ -42,7 +42,7 @@ export function defineAuthSignup(
       body.savepoint('odb_password_signup')
       const { email, userId, passwordHash, enabled, pending } = body.variables({
         email: authUsers.username,
-        userId: authUsers.id,
+        userId: authTypes.userId,
         passwordHash: authIdentities.passwordHash,
         enabled: authUsers.enabled,
         pending: odbType.integer(),
@@ -141,6 +141,7 @@ export function defineAuthSignup(
         'event.name': odbLiteral('auth.signup'),
         'event.outcome': odbLiteral('success'),
       })
+      body.set(recipientId, userId)
       body.when('DUP_VAL_ON_INDEX', (handler) => {
         handler.rollback('odb_password_signup')
         handler.conflict('SIGNUP_EMAIL_EXISTS')
@@ -149,6 +150,24 @@ export function defineAuthSignup(
         handler.rollback('odb_password_signup')
         handler.raise()
       })
+    },
+  )
+
+  const signup = pkg.proc(
+    'signup',
+    {
+      in: {
+        username: authTypes.username,
+        password: authTypes.password,
+        displayName: authTypes.displayName,
+      },
+      out: { confirmationToken: odbType.string(64) },
+    },
+    ({ params: { username, password, displayName, confirmationToken }, body }) => {
+      const { recipientId } = body.variables({ recipientId: authTypes.userId })
+      body.call(
+        signupWithUser.invoke(username, password, displayName, confirmationToken, recipientId),
+      )
     },
   )
 
@@ -211,5 +230,5 @@ export function defineAuthSignup(
     },
   )
 
-  return { signup, confirmEmail }
+  return { signup, signupWithUser, confirmEmail }
 }

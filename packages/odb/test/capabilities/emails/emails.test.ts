@@ -5,6 +5,7 @@ import {
   emails,
   emailsAddr,
   emailsAttc,
+  emailsRefs,
   emailsTypes,
 } from '../../../src/index.js'
 
@@ -16,6 +17,8 @@ describe('Emails', () => {
     expect(sql).toContain('created TIMESTAMP(6) DEFAULT SYS_EXTRACT_UTC(SYSTIMESTAMP) NOT NULL')
     expect(sql).toContain('CREATE TABLE APP.odb_emails_addr')
     expect(sql).toContain('CREATE TABLE APP.odb_emails_attc')
+    expect(sql).toContain('CREATE TABLE APP.odb_emails_refs')
+    expect(sql).toContain('odb_emails_refs_ix_entity')
     expect(sql).toContain("status IN ('N', 'S', 'E')")
     expect(sql).toContain('priority BETWEEN 1 AND 5')
     expect(sql).toContain('REFERENCES APP.odb_storage_files (id)')
@@ -34,6 +37,9 @@ describe('Emails', () => {
       "odb_emails.addr(id, 'Cc', addr, NULL)",
     )
     expect(odbEmails.attc('id', 'owner', 'file').toSQL()).toBe('odb_emails.attc(id, owner, file)')
+    expect(odbEmails.ref('id', "'auth.user'", 'user', "'recipient'").toSQL()).toBe(
+      "odb_emails.ref(id, 'auth.user', user, 'recipient')",
+    )
     expect(odbEmails.send('id').toSQL()).toBe('odb_emails.send(id, 300)')
     expect(odbEmails.send('id', '60').toSQL()).toBe('odb_emails.send(id, 60)')
     expect(odbEmails.list('after', 'limit', 'items').toSQL()).toBe(
@@ -119,6 +125,10 @@ describe('Emails', () => {
     expect(sql).toContain('EMAILS_BUSY')
     expect(sql).toContain('FOR UPDATE NOWAIT')
     expect(sql).toContain('EMAILS_NOT_FOUND')
+    expect(sql).toContain('EMAILS_RECIPIENTS_LOCKED')
+    expect(sql).toContain('EMAILS_REFERENCE_INVALID')
+    expect(sql).toContain('IF l_attempts > 0 THEN')
+    expect(sql).toContain('lock_recipients(p_id)')
   })
 
   it('encodes partial filename chunks without requesting bytes beyond the RAW value', () => {
@@ -163,6 +173,7 @@ describe('Emails', () => {
     expect(node.procedures.map((proc) => proc.name)).toEqual([
       'mail',
       'addr',
+      'ref',
       'attc',
       'list',
       'send',
@@ -183,10 +194,13 @@ describe('Emails', () => {
   it('drops dependencies in reverse installation order', () => {
     const down = odbEmails.toSQLDown({ schema: 'APP' })
     const attachment = down.indexOf(emailsAttc.toSQLDown({ schema: 'APP' }))
+    const references = down.indexOf(emailsRefs.toSQLDown({ schema: 'APP' }))
     const recipient = down.indexOf(emailsAddr.toSQLDown({ schema: 'APP' }))
     const queue = down.indexOf(emails.toSQLDown({ schema: 'APP' }))
     expect(down.indexOf('DROP PACKAGE APP.odb_emails')).toBeLessThan(attachment)
     expect(attachment).toBeLessThan(recipient)
+    expect(attachment).toBeLessThan(references)
+    expect(references).toBeLessThan(queue)
     expect(recipient).toBeLessThan(queue)
   })
 })

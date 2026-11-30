@@ -23,18 +23,22 @@ export function defineAuthPassword(
     readPasswordHash: ReturnType<typeof defineAuthIdentities>['readPasswordHash']
   },
 ) {
-  const recoverPassword = pkg.proc(
-    'recover_password',
-    { in: { username: authTypes.username }, out: { resetToken: odbType.string(64) } },
-    ({ params: { username, resetToken }, body }) => {
+  const recoverPasswordWithUser = pkg.proc(
+    'recover_password_with_user',
+    {
+      in: { username: authTypes.username },
+      out: { resetToken: odbType.string(64), recipientId: authTypes.userId },
+    },
+    ({ params: { username, resetToken, recipientId }, body }) => {
       body.ifThen(cond.eq(featureEnabled.invoke(odbLiteral('password')), false), (denied) =>
         denied.forbidden('PASSWORD_DISABLED'),
       )
       const { email, userId } = body.variables({
         email: authUsers.username,
-        userId: authUsers.id,
+        userId: authTypes.userId,
       })
       body.set(resetToken, odbOracle.null())
+      body.set(recipientId, odbOracle.null())
       body.ifThen(
         cond.or([
           cond.isNull(odbOracle.trim(username)),
@@ -89,6 +93,16 @@ export function defineAuthPassword(
         'event.name': odbLiteral('auth.password.recover'),
         'event.outcome': odbLiteral('success'),
       })
+      body.set(recipientId, userId)
+    },
+  )
+
+  const recoverPassword = pkg.proc(
+    'recover_password',
+    { in: { username: authTypes.username }, out: { resetToken: odbType.string(64) } },
+    ({ params: { username, resetToken }, body }) => {
+      const { recipientId } = body.variables({ recipientId: authTypes.userId })
+      body.call(recoverPasswordWithUser.invoke(username, resetToken, recipientId))
     },
   )
 
@@ -276,5 +290,5 @@ export function defineAuthPassword(
     },
   )
 
-  return { recoverPassword, resetPassword, changePassword }
+  return { recoverPassword, recoverPasswordWithUser, resetPassword, changePassword }
 }
