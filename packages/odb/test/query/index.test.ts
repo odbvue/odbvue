@@ -158,7 +158,7 @@ describe('odbQuery', () => {
       odbQuery().selectFrom(emails).selectAs('1', resultField('order', 'number')).toSQL(),
     ).toBe('SELECT 1 AS "ORDER" FROM emails')
   })
-  it('emits NOWAIT consistently for inline and bound queries without changing default locks', () => {
+  it('emits NOWAIT and SKIP LOCKED consistently for row locks', () => {
     const queue = odbTable('queue', (t) => ({ id: t.guid().primaryKey() }))
     const query = odbQuery()
       .selectFrom(queue)
@@ -172,6 +172,11 @@ describe('odbQuery', () => {
     })
     query.forUpdate()
     expect(query.toSQL()).toBe("SELECT id FROM queue WHERE id = 'message' FOR UPDATE")
+    query.forUpdate({ skipLocked: true })
+    expect(query.toSQL()).toBe("SELECT id FROM queue WHERE id = 'message' FOR UPDATE SKIP LOCKED")
+    expect(() => query.forUpdate({ nowait: true, skipLocked: true })).toThrow(
+      'forUpdate: nowait and skipLocked cannot both be enabled.',
+    )
   })
   it('supports typed table schemas and column references', () => {
     const users = odbTable('APP_USERS', (t) => ({

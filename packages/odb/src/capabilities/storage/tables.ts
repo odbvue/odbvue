@@ -7,9 +7,73 @@ export const storageFiles = odbTable('odb_storage_files', (table) => ({
   fileName: table.string(255).notNull(),
   mimeType: table.string(200).notNull(),
   fileSize: table.number().precision(19).notNull(),
-  content: table.column('content', 'blob').notNull(),
+  content: table.column('content', 'blob'),
+  backend: table.string(3).notNull().default('DB'),
+  status: table.string(10).notNull().default('ACTIVE'),
+  objectKey: table.string(1024),
+  checksumSha256: table.string(64),
+  hotUntil: table.timestamp(),
+  retainUntil: table.timestamp(),
+  lastAccessedAt: table.timestamp(),
+  migratedAt: table.timestamp(),
   meta: table.json().default({}).notNull(),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
 }))
   .check('odb_storage_files_chk_size', `file_size BETWEEN 0 AND ${MAX_FILE_BYTES}`)
+  .check('odb_storage_files_chk_backend', "backend IN ('DB', 'S3')")
+  .check('odb_storage_files_chk_status', "status IN ('ACTIVE', 'MIGRATING', 'ERROR', 'DELETING')")
+  .check(
+    'odb_storage_files_chk_location',
+    "(backend = 'DB' AND (object_key IS NULL OR status IN ('MIGRATING', 'ERROR'))) OR (backend = 'S3' AND object_key IS NOT NULL)",
+  )
   .index('odb_storage_files_ix_owner', (columns) => [columns.ownerId, columns.id])
+
+export const storageRefs = odbTable('odb_storage_refs', (table) => ({
+  idStorage: table.guid().primaryKey(),
+  entityType: table.string(64).primaryKey(),
+  entityId: table.string(256).primaryKey(),
+  relationship: table.string(64).primaryKey(),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+}))
+  .foreignKey(
+    'odb_storage_refs_fk_storage',
+    (columns) => [columns.idStorage],
+    storageFiles,
+    (columns) => [columns.id],
+  )
+  .index('odb_storage_refs_ix_entity', (columns) => [
+    columns.entityType,
+    columns.entityId,
+    columns.relationship,
+    columns.idStorage,
+  ])
+
+export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
+  id: table.guid().primaryKey().defaultSysGuid(),
+  storageId: table.guid().notNull(),
+  sourceBackend: table.string(3).notNull(),
+  targetBackend: table.string(3).notNull(),
+  operation: table.string(6).notNull().default('MOVE'),
+  objectKey: table.string(1024),
+  status: table.string(10).notNull().default('PENDING'),
+  attempts: table.number().precision(10).notNull().default(0),
+  nextAttemptAt: table.timestamp(),
+  startedAt: table.timestamp(),
+  completedAt: table.timestamp(),
+  error: table.string(2000),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+}))
+  .check('odb_storage_transfers_chk_source', "source_backend IN ('DB', 'S3')")
+  .check('odb_storage_transfers_chk_target', "target_backend IN ('DB', 'S3')")
+  .check('odb_storage_transfers_chk_operation', "operation IN ('MOVE', 'DELETE')")
+  .check(
+    'odb_storage_transfers_chk_status',
+    "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'CANCELLED')",
+  )
+  .check('odb_storage_transfers_chk_attempts', 'attempts >= 0')
+  .index('odb_storage_transfers_ix_queue', (columns) => [
+    columns.status,
+    columns.nextAttemptAt,
+    columns.createdAt,
+  ])
+  .index('odb_storage_transfers_ix_storage', (columns) => [columns.storageId, columns.id])

@@ -56,8 +56,10 @@ odbSettings.seed({ id: 'SMTP_PASSWORD', value: '', meta: { secret: 'Y' } })
 ```
 
 Supply actual credentials after deployment through bind variables, as
-`ov setup-settings` does for SMTP credentials and JWT provisioning. Never put
-credentials in migration literals. [Auth](./auth#jwt-configuration) loads its
+`ov setup-settings` does for SMTP, S3-compatible storage, and JWT provisioning.
+When an S3 endpoint is included, the command adds its exact-host/port HTTP ACL
+in the same transaction. Never put credentials in migration literals.
+[Auth](./auth#jwt-configuration) loads its
 signing key and configuration through the trusted decrypted Settings API, with
 a bounded session-local cache.
 
@@ -185,7 +187,8 @@ Authentication settings are editable by administrators. Admin and Sandbox
 require an existing row for edits and reject read-only rows. Sandbox does not
 expose setting deletion; use trusted setup for removals. A missing row returns
 404 and read-only updates return 403. Changing an SMTP host or port
-through the editor does not update network ACLs; use `ov setup-settings` for that.
+through the editor does not update network ACLs; use `ov setup-settings` for SMTP
+and `ov ss` with an endpoint setting for S3 ACL updates.
 
 ### Editable field metadata
 

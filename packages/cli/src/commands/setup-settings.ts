@@ -8,7 +8,7 @@ export const registerSetupSettingsCommand = (program: Command) => {
     .command('setup-settings')
     .alias('ss')
     .description(
-      'Configure SMTP, JWT, application URL, Google/LDAP sign-in settings and network ACLs',
+      'Configure SMTP, JWT, S3-compatible storage, Google/LDAP sign-in settings and network ACLs',
     )
     .argument(
       '[file]',
@@ -32,6 +32,11 @@ Never store the client secret in frontend config.
 Only enabled Google setup grants HTTPS ACLs for www.googleapis.com and
 oauth2.googleapis.com on port 443. Disabling preserves saved Google credentials.
 SMTP/JWT/application settings remain required. Existing JWT generation is unchanged.
+Optional S3_* settings can be supplied in the JSON file. When
+S3_ENDPOINT is present, ov ss grants HTTP access to its exact hostname and
+port in the same transaction as the settings writes. S3 access and secret keys
+are accepted only through bound inputs and are stored as encrypted secrets.
+No storage ACL is changed when the endpoint is omitted.
 AUTH_LDAP_ENABLED accepts true/false; omitted file values preserve the current policy.
 Interactive setup offers LDAP disabled by default. When enabled, supply AUTH_LDAP_HOST,
 AUTH_LDAP_PORT (default 389), AUTH_LDAP_BASE_DN, AUTH_LDAP_LOGIN_ATTRIBUTE (uid),

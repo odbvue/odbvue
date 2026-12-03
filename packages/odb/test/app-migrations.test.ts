@@ -1044,8 +1044,34 @@ describe('app-owned ORDS migrations', () => {
     const bootstrap = (await load('00000000000000-bootstrap')).compile().up().join('\n')
     expect(bootstrap).toContain('CREATE TABLE ODBVUE.odb_storage_files')
     expect(bootstrap).toContain('CREATE OR REPLACE PACKAGE ODBVUE.odb_storage AS')
+    for (const setting of [
+      'S3_ENABLED',
+      'S3_ENDPOINT',
+      'S3_REGION',
+      'S3_BUCKET',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'S3_PREFIX',
+      'S3_DEFAULT_HOT_DAYS',
+      'S3_SYNC_BATCH_SIZE',
+    ]) {
+      expect(bootstrap).toContain(`odb_settings.write('${setting}',`)
+      expect(bootstrap).toContain(`setting_value('${setting}')`)
+    }
+    expect(bootstrap).toContain('ODB_STORAGE_SYNC')
+    expect(bootstrap).toContain("ODBVUE.odb_scheduler.enable_job('ODB_STORAGE_SYNC')")
+    expect(bootstrap.toLowerCase()).toContain('odbvue.odb_emails.backfill_storage_refs;')
     const migration = await load('00000000000002-sandbox')
     const sql = migration.compile().up().join('\n')
+    const list = compileApplicationEndpoints(migration.applications()[0])
+      .find(
+        (endpoint) => endpoint.effectivePattern === 'storage' && endpoint.effectiveMethod === 'GET',
+      )
+      ?.toNode()
+    expect(list?.params.find((parameter) => parameter.name === 'items')?.resultColumns).toEqual(
+      expect.arrayContaining([{ name: 'backend', type: 'string', nullable: false }]),
+    )
+    expect(bootstrap).toMatch(/SELECT[^;]*backend[^;]*FROM odb_storage_files/)
     expect(sql).toContain('odb_storage.list(p_owner_id, p_after, p_limit, p_items)')
     expect(sql).toContain(
       'odb_storage.write(p_owner_id, p_file_name, p_mime_type, p_content, p_meta, p_id)',

@@ -13,6 +13,7 @@ export const migration = defineMigration('emails', { schema: 'APP' })
   .install(odbLob)
   .install(odbStorage)
   .install(odbEmails)
+  .install(odbEmails.backfillStorageRefs)
 ```
 
 The capability installs:
@@ -22,7 +23,8 @@ The capability installs:
   retry time, and last error.
 - `odb_emails_addr`: `From`, `ReplyTo`, `To`, `Cc`, and `Bcc` addresses.
 - `odb_emails_attc`: links to `odb_storage_files`, checked against the caller's
-  owner ID when attached. Linked files cannot be deleted while referenced.
+  owner ID when attached. Each attachment also creates an `odb_storage_refs`
+  row, so attached files cannot be deleted while referenced.
 - `odb_emails_refs`: explicit, message-level references to business entities.
   References are deleted with the email, but do not depend on Auth or enforce
   the existence of referenced entities.
@@ -37,6 +39,8 @@ Existing `odbEmails` calls remain available. On a fresh deployment the capabilit
 installs the reference table along with the existing objects. Editing an applied
 bootstrap migration does not upgrade an existing deployment; it would need an
 explicit migration for the reference table and package and service replacements.
+`odbEmails.backfillStorageRefs` is an idempotent migration artifact that protects
+attachments already present when the updated package is installed.
 
 ## SMTP configuration
 
@@ -64,9 +68,12 @@ ov setup settings .config/dev/settings.json
 ```
 
 JSON keys are case-insensitive (`smtp_host`, `SMTP_HOST`, and `Smtp_Host` are
-equivalent). The command also provisions [JWT configuration](./auth#jwt-configuration).
-The supported keys are the six SMTP IDs above plus `AUTH_JWT_SECRET`,
-`AUTH_JWT_ISSUER`, `AUTH_JWT_EXPIRATION_SECONDS`, and `APP_PUBLIC_URL`. For example:
+equivalent). The command also provisions [JWT configuration](./auth#jwt-configuration) and
+accepts the optional `S3_*` settings described in the [Storage guide](./storage).
+When `S3_ENDPOINT` is present, it creates the exact-host/port HTTP ACL
+in the same transaction. The other supported keys are the six SMTP IDs above
+plus `AUTH_JWT_SECRET`, `AUTH_JWT_ISSUER`, `AUTH_JWT_EXPIRATION_SECONDS`, and
+`APP_PUBLIC_URL`. For example:
 
 ```json
 {
@@ -113,8 +120,8 @@ Do not reset an existing database just to configure SMTP.
 Individual values can also be edited with the admin Settings page or, for example,
 `PUT /sandbox/settings/SMTP_HOST`. Those edits do not update ACLs; use the CLI
 when changing the host or port. The Network ACL sandbox page can manage grants
-independently, but does not change SMTP settings. Do not place real credentials in migrations or
-source control. `SMTP_PASSWORD` is marked `meta.secret = 'Y'` and encrypted by
+independently, but does not change SMTP settings. Do not place real credentials in migrations or source control. `SMTP_PASSWORD`
+and S3 access keys are marked `meta.secret = 'Y'` and encrypted by
 [`odbSettings`](./settings); SMTP delivery reads the decrypted value internally.
 Sandbox Settings list/get return `********` for secrets, and the editor accepts
 only replacement values. Configure the Settings master key before running

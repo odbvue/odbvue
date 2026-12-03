@@ -1,12 +1,12 @@
 <template>
   <v-container class="storage-page">
     <div class="d-flex align-center justify-space-between flex-wrap ga-3 mb-5">
-      <h3>Storage</h3>
+      <h3>{{ t('sandbox.storage') }}</h3>
       <v-chip
         :color="auth.authenticated.value ? 'success' : 'warning'"
         prepend-icon="$mdiShieldLock"
       >
-        {{ auth.authenticated.value ? 'My files' : 'Authentication required' }}
+        {{ t(auth.authenticated.value ? 'sandbox.storageMyFiles' : 'sandbox.storageAuthRequired') }}
       </v-chip>
     </div>
 
@@ -22,7 +22,7 @@
     <form class="d-flex align-start flex-wrap ga-3 mb-6" @submit.prevent="upload">
       <v-file-input
         v-model="file"
-        label="File"
+        :label="t('sandbox.storageFile')"
         show-size
         hide-details="auto"
         class="file-input"
@@ -35,95 +35,19 @@
         prepend-icon="$mdiUpload"
         :loading="busy === 'upload'"
         :disabled="!file || !!fileError || !!busy || !auth.authenticated.value"
-        >Upload</v-btn
+        >{{ t('sandbox.storageUpload') }}</v-btn
       >
     </form>
 
-    <div class="d-flex align-center justify-space-between mb-2">
-      <h4>Files</h4>
-      <v-tooltip text="Refresh files">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            icon="$mdiRefresh"
-            variant="text"
-            aria-label="Refresh files"
-            :loading="busy === 'list'"
-            :disabled="!!busy || !auth.authenticated.value"
-            @click="list()"
-          />
-        </template>
-      </v-tooltip>
-    </div>
-    <v-table density="comfortable">
-      <thead>
-        <tr>
-          <th>Filename</th>
-          <th>Type</th>
-          <th>Size</th>
-          <th>Uploaded</th>
-          <th class="text-right">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="item in items" :key="item.id">
-          <td class="file-name">{{ item.fileName }}</td>
-          <td>{{ item.mimeType }}</td>
-          <td class="text-no-wrap">{{ formatBytes(item.fileSize) }}</td>
-          <td class="text-no-wrap">{{ formatDate(item.createdAt) }}</td>
-          <td class="text-right text-no-wrap">
-            <v-tooltip text="Download file">
-              <template #activator="{ props }">
-                <v-btn
-                  v-bind="props"
-                  icon="$mdiDownload"
-                  size="small"
-                  variant="text"
-                  aria-label="Download file"
-                  :loading="busy === `download:${item.id}`"
-                  :disabled="!!busy || !auth.authenticated.value"
-                  @click="download(item)"
-                />
-              </template>
-            </v-tooltip>
-            <v-tooltip text="Delete file">
-              <template #activator="{ props }">
-                <v-btn
-                  v-bind="props"
-                  icon="$mdiDelete"
-                  color="error"
-                  size="small"
-                  variant="text"
-                  aria-label="Delete file"
-                  :disabled="!!busy || !auth.authenticated.value"
-                  @click="pendingDelete = item"
-                />
-              </template>
-            </v-tooltip>
-          </td>
-        </tr>
-        <tr v-if="!items.length">
-          <td colspan="5" class="text-medium-emphasis py-6">
-            {{
-              busy === 'list'
-                ? 'Loading files...'
-                : auth.authenticated.value
-                  ? 'No files.'
-                  : 'Sign in to access your files.'
-            }}
-          </td>
-        </tr>
-      </tbody>
-    </v-table>
-    <div class="d-flex justify-end mt-3">
-      <v-btn
-        v-if="nextCursor"
-        prepend-icon="$mdiChevronRight"
-        :disabled="!!busy || !auth.authenticated.value"
-        @click="list(nextCursor)"
-        >Next</v-btn
-      >
-    </div>
+    <v-ov-table
+      v-if="auth.authenticated.value"
+      ref="table"
+      :options="options"
+      :loading="!!busy"
+      @fetch="fetchFiles"
+      @action="onAction"
+    />
+    <p v-else>{{ t('sandbox.storageSignIn') }}</p>
 
     <v-dialog
       :model-value="!!pendingDelete"
@@ -135,16 +59,18 @@
         }
       "
     >
-      <v-card title="Delete file?">
+      <v-card :title="t('sandbox.storageConfirmDelete')">
         <v-card-text class="file-name">{{ pendingDelete?.fileName }}</v-card-text>
         <v-card-actions>
-          <v-btn :disabled="busy === 'remove'" @click="pendingDelete = undefined">Cancel</v-btn>
+          <v-btn :disabled="busy === 'remove'" @click="pendingDelete = undefined">
+            {{ t('sandbox.storageCancel') }}
+          </v-btn>
           <v-btn
             color="error"
             prepend-icon="$mdiDelete"
             :loading="busy === 'remove'"
             @click="remove"
-            >Delete</v-btn
+            >{{ t('sandbox.storageDelete') }}</v-btn
           >
         </v-card-actions>
       </v-card>
@@ -155,12 +81,14 @@
 <script setup lang="ts">
 import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { components } from '@/api/openapi.generated'
+import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
 definePage({
   meta: {
-    title: 'Storage',
+    title: 'sandbox.storage',
     icon: '$mdiFolder',
     access: ['admin'],
     navigation: true,
@@ -169,18 +97,50 @@ definePage({
 
 type Item = components['schemas']['SandboxListStorageItemsItem']
 const maxFileBytes = 10 * 1024 * 1024
-const pageSize = 50
 const auth = useAuth()
 const http = useHttp()
+const { t } = useI18n()
+const table = useTemplateRef('table')
 const file = ref<File>()
-const items = ref<Item[]>([])
-const nextCursor = ref<string>()
 const busy = ref<string>()
-const pendingDelete = ref<Item>()
+const pendingDelete = ref<Pick<Item, 'id' | 'fileName' | 'fileSize'>>()
 const message = ref<{ type: 'success' | 'error'; text: string }>()
 const fileError = computed(() =>
-  file.value && file.value.size > maxFileBytes ? 'Maximum file size is 10 MiB.' : '',
+  file.value && file.value.size > maxFileBytes ? t('sandbox.storageSizeError') : '',
 )
+const options = computed<OvTableOptions>(() => ({
+  key: 'id',
+  columns: [
+    { name: 'fileName', label: 'sandbox.storageFilename' },
+    { name: 'mimeType', label: 'sandbox.storageType' },
+    { name: 'fileSize', label: 'sandbox.storageSize' },
+    {
+      name: 'backend',
+      label: 'sandbox.storageLocation',
+      format: [
+        { rules: { type: 'equals', params: 'DB' }, text: t('sandbox.storageDatabase') },
+        { rules: { type: 'equals', params: 'S3' }, text: 'S3' },
+      ],
+    },
+    { name: 'createdAt', label: 'sandbox.storageUploaded', format: { tsFormat: 'datetime' } },
+    {
+      name: 'actions',
+      label: 'sandbox.storageActions',
+      actions: [
+        {
+          name: 'sandbox.storageDownload',
+          title: 'sandbox.storageDownload',
+          format: { icon: '$mdiDownload' },
+        },
+        {
+          name: 'sandbox.storageDeleteFile',
+          title: 'sandbox.storageDeleteFile',
+          format: { icon: '$mdiDelete', color: 'error' },
+        },
+      ],
+    },
+  ],
+}))
 
 async function run(action: string, call: () => Promise<void>) {
   if (busy.value || !auth.authenticated.value) return
@@ -191,25 +151,53 @@ async function run(action: string, call: () => Promise<void>) {
   } catch (error) {
     message.value = {
       type: 'error',
-      text: error instanceof Error ? error.message : 'The storage request failed.',
+      text: error instanceof Error ? error.message : t('sandbox.storageRequestError'),
     }
   } finally {
     busy.value = undefined
   }
 }
 
-async function load(cursor?: string) {
-  const query = new URLSearchParams({ limit: String(pageSize) })
-  if (cursor) query.set('cursor', cursor)
-  const response = await http.get<components['schemas']['SandboxListStorageResponse']>(
-    `/sandbox/storage?${query}`,
-  )
-  if (response.error || !response.data) throw new Error('Files could not be loaded.')
-  items.value = response.data.items
-  nextCursor.value = response.data.nextCursor
+async function fetchFiles({ cursor, limit, signal, complete }: OvTableFetchRequest) {
+  try {
+    const response = await http.get<components['schemas']['SandboxListStorageResponse']>(
+      '/sandbox/storage',
+      { query: { cursor, limit }, signal },
+    )
+    if (signal.aborted) return complete()
+    if (response.error || !response.data) throw new Error(t('sandbox.storageLoadError'))
+    if (message.value?.type === 'error') message.value = undefined
+    complete(response.data)
+  } catch (error) {
+    if (!signal.aborted) {
+      message.value = {
+        type: 'error',
+        text: error instanceof Error ? error.message : t('sandbox.storageLoadError'),
+      }
+    }
+    complete()
+  }
 }
 
-const list = (cursor?: string) => run('list', () => load(cursor))
+function onAction(action: string, _rows: unknown, row?: unknown) {
+  if (busy.value || !auth.authenticated.value) return
+  if (
+    !row ||
+    typeof row !== 'object' ||
+    !('id' in row) ||
+    typeof row.id !== 'string' ||
+    !('fileName' in row) ||
+    typeof row.fileName !== 'string' ||
+    !('fileSize' in row) ||
+    typeof row.fileSize !== 'number'
+  ) {
+    message.value = { type: 'error', text: t('sandbox.storageRequestError') }
+    return
+  }
+  const item = { id: row.id, fileName: row.fileName, fileSize: row.fileSize }
+  if (action === 'sandbox.storageDownload') void download(item)
+  else if (action === 'sandbox.storageDeleteFile') pendingDelete.value = item
+}
 
 const upload = () =>
   run('upload', async () => {
@@ -220,18 +208,24 @@ const upload = () =>
       selected,
       { meta: {} },
     )
-    if (response.error || !response.data?.id) throw new Error('File could not be uploaded.')
+    if (response.error || !response.data?.id) throw new Error(t('sandbox.storageUploadError'))
     file.value = undefined
-    message.value = { type: 'success', text: `${selected.name} uploaded.` }
-    await load()
+    message.value = {
+      type: 'success',
+      text: t('sandbox.storageUploadedSuccess', { name: selected.name }),
+    }
+    await table.value?.fetch('first')
   })
 
-const download = (item: Item) =>
+const download = (item: Pick<Item, 'id' | 'fileName' | 'fileSize'>) =>
   run(`download:${item.id}`, async () => {
     await http.download(`/sandbox/storage/${encodeURIComponent(item.id)}`, item.fileName, {
       expectedSize: Number(item.fileSize),
     })
-    message.value = { type: 'success', text: `${item.fileName} downloaded.` }
+    message.value = {
+      type: 'success',
+      text: t('sandbox.storageDownloadSuccess', { name: item.fileName }),
+    }
   })
 
 const remove = () =>
@@ -239,32 +233,21 @@ const remove = () =>
     const item = pendingDelete.value
     if (!item) return
     const response = await http.delete(`/sandbox/storage/${encodeURIComponent(item.id)}`)
-    if (response.error) throw new Error('File could not be deleted.')
+    if (response.error) throw new Error(t('sandbox.storageDeleteError'))
     pendingDelete.value = undefined
-    items.value = items.value.filter((stored) => stored.id !== item.id)
-    message.value = { type: 'success', text: `${item.fileName} deleted.` }
+    message.value = {
+      type: 'success',
+      text: t('sandbox.storageDeleteSuccess', { name: item.fileName }),
+    }
+    await table.value?.fetch('first')
   })
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
-}
-
-function formatDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
-}
 
 watch(
   auth.authenticated,
-  (authenticated) => {
-    items.value = []
-    nextCursor.value = undefined
+  () => {
     pendingDelete.value = undefined
     file.value = undefined
     message.value = undefined
-    if (authenticated) void list()
   },
   { immediate: true },
 )

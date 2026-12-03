@@ -1,10 +1,18 @@
-import { odbLiteral, type PlsqlRenderable } from '../../schema/attribute.js'
+import { odbLiteral, plsqlCall, type PlsqlRenderable } from '../../schema/attribute.js'
 import { odbOracle } from '../../oracle/index.js'
+import { odbBlock } from '../../schema/package.js'
 import { odbEmailsPackage } from './package.js'
 import { emails, emailsAddr, emailsAttc, emailsRefs } from './tables.js'
 import { emailsTypes } from './types.js'
 
 export { odbEmailsPackage } from './package.js'
+
+function schemaName(schema?: string): string {
+  if (!schema || !/^[A-Za-z][A-Za-z0-9_$#]{0,127}$/.test(schema)) {
+    throw new Error('odbEmails.backfillStorageRefs(): schema is required.')
+  }
+  return schema.toUpperCase()
+}
 
 export const odbEmails = {
   toSQLUp(options: { schema?: string } = {}): string {
@@ -46,6 +54,16 @@ export const odbEmails = {
   },
   attc(id: PlsqlRenderable, ownerId: PlsqlRenderable, storageId: PlsqlRenderable) {
     return odbEmailsPackage.attc(id, ownerId, storageId)
+  },
+  backfillStorageRefs: {
+    toSQLUp({ schema }: { schema?: string } = {}) {
+      return odbBlock((body) =>
+        body.call(plsqlCall(`${schemaName(schema)}.odb_emails.backfill_storage_refs`)),
+      )
+    },
+    toSQLDown() {
+      return ''
+    },
   },
   ref(
     id: PlsqlRenderable,

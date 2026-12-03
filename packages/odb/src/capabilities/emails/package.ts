@@ -15,11 +15,49 @@ import {
 import { odbLob } from '../../helpers/lob/lob.js'
 import { odbSettings } from '../settings/settings.js'
 import { odbStorage } from '../storage/storage.js'
-import { storageFiles } from '../storage/tables.js'
+import { storageFiles, storageRefs } from '../storage/tables.js'
 import { emails, emailsAddr, emailsAttc, emailsRefs } from './tables.js'
 import { emailsTypes } from './types.js'
 
 export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
+  const backfillStorageRefs = pkg.proc('backfill_storage_refs', {}, ({ body }) => {
+    body.forQuery(
+      'attachment',
+      odbQuery().selectFrom(emailsAttc).select([emailsAttc.idStorage, emailsAttc.idEmail]),
+      (attachment, loop) => {
+        const storageId = attachment.column('id_storage')
+        const emailId = attachment.column('id_email')
+        loop.query(
+          odbQuery()
+            .mergeInto(storageRefs.as('target'))
+            .using(
+              {
+                idStorage: storageId,
+                entityType: odbLiteral('emails.email'),
+                entityId: emailId,
+                relationship: odbLiteral('attachment'),
+              },
+              'source',
+            )
+            .on((target, source) =>
+              cond.and([
+                cond.eq(target.idStorage, source.idStorage),
+                cond.eq(target.entityType, source.entityType),
+                cond.eq(target.entityId, source.entityId),
+                cond.eq(target.relationship, source.relationship),
+              ]),
+            )
+            .whenNotMatched({
+              idStorage: storageId,
+              entityType: odbLiteral('emails.email'),
+              entityId: emailId,
+              relationship: odbLiteral('attachment'),
+            }),
+        )
+      },
+    )
+  })
+
   const validateHeader = pkg.privateProc('validate_header', (proc) => {
     const { value } = proc.parameters({ in: { value: odbType.string() } })
     proc.body((body) =>
@@ -226,16 +264,22 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
     'attc',
     { in: { id: emailsTypes.id, ownerId: odbType.string(), storageId: odbType.guid() } },
     ({ params: { id, ownerId, storageId }, body }) => {
-      const { fileName, mimeType, fileSize, content, meta } = body.variables({
-        fileName: odbType.string(255),
-        mimeType: odbType.string(200),
-        fileSize: odbType.number(),
-        content: odbType.blob(),
-        meta: odbType.clob(),
-      })
+      body.savepoint('email_attachment')
       body.call(lockEditable.invoke(id))
-      body.call(odbStorage.read(ownerId, storageId, fileName, mimeType, fileSize, content, meta))
+      body.call(
+        odbStorage.ref.add(
+          ownerId,
+          storageId,
+          odbLiteral('emails.email'),
+          id,
+          odbLiteral('attachment'),
+        ),
+      )
       body.insertInto(emailsAttc, { idEmail: id, idStorage: storageId })
+      body.whenOthers((failed) => {
+        failed.rollback('email_attachment')
+        failed.raise()
+      })
     },
   )
 
@@ -287,6 +331,10 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
           accepted,
           boundary,
           content,
+          attachmentFileName,
+          attachmentMimeType,
+          attachmentFileSize,
+          attachmentMeta,
           error,
           count,
         } = body.variables({
@@ -304,6 +352,10 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
           accepted: odbType.boolean(),
           boundary: odbType.string(80),
           content: odbType.blob(),
+          attachmentFileName: odbStorage.types.fileName,
+          attachmentMimeType: odbStorage.types.mimeType,
+          attachmentFileSize: odbStorage.types.fileSize,
+          attachmentMeta: odbStorage.types.meta,
           error: odbType.string(2000),
           count: odbType.number(),
         })
@@ -658,18 +710,29 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
             odbQuery()
               .selectFrom(attachments)
               .join(files, cond.eq(files.id, attachments.idStorage))
-              .select([files.fileName, files.mimeType, files.content])
+              .select([files.ownerId, files.fileName, files.mimeType, attachments.idStorage])
               .where(cond.eq(attachments.idEmail, id))
               .orderBy(attachments.idStorage),
             (record, loop) => {
-              loop.call(validateHeader.invoke(record.column('file_name')))
-              loop.call(validateHeader.invoke(record.column('mime_type')))
+              loop.call(
+                odbStorage.read(
+                  record.column('owner_id'),
+                  record.column('id_storage'),
+                  attachmentFileName,
+                  attachmentMimeType,
+                  attachmentFileSize,
+                  content,
+                  attachmentMeta,
+                ),
+              )
+              loop.call(validateHeader.invoke(attachmentFileName))
+              loop.call(validateHeader.invoke(attachmentMimeType))
               loop.call(line.invoke(plsqlExpr.concat('--', boundary)))
-              loop.call(line.invoke(plsqlExpr.concat('Content-Type: ', record.column('mime_type'))))
+              loop.call(line.invoke(plsqlExpr.concat('Content-Type: ', attachmentMimeType)))
               loop.call(line.invoke(odbLiteral('Content-Transfer-Encoding: base64')))
-              loop.call(attachmentHeader.invoke(record.column('file_name')))
+              loop.call(attachmentHeader.invoke(attachmentFileName))
               loop.call(line.invoke())
-              loop.call(base64.invoke(record.column('content', 'BLOB')))
+              loop.call(base64.invoke(content))
             },
           )
           delivery.call(line.invoke(plsqlExpr.concat('--', boundary, '--')))
@@ -739,5 +802,5 @@ export const odbEmailsPackage = odbPackage('odb_emails', (pkg) => {
     )
     .autonomous()
 
-  return { mail, addr, ref, attc, send, list }
+  return { backfillStorageRefs, mail, addr, ref, attc, send, list }
 })

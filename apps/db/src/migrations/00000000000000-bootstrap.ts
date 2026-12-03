@@ -52,6 +52,7 @@ export const migration = defineMigration('00000000000000_bootstrap', {
   .install(odbAuth.config())
   .install(odbAcl)
   .install(odbEmails)
+  .install(odbEmails.backfillStorageRefs)
   .install(
     odbSettings.seed(
       { id: 'SMTP_HOST', value: '', meta: { label: 'SMTP host', type: 'string' } },
@@ -91,6 +92,56 @@ export const migration = defineMigration('00000000000000_bootstrap', {
       meta: { label: 'Application version', type: 'string' },
     }),
   )
+  .install(
+    odbSettings.seed(
+      {
+        id: 'S3_ENABLED',
+        value: 'N',
+        meta: { label: 'Enable S3-compatible storage', type: 'switch' },
+      },
+      {
+        id: 'S3_ENDPOINT',
+        value: '',
+        meta: { label: 'S3 endpoint base URL (no path or trailing slash)', type: 'string' },
+      },
+      {
+        id: 'S3_REGION',
+        value: '',
+        meta: { label: 'S3 signing region', type: 'string' },
+      },
+      {
+        id: 'S3_BUCKET',
+        value: '',
+        meta: { label: 'S3 bucket name', type: 'string' },
+      },
+      {
+        id: 'S3_ACCESS_KEY_ID',
+        value: '',
+        meta: { label: 'S3 access key ID', type: 'password', secret: 'Y' },
+      },
+      {
+        id: 'S3_SECRET_ACCESS_KEY',
+        value: '',
+        meta: { label: 'S3 secret access key', type: 'password', secret: 'Y' },
+      },
+      {
+        id: 'S3_PREFIX',
+        value: 'odbvue',
+        meta: { label: 'S3 object key prefix', type: 'string' },
+      },
+      {
+        id: 'S3_DEFAULT_HOT_DAYS',
+        value: '7',
+        meta: { label: 'Days to keep new files in Oracle', type: 'number' },
+      },
+      {
+        id: 'S3_SYNC_BATCH_SIZE',
+        value: '10',
+        meta: { label: 'Maximum files per storage sync run', type: 'number' },
+      },
+    ),
+  )
+  .install(odbStorage.transferJob)
   .install(
     odbAuth.seedUser({
       username: odbEnv.appUsername,

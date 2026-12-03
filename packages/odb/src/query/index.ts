@@ -158,6 +158,7 @@ export class SelectQueryBuilder<
   private _limit?: number | { toSQL(): string }
   private _forUpdate = false
   private _nowait = false
+  private _skipLocked = false
   private _into?: string
   private _schema?: string
   private _pagination?: CursorQueryMetadata
@@ -458,10 +459,14 @@ export class SelectQueryBuilder<
     return typeof this._limit === 'number' ? String(this._limit) : exprSql(this._limit!)
   }
 
-  /** Lock the selected rows for update. */
-  forUpdate(options: { nowait?: boolean } = {}): this {
+  /** Lock the selected rows for update, optionally without waiting on other workers. */
+  forUpdate(options: { nowait?: boolean; skipLocked?: boolean } = {}): this {
+    if (options.nowait && options.skipLocked) {
+      throw new Error('forUpdate: nowait and skipLocked cannot both be enabled.')
+    }
     this._forUpdate = true
     this._nowait = options.nowait === true
+    this._skipLocked = options.skipLocked === true
     return this
   }
 
@@ -513,7 +518,13 @@ export class SelectQueryBuilder<
       sql += ` ORDER BY ${parts.join(', ')}`
     }
     if (this._limit !== undefined) sql += ` FETCH FIRST ${this.limitSql()} ROWS ONLY`
-    if (this._forUpdate) sql += this._nowait ? ' FOR UPDATE NOWAIT' : ' FOR UPDATE'
+    if (this._forUpdate) {
+      sql += this._skipLocked
+        ? ' FOR UPDATE SKIP LOCKED'
+        : this._nowait
+          ? ' FOR UPDATE NOWAIT'
+          : ' FOR UPDATE'
+    }
     return sql
   }
 }

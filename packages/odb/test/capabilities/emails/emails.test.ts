@@ -120,7 +120,17 @@ describe('Emails', () => {
     expect(sql).toContain('EMAILS_CONTENT_REQUIRED')
     expect(sql).toContain('EMAILS_PRIORITY_INVALID')
     expect(sql).toContain('FETCH FIRST NVL(p_limit, 25) + 1 ROWS ONLY')
-    expect(sql).toContain('odb_storage.read(p_owner_id, p_storage_id')
+    expect(sql).toContain(
+      "odb_storage.ref_add(p_owner_id, p_storage_id, 'emails.email', p_id, 'attachment')",
+    )
+    expect(sql).toContain(
+      'odb_storage.read(a.owner_id, a.id_storage, l_attachment_file_name, l_attachment_mime_type',
+    )
+    expect(sql).toContain(
+      "odb_storage.ref_add(p_owner_id, p_storage_id, 'emails.email', p_id, 'attachment')",
+    )
+    expect(sql).toContain('MERGE INTO odb_storage_refs target')
+    expect(sql).not.toContain('s.content FROM odb_emails_attc')
     expect(sql).toContain('EMAILS_ALREADY_SENT')
     expect(sql).toContain('EMAILS_BUSY')
     expect(sql).toContain('FOR UPDATE NOWAIT')
@@ -171,6 +181,7 @@ describe('Emails', () => {
     const node = odbEmailsPackage.application()
     expect(JSON.stringify(node)).not.toContain('"kind":"raw"')
     expect(node.procedures.map((proc) => proc.name)).toEqual([
+      'backfill_storage_refs',
       'mail',
       'addr',
       'ref',
@@ -178,6 +189,9 @@ describe('Emails', () => {
       'list',
       'send',
     ])
+    expect(odbEmails.backfillStorageRefs.toSQLUp({ schema: 'APP' })).toContain(
+      'APP.odb_emails.backfill_storage_refs;',
+    )
     expect(node.procedures.find((proc) => proc.name === 'send')?.autonomous).toBe(true)
     expect(node.procedures.find((proc) => proc.name === 'list')?.body?.resultSets?.P_ITEMS).toEqual(
       odbEmails.list('after', 'limit', 'items').cursors?.ITEMS,

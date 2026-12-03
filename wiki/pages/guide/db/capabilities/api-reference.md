@@ -11,8 +11,9 @@ transaction behavior, and the sandbox example.
 `odbAcl` provides `addHttp(host, port?)`, `removeHttp(host, port?)`,
 `addSmtp(host, port?)`, `removeSmtp(host, port?)`, and `list(items)` for the
 application schema. Default exact ports are 443 and 587; only `http` or `smtp`
-is granted. See the [Network ACL guide](./acl) for schema provisioning prerequisites,
-typed calls, and sandbox services.
+is granted. `ov ss` creates the SMTP ACL and, when an S3 endpoint is supplied,
+the exact-host/port HTTP ACL. See the [Network ACL guide](./acl) for schema
+provisioning prerequisites, typed calls, and sandbox services.
 
 ## Emails
 
@@ -21,8 +22,9 @@ storage-backed attachments. See the [Emails guide](./emails) for SMTP settings,
 transaction boundaries, typed calls, and sandbox services.
 Bootstrap leaves `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `SMTP_FROM_ADDR`, and `SMTP_FROM_NAME` empty. Run `ov setup-settings` (alias `ov ss`)
-after deployment to fill them and update the SMTP host ACL. The command also
-provisions [JWT settings](./auth#jwt-configuration) and `APP_PUBLIC_URL` for signup
+after deployment to fill them and update the SMTP host ACL. It can also configure
+S3 settings and creates an HTTP ACL whenever `S3_ENDPOINT` is supplied.
+The command also provisions [JWT settings](./auth#jwt-configuration) and `APP_PUBLIC_URL` for signup
 confirmation emails; `ov setup settings` is equivalent. The application URL can
 be imported using the case-insensitive `app_public_url` JSON key or entered at
 the prompt (development default `http://localhost:5173/`).

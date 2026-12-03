@@ -1132,6 +1132,7 @@ export interface components {
             fileName: string;
             mimeType: string;
             fileSize: number;
+            backend: string;
             meta: unknown;
             /** Format: date-time */
             createdAt: string;
