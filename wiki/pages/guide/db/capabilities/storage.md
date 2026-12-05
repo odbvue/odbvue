@@ -118,24 +118,38 @@ to due, unassigned transfers. Retries reuse that assignment even after a default
 change or interrupted upload; transfers not yet assigned use the new default.
 The job uploads to a deterministic key, downloads the object back, and checks its length and
 SHA-256 before switching the file to the S3 backend and clearing the Oracle
-BLOB. Failed attempts and their error text remain in `odb_storage_transfers` and retry
+BLOB. Definite failed attempts and their error text remain in `odb_storage_transfers` and retry
 after five minutes, up to 10 attempts. An owner can manually retry a failed
 transfer with `odbStorage.retry(ownerId, transferId)`. `read` transparently
 fetches S3 objects from the file's saved endpoint and verifies their size and
 checksum, regardless of whether new moves are enabled. S3 deletion is also
 queued: the file is hidden immediately, then the job deletes the remote object
 and its metadata. Deletion is blocked while a file has references. Delete
-transfers copy the saved endpoint and key from the file. If a move fails after
-the object may have been written, its endpoint and key remain recorded so a
-subsequent file deletion can queue remote cleanup. Invalid default configuration
+transfers copy the saved endpoint and key from the file, which retains that location
+until remote deletion succeeds. Deleting a file with a processing move waits for
+that move to finish before queuing cleanup. Invalid default configuration
 records a failed assignment without preventing already assigned transfers from
 using their own endpoints.
 
 The worker orders eligible transfers by creation time before applying the batch
 limit. It atomically marks each transfer as processing and commits that claim
 before remote requests, without holding transfer or file locks during network
-I/O. Each transfer's final state is committed independently. Transfers left
-processing for more than six hours are recovered and retried. `sync` runs as an autonomous
+I/O. Each transfer's final state is committed independently and fenced by a
+unique claim token. Expired DELETE claims are recovered after six hours; a late
+worker cannot finalize a reclaimed claim.
+
+An interrupted MOVE, or a PUT that fails without a confirmed response, remains
+`PROCESSING` for operator investigation, even after its lease expires. A timeout
+does not prove the S3 server stopped writing, so automatic retry or cleanup could
+otherwise leave a late object behind. Inspect `started_at`, `lease_until`, `error`
+and the saved endpoint and key. Before intervening, ensure the original Oracle
+session has stopped and the S3 service has definitively finished any in-flight
+PUT for that key. If that cannot be established, leave the transfer quarantined.
+Once it is safe, an administrator can mark that specific MOVE `FAILED`, clear
+its claim and lease, and use the owner-scoped retry. If the file is `DELETING`,
+the retried move queues deletion instead of uploading.
+
+`sync` runs as an autonomous
 transaction so its commits do not commit a caller's unrelated work. With
 `S3_ENABLED = 'N'`, new moves pause while queued deletes continue; reads remain
 available for existing S3-backed files.

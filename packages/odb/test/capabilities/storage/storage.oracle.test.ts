@@ -202,6 +202,7 @@ BEGIN
     (id, owner_id, file_name, mime_type, file_size, backend, s3_endpoint_id, object_key)
   VALUES (l_file, 'storage-test', 'test.txt', 'text/plain', 1, 'S3', l_a, 'prefix/test');
   odb_storage.remove('storage-test', l_file);
+  odb_storage.remove('storage-test', l_file);
   odb_storage.use_s3(:name_b);
   odb_storage.configure_s3(:name_a, 'https://a.example.test', 'eu-stockholm-1',
     'bucket-a', 'rotated-access', 'rotated-secret', 'prefix');
@@ -225,6 +226,69 @@ BEGIN
   expect_immutable(:name_b, 'https://b.example.test', 'eu-stockholm-1', 'bucket-b', 'prefix');
 END;`,
         { name_a: `storage-test-a-${suffix}`, name_b: `storage-test-b-${suffix}` },
+      )
+    }, 30_000)
+
+    it('preserves locations through deletion and waits for processing moves', async () => {
+      const suffix = randomBytes(8).toString('hex')
+      await connection.execute(
+        `DECLARE
+  l_endpoint CHAR(32);
+  l_file CHAR(32);
+  l_count NUMBER;
+  l_rejected BOOLEAN := FALSE;
+  PROCEDURE check_remove(p_status VARCHAR2, p_processing BOOLEAN) IS
+    l_key VARCHAR2(100);
+  BEGIN
+    l_file := LOWER(RAWTOHEX(SYS_GUID()));
+    l_key := 'test/' || l_file;
+    INSERT INTO odb_storage_files
+      (id, owner_id, file_name, mime_type, file_size, backend, status, content, s3_endpoint_id, object_key)
+    VALUES (l_file, 'storage-test', 'test.txt', 'text/plain', 0, 'DB', p_status,
+      EMPTY_BLOB(), l_endpoint, l_key);
+    IF p_processing THEN
+      INSERT INTO odb_storage_transfers
+        (storage_id, source_backend, target_backend, operation, status, s3_endpoint_id, object_key)
+      VALUES (l_file, 'DB', 'S3', 'MOVE', 'PROCESSING', l_endpoint, l_key);
+    END IF;
+    odb_storage.remove('storage-test', l_file);
+    odb_storage.remove('storage-test', l_file);
+    SELECT COUNT(*) INTO l_count FROM odb_storage_files
+      WHERE id = l_file AND status = 'DELETING' AND s3_endpoint_id = l_endpoint AND object_key = l_key;
+    IF l_count != 1 THEN
+      RAISE_APPLICATION_ERROR(-20000, 'Deletion lost the remote location');
+    END IF;
+    SELECT COUNT(*) INTO l_count FROM odb_storage_transfers
+      WHERE storage_id = l_file AND operation = 'DELETE' AND s3_endpoint_id = l_endpoint AND object_key = l_key;
+    IF (p_processing AND l_count != 0) OR (NOT p_processing AND l_count != 1) THEN
+      RAISE_APPLICATION_ERROR(-20000, 'Incorrect cleanup queue for move state');
+    END IF;
+  END;
+BEGIN
+  odb_storage.configure_s3(:name, 'https://storage.example.test', 'eu-stockholm-1',
+    'test-bucket', 'access', 'secret', NULL);
+  SELECT id INTO l_endpoint FROM odb_storage_s3_endpoints WHERE name = :name;
+  check_remove('MIGRATING', TRUE);
+  check_remove('MIGRATING', FALSE);
+  check_remove('ERROR', FALSE);
+  check_remove('ERROR', TRUE);
+
+  l_file := LOWER(RAWTOHEX(SYS_GUID()));
+  INSERT INTO odb_storage_files (id, owner_id, file_name, mime_type, file_size, content)
+    VALUES (l_file, 'storage-test', 'test.txt', 'text/plain', 0, EMPTY_BLOB());
+  INSERT INTO odb_storage_refs (id_storage, entity_type, entity_id, relationship)
+    VALUES (l_file, 'test', 'entity', 'test');
+  BEGIN
+    odb_storage.remove('storage-test', l_file);
+  EXCEPTION WHEN OTHERS THEN
+    IF INSTR(SQLERRM, 'STORAGE_FILE_REFERENCED') = 0 THEN RAISE; END IF;
+    l_rejected := TRUE;
+  END;
+  IF NOT l_rejected THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Referenced file was deleted');
+  END IF;
+END;`,
+        { name: `storage-state-${suffix}` },
       )
     }, 30_000)
   },

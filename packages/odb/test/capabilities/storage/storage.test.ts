@@ -194,10 +194,10 @@ describe('Storage', () => {
     expect(assignment).toContain('COMMIT;')
     expect(assignment).not.toContain('s3_request(')
     expect(sync).toContain(
-      "SET status = 'PROCESSING', started_at = SYS_EXTRACT_UTC(SYSTIMESTAMP), error = NULL",
+      "SET status = 'PROCESSING', started_at = SYS_EXTRACT_UTC(SYSTIMESTAMP), claim_token = l_claim_token",
     )
     expect(sync).toContain('IF SQL%ROWCOUNT > 0 THEN')
-    expect(sync).toContain("NUMTODSINTERVAL(-21600, 'SECOND')")
+    expect(sync).toContain("NUMTODSINTERVAL(21600, 'SECOND')")
     expect(processing).not.toContain('FOR UPDATE SKIP LOCKED')
     expect(processing).toContain('load_s3_config(l_s3_endpoint_id,')
     expect(processing).toContain('ROLLBACK TO storage_transfer')
@@ -230,6 +230,46 @@ describe('Storage', () => {
     expect(sync).toContain("status = 'DELETING'")
     expect(retry).toContain('l_stored_owner_id != p_owner_id')
     expect(retry).toContain("SET status = 'PENDING', attempts = 0")
+  })
+
+  it('retains the remote location during deletion and defers cleanup while a move is processing', () => {
+    const remove = procedure('remove')
+    const sync = procedure('sync')
+    expect(sql).toContain("status IN ('MIGRATING', 'ERROR', 'DELETING')")
+    expect(remove).not.toContain('s3_endpoint_id = NULL')
+    expect(sync).not.toContain('s3_endpoint_id = NULL, object_key = NULL')
+    expect(remove.indexOf('SAVEPOINT storage_remove')).toBeLessThan(
+      remove.indexOf('STORAGE_FILE_REFERENCED'),
+    )
+    expect(remove).toContain("operation = 'MOVE' AND status = 'PROCESSING'")
+    expect(remove).toContain('IF l_count = 0 THEN')
+    expect(sync).toContain('l_file_s3_endpoint_id != l_s3_endpoint_id')
+    expect(sync).toContain('l_object_key != l_transfer_object_key')
+    expect(sync).toContain(
+      'SELECT status INTO l_status FROM odb_storage_files WHERE id = l_storage_id FOR UPDATE',
+    )
+  })
+
+  it('fences reclaimed deletes and quarantines uncertain or stale uploads', () => {
+    const sync = procedure('sync')
+    const lockClaim = sql.slice(
+      sql.indexOf('  FUNCTION lock_transfer_claim(', sql.indexOf('PACKAGE BODY')),
+      sql.indexOf('  END lock_transfer_claim;'),
+    )
+    expect(lockClaim).toContain("status = 'PROCESSING' AND claim_token = p_token")
+    expect(lockClaim).toContain('FOR UPDATE')
+    expect(sync).toContain(
+      "status = 'PROCESSING' AND operation = 'DELETE' AND lease_until < SYS_EXTRACT_UTC(SYSTIMESTAMP)",
+    )
+    expect(sync).toContain('l_claim_token := LOWER(RAWTOHEX(SYS_GUID()))')
+    expect(sync.match(/lock_transfer_claim\(transfer\.id, l_claim_token\)/g)).toHaveLength(4)
+    expect(sync).toContain("IF (l_operation = 'MOVE' AND l_put_pending = TRUE) THEN")
+    expect(sync.indexOf('l_put_pending := TRUE')).toBeLessThan(
+      sync.indexOf("'PUT', l_file_content"),
+    )
+    expect(
+      sync.indexOf('l_put_pending := FALSE', sync.indexOf('l_put_pending := TRUE')),
+    ).toBeGreaterThan(sync.indexOf("'PUT', l_file_content"))
   })
 
   it('orders transfer selection before applying the batch limit and caps automatic attempts', () => {

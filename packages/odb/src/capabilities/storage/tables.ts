@@ -39,7 +39,7 @@ export const storageFiles = odbTable('odb_storage_files', (table) => ({
   .check('odb_storage_files_chk_status', "status IN ('ACTIVE', 'MIGRATING', 'ERROR', 'DELETING')")
   .check(
     'odb_storage_files_chk_location',
-    "(backend = 'DB' AND (object_key IS NULL OR status IN ('MIGRATING', 'ERROR'))) OR (backend = 'S3' AND object_key IS NOT NULL)",
+    "(backend = 'DB' AND (object_key IS NULL OR status IN ('MIGRATING', 'ERROR', 'DELETING'))) OR (backend = 'S3' AND object_key IS NOT NULL)",
   )
   .check(
     'odb_storage_files_chk_s3',
@@ -86,6 +86,8 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
   attempts: table.number().precision(10).notNull().default(0),
   nextAttemptAt: table.timestamp(),
   startedAt: table.timestamp(),
+  claimToken: table.guid(),
+  leaseUntil: table.timestamp(),
   completedAt: table.timestamp(),
   error: table.string(2000),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
