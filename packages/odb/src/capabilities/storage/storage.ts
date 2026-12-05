@@ -102,6 +102,9 @@ export const odbStorage = {
   remove(ownerId: PlsqlRenderable, id: PlsqlRenderable) {
     return odbStoragePackage.remove(ownerId, id)
   },
+  retry(ownerId: PlsqlRenderable, transferId: PlsqlRenderable) {
+    return odbStoragePackage.retry(ownerId, transferId)
+  },
   sync() {
     return odbStoragePackage.sync()
   },

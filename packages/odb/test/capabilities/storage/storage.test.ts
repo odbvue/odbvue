@@ -31,7 +31,8 @@ describe('Storage', () => {
     expect(sql).toContain('CREATE OR REPLACE PACKAGE APP.odb_storage AS')
     expect(sql).toContain('AWS4-HMAC-SHA256')
     expect(sql).toContain('UTL_HTTP.BEGIN_REQUEST')
-    expect(sql).toContain('FOR UPDATE SKIP LOCKED')
+    expect(sql).toContain('FETCH FIRST l_batch_size ROWS ONLY')
+    expect(sql).not.toContain('ROWNUM')
     expect(sql).toContain('STORAGE_OBJECT_INTEGRITY_FAILED')
     expect(sql).toContain("setting_value('S3_DEFAULT_HOT_DAYS')")
     expect(sql).not.toContain('odb_http')
@@ -66,7 +67,8 @@ describe('Storage', () => {
     expect(sql).toContain("INSTR(p_prefix, '..')")
     expect(sql).toContain("REGEXP_SUBSTR(p_endpoint, ':[0-9]+$')")
     expect(sql).toContain("REGEXP_SUBSTR(p_endpoint, '^https?://([^/]+)', 1, 1, 'i', 1)")
-    expect(sql).toContain("CASE WHEN l_operation = 'DELETE' THEN 'DELETING' ELSE 'ERROR' END")
+    expect(sql).toContain('attempts < 10')
+    expect(sql).toContain("'Recovered stale processing transfer'")
   })
 
   it('separates canonical headers and signed headers with a blank line', () => {
@@ -96,6 +98,7 @@ describe('Storage', () => {
       'odb_storage.read(u, id, f, m, s, b, meta)',
     )
     expect(odbStorage.remove('u', 'id').toSQL()).toBe('odb_storage.remove(u, id)')
+    expect(odbStorage.retry('u', 'transfer').toSQL()).toBe('odb_storage.retry(u, transfer)')
     expect(odbStorage.sync().toSQL()).toBe('odb_storage.sync()')
     expect(odbStorage.ref.add('u', 'id', 'type', 'entity', 'relationship').toSQL()).toBe(
       'odb_storage.ref_add(u, id, type, entity, relationship)',
@@ -190,20 +193,54 @@ describe('Storage', () => {
     expect(assignment).toContain('SET s3_endpoint_id = l_s3_endpoint_id, object_key = l_object_key')
     expect(assignment).toContain('COMMIT;')
     expect(assignment).not.toContain('s3_request(')
-    expect(processing).toContain('WHERE (s3_endpoint_id IS NOT NULL')
-    expect(processing).not.toContain("setting_value('S3_ENDPOINT_ID')")
-    expect(processing).toContain('l_s3_endpoint_id := transfer.s3_endpoint_id')
-    expect(processing).toContain('l_transfer_object_key := transfer.object_key')
+    expect(sync).toContain(
+      "SET status = 'PROCESSING', started_at = SYS_EXTRACT_UTC(SYSTIMESTAMP), error = NULL",
+    )
+    expect(sync).toContain('IF SQL%ROWCOUNT > 0 THEN')
+    expect(sync).toContain("NUMTODSINTERVAL(-21600, 'SECOND')")
+    expect(processing).not.toContain('FOR UPDATE SKIP LOCKED')
     expect(processing).toContain('load_s3_config(l_s3_endpoint_id,')
-    expect(processing).toContain('l_object_key := l_transfer_object_key')
     expect(processing).toContain('ROLLBACK TO storage_transfer')
+    expect(processing.indexOf('COMMIT;')).toBeLessThan(processing.indexOf('s3_request('))
     expect(processing).toContain("status = 'MIGRATING', s3_endpoint_id = l_s3_endpoint_id")
-    const failure = processing.slice(processing.indexOf('ROLLBACK TO storage_transfer'))
-    expect(failure).not.toContain('s3_endpoint_id =')
-    expect(failure).not.toContain('object_key =')
-    expect(sync.match(/FOR UPDATE SKIP LOCKED/g)).toHaveLength(2)
     expect(assignment).toContain('ROLLBACK TO storage_assignment')
     expect(assignment).toContain("status = 'FAILED'")
+  })
+
+  it('keeps S3 reads and queued deletes available when migration sync is disabled', () => {
+    const read = procedure('read')
+    const sync = procedure('sync')
+    expect(read).toContain('load_s3_config(l_s3_endpoint_id,')
+    expect(read).not.toContain('s3_enabled()')
+    expect(sync).not.toContain('IF s3_enabled() = FALSE THEN')
+    expect(sync).toContain("operation = 'DELETE'")
+  })
+
+  it('queues cleanup for objects left by failed moves and supports owner-scoped retry', () => {
+    const remove = procedure('remove')
+    const sync = procedure('sync')
+    const retry = procedure('retry')
+    expect(sync).toContain(
+      "SET status = 'ERROR', s3_endpoint_id = l_s3_endpoint_id, object_key = l_transfer_object_key",
+    )
+    expect(remove).toContain(
+      'source_backend, target_backend, operation, s3_endpoint_id, object_key',
+    )
+    expect(remove).toContain("'DB', 'S3', 'DELETE'")
+    expect(sync).toContain("status = 'DELETING'")
+    expect(retry).toContain('l_stored_owner_id != p_owner_id')
+    expect(retry).toContain("SET status = 'PENDING', attempts = 0")
+  })
+
+  it('orders transfer selection before applying the batch limit and caps automatic attempts', () => {
+    const sync = procedure('sync')
+    expect(sync).toContain('ORDER BY created_at ASC, id ASC FETCH FIRST l_batch_size ROWS ONLY')
+    expect(sync).toContain(
+      'ORDER BY created_at ASC, id ASC FETCH FIRST l_batch_remaining ROWS ONLY',
+    )
+    expect(sync).toContain("DBMS_LOB.COMPARE(value, 'Y') = 0")
+    expect(sync).toContain('attempts < 10')
+    expect(sync).not.toContain('ROWNUM')
   })
 
   it('protects referenced files and validates entity references', () => {

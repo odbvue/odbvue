@@ -44,12 +44,12 @@ The table has a primary key on `id`, an index on `(owner_id, id)`, and a check l
 The bootstrap migration disables remote storage by default and seeds these
 global settings:
 
-| Setting                                     | Purpose                                                                    |
-| ------------------------------------------- | -------------------------------------------------------------------------- |
-| `S3_ENABLED`                                | `Y` enables scheduled transfers and remote reads/deletes.                  |
-| `S3_ENDPOINT_ID`                            | Default destination ID, maintained by trusted setup through `s3_default`.  |
-| `S3_DEFAULT_HOT_DAYS`                       | Days to retain new files in Oracle before upload, default `7`.             |
-| `S3_SYNC_BATCH_SIZE`                        | Maximum files processed per scheduled run, default `10` (range `1`–`100`). |
+| Setting               | Purpose                                                                    |
+| --------------------- | -------------------------------------------------------------------------- |
+| `S3_ENABLED`          | `Y` enables DB-to-S3 moves; queued remote deletes still run when disabled. |
+| `S3_ENDPOINT_ID`      | Default destination ID, maintained by trusted setup through `s3_default`.  |
+| `S3_DEFAULT_HOT_DAYS` | Days to retain new files in Oracle before upload, default `7`.             |
+| `S3_SYNC_BATCH_SIZE`  | Maximum files processed per scheduled run, default `10` (range `1`–`100`). |
 
 Seed named S3 configurations through `ov ss` using the `s3` JSON object.
 `s3_default` selects a configured name for future transfers; it may also select
@@ -118,20 +118,27 @@ to due, unassigned transfers. Retries reuse that assignment even after a default
 change or interrupted upload; transfers not yet assigned use the new default.
 The job uploads to a deterministic key, downloads the object back, and checks its length and
 SHA-256 before switching the file to the S3 backend and clearing the Oracle
-BLOB. Failed attempts and their error text remain in `odb_storage_transfers`
-and retry after five minutes. `read` transparently fetches S3 objects from the file's
-saved endpoint and verifies their size and checksum. S3 deletion is also queued: the file is hidden
-immediately, then the job deletes the remote object and its metadata. Deletion
-is blocked while a file has references. Delete transfers copy the saved endpoint
-and key from the file. Invalid default configuration records a failed assignment
-without preventing already assigned transfers from using their own endpoints.
+BLOB. Failed attempts and their error text remain in `odb_storage_transfers` and retry
+after five minutes, up to 10 attempts. An owner can manually retry a failed
+transfer with `odbStorage.retry(ownerId, transferId)`. `read` transparently
+fetches S3 objects from the file's saved endpoint and verifies their size and
+checksum, regardless of whether new moves are enabled. S3 deletion is also
+queued: the file is hidden immediately, then the job deletes the remote object
+and its metadata. Deletion is blocked while a file has references. Delete
+transfers copy the saved endpoint and key from the file. If a move fails after
+the object may have been written, its endpoint and key remain recorded so a
+subsequent file deletion can queue remote cleanup. Invalid default configuration
+records a failed assignment without preventing already assigned transfers from
+using their own endpoints.
 
-The worker processes at most the configured batch size and uses
-`FOR UPDATE SKIP LOCKED` so scheduled invocations do not claim the same work.
-`sync` runs as an autonomous transaction so its commits do not commit a caller's
-unrelated work.
-With `S3_ENABLED = 'N'`, the job does no work and remote reads/deletes
-are disabled.
+The worker orders eligible transfers by creation time before applying the batch
+limit. It atomically marks each transfer as processing and commits that claim
+before remote requests, without holding transfer or file locks during network
+I/O. Each transfer's final state is committed independently. Transfers left
+processing for more than six hours are recovered and retried. `sync` runs as an autonomous
+transaction so its commits do not commit a caller's unrelated work. With
+`S3_ENABLED = 'N'`, new moves pause while queued deletes continue; reads remain
+available for existing S3-backed files.
 
 ## Capability API
 
@@ -143,9 +150,10 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `write`                  | `ownerId`, `fileName`, `mimeType`, `content`, `meta`, `id` OUT                             | Creates a new file and returns its ID. Use `NULL` for default metadata. It does not replace an existing file. |
 | `read`                   | `ownerId`, `id`, `fileName` OUT, `mimeType` OUT, `fileSize` OUT, `content` OUT, `meta` OUT | Reads a file's BLOB and metadata.                                                                             |
 | `remove`                 | `ownerId`, `id`                                                                            | Deletes a file belonging to that owner.                                                                       |
+| `retry`                  | `ownerId`, `transferId`                                                                    | Resets one failed transfer for its owning user.                                                               |
 | `sync`                   | None                                                                                       | Processes a bounded batch of due moves and deletes; normally called by the seeded Scheduler job.              |
-| `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                    | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location. |
-| `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default. |
+| `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                 | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location.    |
+| `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default.                                      |
 | `ref.add` / `ref.remove` | `ownerId`, `id`, entity type/ID, relationship                                              | Adds or removes an owner-scoped file reference. Referenced files cannot be deleted.                           |
 | `ref.list`               | `ownerId`, `id`, `after`, `limit`, `items` OUT                                             | Cursor-paged references for one file.                                                                         |
 
@@ -155,6 +163,7 @@ body.call(odbStorage.write(ownerId, fileName, mimeType, content, meta, id))
 body.call(odbStorage.read(ownerId, id, fileName, mimeType, fileSize, content, meta))
 body.call(odbStorage.list(ownerId, after, limit, items))
 body.call(odbStorage.remove(ownerId, id))
+body.call(odbStorage.retry(ownerId, transferId))
 body.call(odbStorage.ref.add(ownerId, id, entityType, entityId, relationship))
 ```
 
@@ -292,6 +301,8 @@ The capability raises transport-independent ODB errors. The sandbox's ORDS handl
 | `STORAGE_FILE_NOT_FOUND`          | File does not exist for the supplied owner.                                                        |
 | `STORAGE_FILE_REFERENCED`         | At least one entity reference prevents deletion.                                                   |
 | `STORAGE_FILE_DELETE_PENDING`     | The file is already queued for remote deletion.                                                    |
+| `STORAGE_TRANSFER_NOT_FOUND`      | The failed transfer does not exist or is not owned by the supplied owner.                          |
+| `STORAGE_TRANSFER_NOT_RETRYABLE`  | The transfer changed state before the retry was applied.                                           |
 | `STORAGE_S3_CONFIG_INVALID`       | S3-compatible settings are missing or malformed.                                                   |
 | `STORAGE_OBJECT_REQUEST_FAILED`   | The endpoint returned an unexpected HTTP status.                                                   |
 | `STORAGE_OBJECT_INTEGRITY_FAILED` | Remote content does not match the stored size or checksum.                                         |
@@ -299,7 +310,7 @@ The capability raises transport-independent ODB errors. The sandbox's ORDS handl
 ## Limits And Scope
 
 This implementation provides DB-to-S3 transfer, verified remote reads, and
-queued deletion. It does not provide a transfer-history UI, manual retry API,
+queued deletion and owner-scoped manual retry. It does not provide a transfer-history UI,
 file replacement, versioning, previews, public/shareable download URLs,
 per-user quotas, resumable uploads, malware scanning, or content-based MIME
 detection. Inspect `odb_storage_transfers` for operational transfer history.
