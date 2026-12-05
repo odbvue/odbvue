@@ -3,13 +3,16 @@ import { odbPackage, odbType, PlsqlException } from '../../schema/package.js'
 import { odbQuery } from '../../query/index.js'
 import { odbDbmsCrypto, odbDbmsLob, odbDbmsUtility, odbOracle } from '../../oracle/index.js'
 import { odbSettings } from '../settings/settings.js'
+import { settingsStore } from '../settings/tables.js'
+import { settingsEncryption } from '../settings/encryption.js'
 import { MAX_FILE_BYTES, PACKAGE_NAME } from './constants.js'
-import { storageFiles, storageRefs, storageTransfers } from './tables.js'
+import { storageFiles, storageRefs, storageS3Endpoints, storageTransfers } from './tables.js'
 import { storageTypes } from './types.js'
 import { defineStorageS3 } from './s3.js'
 
 export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
   const s3 = defineStorageS3(pkg)
+  const { encrypt, decrypt } = settingsEncryption(pkg, 'odb-storage-s3')
 
   const setting = pkg.privateFunc('setting_value', odbSettings.types.value, (fn) => {
     const { id } = fn.parameters({ in: { id: odbSettings.types.id } })
@@ -35,9 +38,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
     })
   })
 
-  const loadS3Config = pkg.privateProc('load_s3_config', (proc) => {
+  const validateS3Config = pkg.privateProc('validate_s3_config', (proc) => {
     const { endpoint, region, bucket, accessKey, secretKey, prefix } = proc.parameters({
-      out: {
+      in: {
         endpoint: odbType.string(2048),
         region: odbType.string(128),
         bucket: odbType.string(63),
@@ -51,21 +54,6 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         endpointPort: odbType.string(8),
         port: odbType.number(),
       })
-      for (const [id, output] of [
-        ['S3_ENDPOINT', endpoint],
-        ['S3_REGION', region],
-        ['S3_BUCKET', bucket],
-        ['S3_ACCESS_KEY_ID', accessKey],
-        ['S3_SECRET_ACCESS_KEY', secretKey],
-        ['S3_PREFIX', prefix],
-      ] as const) {
-        body.set(output, setting.invoke(odbLiteral(id)))
-      }
-      body.set(endpoint, odbOracle.lower(odbOracle.trim(endpoint)))
-      body.set(region, odbOracle.lower(odbOracle.trim(region)))
-      body.set(bucket, odbOracle.lower(odbOracle.trim(bucket)))
-      body.set(accessKey, odbOracle.trim(accessKey))
-      body.set(prefix, odbOracle.trim(prefix))
       body.ifThen(
         cond.or([
           cond.isNull(endpoint),
@@ -101,6 +89,213 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       })
     })
   })
+
+  const loadS3Config = pkg.privateProc('load_s3_config', (proc) => {
+    const { id, endpoint, region, bucket, accessKey, secretKey, prefix } = proc.parameters({
+      in: { id: storageS3Endpoints.id },
+      out: {
+        endpoint: storageS3Endpoints.endpoint,
+        region: storageS3Endpoints.region,
+        bucket: storageS3Endpoints.bucket,
+        accessKey: odbType.string(128),
+        secretKey: odbType.string(256),
+        prefix: storageS3Endpoints.prefix,
+      },
+    })
+    proc.body((body) => {
+      const { encryptedAccessKey, encryptedSecretKey } = body.variables({
+        encryptedAccessKey: storageS3Endpoints.accessKey,
+        encryptedSecretKey: storageS3Endpoints.secretKey,
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(storageS3Endpoints)
+          .select([
+            storageS3Endpoints.endpoint,
+            storageS3Endpoints.region,
+            storageS3Endpoints.bucket,
+            storageS3Endpoints.prefix,
+            storageS3Endpoints.accessKey,
+            storageS3Endpoints.secretKey,
+          ])
+          .into(endpoint, region, bucket, prefix, encryptedAccessKey, encryptedSecretKey)
+          .where(cond.eq(storageS3Endpoints.id, id)),
+      )
+      body.set(accessKey, decrypt.invoke(plsqlExpr.concat(id, ':access-key'), encryptedAccessKey))
+      body.set(secretKey, decrypt.invoke(plsqlExpr.concat(id, ':secret-key'), encryptedSecretKey))
+      body.call(validateS3Config.invoke(endpoint, region, bucket, accessKey, secretKey, prefix))
+      body.when('NO_DATA_FOUND', (missing) => missing.invalid('STORAGE_S3_CONFIG_INVALID'))
+    })
+  })
+
+  const configureS3 = pkg.proc(
+    'configure_s3',
+    {
+      in: {
+        name: storageS3Endpoints.endpointName,
+        endpoint: storageS3Endpoints.endpoint,
+        region: storageS3Endpoints.region,
+        bucket: storageS3Endpoints.bucket,
+        accessKey: odbType.string(128),
+        secretKey: odbType.string(256),
+        prefix: storageS3Endpoints.prefix,
+      },
+    },
+    ({ params, body }) => {
+      const {
+        id,
+        endpoint,
+        region,
+        bucket,
+        prefix,
+        accessKey,
+        existingEndpoint,
+        existingRegion,
+        existingBucket,
+        existingPrefix,
+        encryptedAccessKey,
+        encryptedSecretKey,
+        settingId,
+        isNew,
+      } = body.variables({
+        id: storageS3Endpoints.id,
+        endpoint: storageS3Endpoints.endpoint,
+        region: storageS3Endpoints.region,
+        bucket: storageS3Endpoints.bucket,
+        prefix: storageS3Endpoints.prefix,
+        accessKey: odbType.string(128),
+        existingEndpoint: storageS3Endpoints.endpoint,
+        existingRegion: storageS3Endpoints.region,
+        existingBucket: storageS3Endpoints.bucket,
+        existingPrefix: storageS3Endpoints.prefix,
+        encryptedAccessKey: storageS3Endpoints.accessKey,
+        encryptedSecretKey: storageS3Endpoints.secretKey,
+        settingId: settingsStore.id,
+        isNew: odbType.boolean(),
+      })
+      body.savepoint('storage_configure')
+      body.ifThen(
+        cond.or([
+          cond.isNull(params.name),
+          cond.not(cond.regexpLike(params.name, '^[a-z0-9][a-z0-9._-]{0,63}$', 'c')),
+        ]),
+        (invalid) => invalid.invalid('STORAGE_S3_NAME_INVALID'),
+      )
+      body.set(endpoint, odbOracle.lower(odbOracle.trim(params.endpoint)))
+      body.set(region, odbOracle.lower(odbOracle.trim(params.region)))
+      body.set(bucket, odbOracle.lower(odbOracle.trim(params.bucket)))
+      body.set(prefix, odbOracle.trim(params.prefix))
+      body.set(accessKey, odbOracle.trim(params.accessKey))
+      body.call(
+        validateS3Config.invoke(endpoint, region, bucket, accessKey, params.secretKey, prefix),
+      )
+      body.set(prefix, odbOracle.rtrim(prefix, odbLiteral('/')))
+      // Serialize provisioning so concurrent setup calls reuse the same location record.
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(settingsStore.id)
+          .into(settingId)
+          .where(cond.eq(settingsStore.id, 'S3_ENDPOINT_ID'))
+          .forUpdate(),
+      )
+      body.set(isNew, false)
+      body.block((existing) => {
+        existing.query(
+          odbQuery()
+            .selectFrom(storageS3Endpoints)
+            .select([
+              storageS3Endpoints.id,
+              storageS3Endpoints.endpoint,
+              storageS3Endpoints.region,
+              storageS3Endpoints.bucket,
+              storageS3Endpoints.prefix,
+            ])
+            .into(id, existingEndpoint, existingRegion, existingBucket, existingPrefix)
+            .where(cond.eq(storageS3Endpoints.endpointName, params.name))
+            .forUpdate(),
+        )
+        existing.ifThen(
+          cond.or([
+            cond.ne(existingEndpoint, endpoint),
+            cond.ne(existingRegion, region),
+            cond.ne(existingBucket, bucket),
+            cond.ne(existingPrefix, prefix),
+            cond.and([cond.isNull(existingPrefix), cond.isNotNull(prefix)]),
+            cond.and([cond.isNotNull(existingPrefix), cond.isNull(prefix)]),
+          ]),
+          (changed) => changed.conflict('STORAGE_S3_ENDPOINT_IMMUTABLE'),
+        )
+        existing.when('NO_DATA_FOUND', (missing) => {
+          missing.set(isNew, true)
+          missing.set(id, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
+        })
+      })
+      body.set(encryptedAccessKey, encrypt.invoke(plsqlExpr.concat(id, ':access-key'), accessKey))
+      body.set(
+        encryptedSecretKey,
+        encrypt.invoke(plsqlExpr.concat(id, ':secret-key'), params.secretKey),
+      )
+      body.ifThen(
+        cond.eq(isNew, true),
+        (insert) =>
+          insert.insertInto(storageS3Endpoints, {
+            id,
+            endpointName: params.name,
+            endpoint,
+            region,
+            bucket,
+            prefix,
+            accessKey: encryptedAccessKey,
+            secretKey: encryptedSecretKey,
+          }),
+        (rotate) =>
+          rotate.query(
+            odbQuery()
+              .updateTable(storageS3Endpoints)
+              .set({ accessKey: encryptedAccessKey, secretKey: encryptedSecretKey })
+              .where(cond.eq(storageS3Endpoints.id, id)),
+          ),
+      )
+      body.when('NO_DATA_FOUND', (missing) => {
+        missing.rollback('storage_configure')
+        missing.invalid('STORAGE_S3_CONFIG_INVALID')
+      })
+      body.whenOthers((failed) => {
+        failed.rollback('storage_configure')
+        failed.raise()
+      })
+    },
+  )
+
+  const useS3 = pkg.proc(
+    'use_s3',
+    { in: { name: storageS3Endpoints.endpointName } },
+    ({ params: { name }, body }) => {
+      const { id } = body.variables({ id: storageS3Endpoints.id })
+      body.query(
+        odbQuery()
+          .selectFrom(storageS3Endpoints)
+          .select(storageS3Endpoints.id)
+          .into(id)
+          .where(cond.eq(storageS3Endpoints.endpointName, name)),
+      )
+      body.call(
+        odbSettings.write(
+          odbLiteral('S3_ENDPOINT_ID'),
+          id,
+          odbLiteral(
+            JSON.stringify({
+              label: 'Default S3 endpoint ID (configured by ov ss)',
+              type: 'string',
+              readonly: 'Y',
+            }),
+          ),
+        ),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.invalid('STORAGE_S3_NAME_NOT_FOUND'))
+    },
+  )
 
   const list = pkg.proc(
     'list',
@@ -242,6 +437,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       const {
         backend,
         status,
+        s3EndpointId,
         objectKey,
         checksumSha256,
         storedContent,
@@ -254,6 +450,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       } = body.variables({
         backend: storageFiles.backend,
         status: storageFiles.status,
+        s3EndpointId: storageFiles.s3EndpointId,
         objectKey: storageFiles.objectKey,
         checksumSha256: storageFiles.checksumSha256,
         storedContent: odbType.blob(),
@@ -273,6 +470,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             storageFiles.fileSize,
             storageFiles.backend,
             storageFiles.status,
+            storageFiles.s3EndpointId,
             storageFiles.objectKey,
             storageFiles.checksumSha256,
             storageFiles.content,
@@ -284,6 +482,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             fileSize,
             backend,
             status,
+            s3EndpointId,
             objectKey,
             checksumSha256,
             storedContent,
@@ -300,7 +499,17 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
           remote.ifThen(cond.eq(s3Enabled.invoke(), false), (disabled) =>
             disabled.raiseApplicationError(-20002, odbLiteral('STORAGE_S3_DISABLED')),
           )
-          remote.call(loadS3Config.invoke(endpoint, region, bucket, accessKey, secretKey, prefix))
+          remote.call(
+            loadS3Config.invoke(
+              s3EndpointId,
+              endpoint,
+              region,
+              bucket,
+              accessKey,
+              secretKey,
+              prefix,
+            ),
+          )
           remote.call(
             s3.request.invoke(
               endpoint,
@@ -351,6 +560,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         batchSizeText,
         batchSize,
         storageId,
+        s3EndpointId,
+        fileS3EndpointId,
         sourceBackend,
         operation,
         fileSize,
@@ -372,6 +583,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         batchSizeText: odbSettings.types.value,
         batchSize: odbType.number(),
         storageId: storageTransfers.storageId,
+        s3EndpointId: storageTransfers.s3EndpointId,
+        fileS3EndpointId: storageFiles.s3EndpointId,
         operation: storageTransfers.operation,
         sourceBackend: storageFiles.backend,
         fileSize: storageFiles.fileSize,
@@ -385,7 +598,6 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         errorCode: odbType.number(),
       })
       body.ifThen(cond.eq(s3Enabled.invoke(), false), (disabled) => disabled.return())
-      body.call(loadS3Config.invoke(endpoint, region, bucket, accessKey, secretKey, prefix))
       body.set(batchSizeText, setting.invoke(odbLiteral('S3_SYNC_BATCH_SIZE')))
       body.ifThen(
         cond.or([
@@ -398,18 +610,21 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       body.ifThen(cond.or([cond.lt(batchSize, 1), cond.gt(batchSize, 100)]), (invalid) =>
         invalid.invalid('STORAGE_POLICY_INVALID'),
       )
-      body.forQuery(
-        'transfer',
+      const queuedTransfers = (assigned: boolean) =>
         odbQuery()
           .selectFrom(storageTransfers)
           .select([
             storageTransfers.storageId,
             storageTransfers.id,
             storageTransfers.operation,
+            storageTransfers.s3EndpointId,
             storageTransfers.objectKey,
           ])
           .where(
             cond.and([
+              assigned
+                ? cond.isNotNull(storageTransfers.s3EndpointId)
+                : cond.isNull(storageTransfers.s3EndpointId),
               cond.or([
                 cond.eq(storageTransfers.status, 'PENDING'),
                 cond.eq(storageTransfers.status, 'FAILED'),
@@ -423,260 +638,342 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
           )
           .orderBy(storageTransfers.createdAt)
           .orderBy(storageTransfers.id)
-          .forUpdate({ skipLocked: true }),
-        (transfer, loop) => {
-          const transferId = transfer.column('id')
-          loop.savepoint('storage_transfer')
-          loop.set(storageId, transfer.column('storage_id'))
-          loop.set(operation, transfer.column('operation'))
-          loop.set(transferObjectKey, transfer.column('object_key'))
-          loop.block((work) => {
-            work.query(
+          .forUpdate({ skipLocked: true })
+      body.forQuery('unassigned', queuedTransfers(false), (transfer, assign) => {
+        assign.savepoint('storage_assignment')
+        assign.block((location) => {
+          location.set(s3EndpointId, setting.invoke(odbLiteral('S3_ENDPOINT_ID')))
+          location.block((config) => {
+            config.query(
+              odbQuery()
+                .selectFrom(storageS3Endpoints)
+                .select(storageS3Endpoints.prefix)
+                .into(prefix)
+                .where(cond.eq(storageS3Endpoints.id, s3EndpointId)),
+            )
+            config.when('NO_DATA_FOUND', (missing) => missing.invalid('STORAGE_S3_CONFIG_INVALID'))
+          })
+          location.set(
+            objectKey,
+            odbOracle.caseWhen(
+              cond.isNull(prefix),
+              odbOracle.lower(transfer.column('storage_id')),
+              plsqlExpr.concat(
+                prefix,
+                odbLiteral('/'),
+                odbOracle.lower(transfer.column('storage_id')),
+              ),
+              'VARCHAR2',
+            ),
+          )
+          location.query(
+            odbQuery()
+              .updateTable(storageTransfers)
+              .set({ s3EndpointId, objectKey })
+              .where(cond.eq(storageTransfers.id, transfer.column('id'))),
+          )
+          location.whenOthers((failed) => {
+            failed.rollback('storage_assignment')
+            failed.set(
+              error,
+              odbOracle.substr(
+                plsqlExpr.concat(
+                  odbOracle.sqlerrm(),
+                  odbOracle.chr(10),
+                  odbDbmsUtility.formatErrorBacktrace(),
+                ),
+                1,
+                2000,
+              ),
+            )
+            failed.query(
               odbQuery()
                 .updateTable(storageTransfers)
-                .set({ status: 'PROCESSING', startedAt: odbOracle.utcNow(), error: null })
-                .where(cond.eq(storageTransfers.id, transferId)),
+                .set({
+                  status: 'FAILED',
+                  attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                  startedAt: odbOracle.utcNow(),
+                  nextAttemptAt: odbOracle.plus(
+                    odbOracle.utcNow(),
+                    odbOracle.interval.seconds(300),
+                  ),
+                  error,
+                })
+                .where(cond.eq(storageTransfers.id, transfer.column('id'))),
             )
-            work.query(
-              odbQuery()
-                .selectFrom(storageFiles)
-                .select([
-                  storageFiles.backend,
-                  storageFiles.status,
-                  storageFiles.fileSize,
-                  storageFiles.content,
-                  storageFiles.objectKey,
-                  storageFiles.checksumSha256,
-                ])
-                .into(sourceBackend, status, fileSize, fileContent, objectKey, checksumSha256)
-                .where(cond.eq(storageFiles.id, storageId))
-                .forUpdate(),
-            )
-            work.ifThen(
-              cond.eq(operation, 'DELETE'),
-              (remove) => {
-                remove.ifThen(
-                  cond.or([
-                    cond.ne(sourceBackend, 'S3'),
-                    cond.ne(status, 'DELETING'),
-                    cond.isNull(objectKey),
-                  ]),
-                  (invalid) =>
-                    invalid.raiseApplicationError(-20004, odbLiteral('STORAGE_SOURCE_UNAVAILABLE')),
-                )
-                remove.call(
-                  s3.request.invoke(
-                    endpoint,
-                    region,
-                    bucket,
-                    accessKey,
-                    secretKey,
-                    odbOracle.nvl(transferObjectKey, objectKey),
-                    odbLiteral('DELETE'),
-                    odbOracle.null(),
-                    verifiedContent,
-                  ),
-                )
-                remove.query(
-                  odbQuery().deleteFrom(storageFiles).where(cond.eq(storageFiles.id, storageId)),
-                )
-                remove.ifThen(
-                  cond.eq(new PlsqlExpression('NUMBER', 'SQL%ROWCOUNT'), 0),
-                  (missing) =>
-                    missing.raiseApplicationError(-20004, odbLiteral('STORAGE_FILE_NOT_FOUND')),
-                )
-                remove.query(
-                  odbQuery()
-                    .updateTable(storageTransfers)
-                    .set({
-                      status: 'COMPLETE',
-                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                      completedAt: odbOracle.utcNow(),
-                      nextAttemptAt: null,
-                      error: null,
-                    })
-                    .where(cond.eq(storageTransfers.id, transferId)),
-                )
-              },
-              (move) => {
-                move.ifThen(
-                  cond.or([cond.ne(sourceBackend, 'DB'), cond.isNull(fileContent)]),
-                  (invalid) =>
-                    invalid.raiseApplicationError(-20004, odbLiteral('STORAGE_SOURCE_UNAVAILABLE')),
-                )
-                move.set(
-                  objectKey,
-                  odbOracle.nvl(
-                    objectKey,
-                    odbOracle.nvl(
-                      transferObjectKey,
-                      odbOracle.caseWhen(
-                        cond.isNull(odbOracle.trim(prefix)),
-                        odbOracle.lower(storageId),
-                        plsqlExpr.concat(
-                          odbOracle.rtrim(prefix, odbLiteral('/')),
-                          '/',
-                          odbOracle.lower(storageId),
-                        ),
-                        'VARCHAR2',
-                      ),
-                    ),
-                  ),
-                )
-                move.set(
-                  checksumSha256,
-                  odbOracle.nvl(
-                    checksumSha256,
-                    odbOracle.lower(
-                      odbOracle.rawToHex(odbDbmsCrypto.hash(fileContent, odbDbmsCrypto.HASH_SH256)),
-                    ),
-                  ),
-                )
-                move.query(
-                  odbQuery()
-                    .updateTable(storageFiles)
-                    .set({ status: 'MIGRATING', objectKey, checksumSha256 })
-                    .where(cond.eq(storageFiles.id, storageId)),
-                )
-                move.call(
-                  s3.request.invoke(
-                    endpoint,
-                    region,
-                    bucket,
-                    accessKey,
-                    secretKey,
-                    objectKey,
-                    odbLiteral('PUT'),
-                    fileContent,
-                    verifiedContent,
-                  ),
-                )
-                move.call(
-                  s3.request.invoke(
-                    endpoint,
-                    region,
-                    bucket,
-                    accessKey,
-                    secretKey,
-                    objectKey,
-                    odbLiteral('GET'),
-                    odbOracle.null(),
-                    verifiedContent,
-                  ),
-                )
-                move.ifThen(
-                  cond.or([
-                    cond.ne(odbDbmsLob.getLength(verifiedContent), fileSize),
-                    cond.ne(
-                      odbOracle.lower(
-                        odbOracle.rawToHex(
-                          odbDbmsCrypto.hash(verifiedContent, odbDbmsCrypto.HASH_SH256),
-                        ),
-                      ),
-                      checksumSha256,
-                    ),
-                  ]),
-                  (mismatch) =>
-                    mismatch.raiseApplicationError(
-                      -20003,
-                      odbLiteral('STORAGE_OBJECT_INTEGRITY_FAILED'),
-                    ),
-                )
-                move.call(odbDbmsLob.freeTemporary(verifiedContent))
-                move.query(
-                  odbQuery()
-                    .updateTable(storageFiles)
-                    .set({
-                      backend: 'S3',
-                      content: null,
-                      objectKey,
-                      checksumSha256,
-                      status: 'ACTIVE',
-                      migratedAt: odbOracle.utcNow(),
-                    })
-                    .where(cond.eq(storageFiles.id, storageId)),
-                )
-                move.query(
-                  odbQuery()
-                    .updateTable(storageTransfers)
-                    .set({
-                      status: 'COMPLETE',
-                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                      completedAt: odbOracle.utcNow(),
-                      nextAttemptAt: null,
-                      error: null,
-                    })
-                    .where(cond.eq(storageTransfers.id, transferId)),
-                )
-              },
-            )
-            work.whenOthers((failed) => {
-              failed.set(errorCode, new PlsqlExpression('NUMBER', 'SQLCODE'))
-              failed.rollback('storage_transfer')
-              failed.set(
-                error,
-                odbOracle.substr(
-                  plsqlExpr.concat(
-                    odbOracle.sqlerrm(),
-                    odbOracle.chr(10),
-                    odbDbmsUtility.formatErrorBacktrace(),
-                  ),
-                  1,
-                  2000,
+          })
+        })
+      })
+      // Remote side effects survive rollback. Commit the destination before any request.
+      body.commit()
+      body.forQuery('transfer', queuedTransfers(true), (transfer, loop) => {
+        const transferId = transfer.column('id')
+        loop.savepoint('storage_transfer')
+        loop.set(storageId, transfer.column('storage_id'))
+        loop.set(operation, transfer.column('operation'))
+        loop.set(s3EndpointId, transfer.column('s3_endpoint_id'))
+        loop.set(transferObjectKey, transfer.column('object_key'))
+        loop.block((work) => {
+          work.query(
+            odbQuery()
+              .updateTable(storageTransfers)
+              .set({ status: 'PROCESSING', startedAt: odbOracle.utcNow(), error: null })
+              .where(cond.eq(storageTransfers.id, transferId)),
+          )
+          work.query(
+            odbQuery()
+              .selectFrom(storageFiles)
+              .select([
+                storageFiles.backend,
+                storageFiles.status,
+                storageFiles.fileSize,
+                storageFiles.content,
+                storageFiles.s3EndpointId,
+                storageFiles.objectKey,
+                storageFiles.checksumSha256,
+              ])
+              .into(
+                sourceBackend,
+                status,
+                fileSize,
+                fileContent,
+                fileS3EndpointId,
+                objectKey,
+                checksumSha256,
+              )
+              .where(cond.eq(storageFiles.id, storageId))
+              .forUpdate(),
+          )
+          work.call(
+            loadS3Config.invoke(
+              s3EndpointId,
+              endpoint,
+              region,
+              bucket,
+              accessKey,
+              secretKey,
+              prefix,
+            ),
+          )
+          work.ifThen(
+            cond.eq(operation, 'DELETE'),
+            (remove) => {
+              remove.ifThen(
+                cond.or([
+                  cond.ne(sourceBackend, 'S3'),
+                  cond.ne(status, 'DELETING'),
+                  cond.isNull(objectKey),
+                  cond.isNull(fileS3EndpointId),
+                  cond.ne(fileS3EndpointId, s3EndpointId),
+                  cond.ne(objectKey, transferObjectKey),
+                ]),
+                (invalid) =>
+                  invalid.raiseApplicationError(-20004, odbLiteral('STORAGE_SOURCE_UNAVAILABLE')),
+              )
+              remove.call(
+                s3.request.invoke(
+                  endpoint,
+                  region,
+                  bucket,
+                  accessKey,
+                  secretKey,
+                  transferObjectKey,
+                  odbLiteral('DELETE'),
+                  odbOracle.null(),
+                  verifiedContent,
                 ),
               )
-              failed.ifThen(
-                cond.and([cond.eq(errorCode, 100), cond.eq(operation, 'MOVE')]),
-                (cancelled) =>
-                  cancelled.query(
-                    odbQuery()
-                      .updateTable(storageTransfers)
-                      .set({
-                        status: 'CANCELLED',
-                        attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                        startedAt: odbOracle.utcNow(),
-                        nextAttemptAt: null,
-                        error,
-                      })
-                      .where(cond.eq(storageTransfers.id, transferId)),
-                  ),
-                (retry) => {
-                  retry.query(
-                    odbQuery()
-                      .updateTable(storageFiles)
-                      .set({
-                        status: odbOracle.caseWhen(
-                          cond.eq(operation, 'DELETE'),
-                          odbLiteral('DELETING'),
-                          odbLiteral('ERROR'),
-                          'VARCHAR2',
-                        ),
-                        objectKey: odbOracle.nvl(transferObjectKey, objectKey),
-                      })
-                      .where(cond.eq(storageFiles.id, storageId)),
-                  )
-                  retry.query(
-                    odbQuery()
-                      .updateTable(storageTransfers)
-                      .set({
-                        status: 'FAILED',
-                        attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                        startedAt: odbOracle.utcNow(),
-                        nextAttemptAt: odbOracle.plus(
-                          odbOracle.utcNow(),
-                          odbOracle.interval.seconds(300),
-                        ),
-                        error,
-                      })
-                      .where(cond.eq(storageTransfers.id, transferId)),
-                  )
-                },
+              remove.query(
+                odbQuery().deleteFrom(storageFiles).where(cond.eq(storageFiles.id, storageId)),
               )
-            })
+              remove.ifThen(cond.eq(new PlsqlExpression('NUMBER', 'SQL%ROWCOUNT'), 0), (missing) =>
+                missing.raiseApplicationError(-20004, odbLiteral('STORAGE_FILE_NOT_FOUND')),
+              )
+              remove.query(
+                odbQuery()
+                  .updateTable(storageTransfers)
+                  .set({
+                    status: 'COMPLETE',
+                    attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                    completedAt: odbOracle.utcNow(),
+                    nextAttemptAt: null,
+                    error: null,
+                  })
+                  .where(cond.eq(storageTransfers.id, transferId)),
+              )
+            },
+            (move) => {
+              move.ifThen(
+                cond.or([
+                  cond.ne(sourceBackend, 'DB'),
+                  cond.isNull(fileContent),
+                  cond.and([
+                    cond.isNotNull(fileS3EndpointId),
+                    cond.ne(fileS3EndpointId, s3EndpointId),
+                  ]),
+                  cond.and([cond.isNotNull(objectKey), cond.ne(objectKey, transferObjectKey)]),
+                ]),
+                (invalid) =>
+                  invalid.raiseApplicationError(-20004, odbLiteral('STORAGE_SOURCE_UNAVAILABLE')),
+              )
+              move.set(objectKey, transferObjectKey)
+              move.set(
+                checksumSha256,
+                odbOracle.nvl(
+                  checksumSha256,
+                  odbOracle.lower(
+                    odbOracle.rawToHex(odbDbmsCrypto.hash(fileContent, odbDbmsCrypto.HASH_SH256)),
+                  ),
+                ),
+              )
+              move.query(
+                odbQuery()
+                  .updateTable(storageFiles)
+                  .set({ status: 'MIGRATING', s3EndpointId, objectKey, checksumSha256 })
+                  .where(cond.eq(storageFiles.id, storageId)),
+              )
+              move.call(
+                s3.request.invoke(
+                  endpoint,
+                  region,
+                  bucket,
+                  accessKey,
+                  secretKey,
+                  objectKey,
+                  odbLiteral('PUT'),
+                  fileContent,
+                  verifiedContent,
+                ),
+              )
+              move.call(
+                s3.request.invoke(
+                  endpoint,
+                  region,
+                  bucket,
+                  accessKey,
+                  secretKey,
+                  objectKey,
+                  odbLiteral('GET'),
+                  odbOracle.null(),
+                  verifiedContent,
+                ),
+              )
+              move.ifThen(
+                cond.or([
+                  cond.ne(odbDbmsLob.getLength(verifiedContent), fileSize),
+                  cond.ne(
+                    odbOracle.lower(
+                      odbOracle.rawToHex(
+                        odbDbmsCrypto.hash(verifiedContent, odbDbmsCrypto.HASH_SH256),
+                      ),
+                    ),
+                    checksumSha256,
+                  ),
+                ]),
+                (mismatch) =>
+                  mismatch.raiseApplicationError(
+                    -20003,
+                    odbLiteral('STORAGE_OBJECT_INTEGRITY_FAILED'),
+                  ),
+              )
+              move.call(odbDbmsLob.freeTemporary(verifiedContent))
+              move.query(
+                odbQuery()
+                  .updateTable(storageFiles)
+                  .set({
+                    backend: 'S3',
+                    content: null,
+                    s3EndpointId,
+                    objectKey,
+                    checksumSha256,
+                    status: 'ACTIVE',
+                    migratedAt: odbOracle.utcNow(),
+                  })
+                  .where(cond.eq(storageFiles.id, storageId)),
+              )
+              move.query(
+                odbQuery()
+                  .updateTable(storageTransfers)
+                  .set({
+                    status: 'COMPLETE',
+                    attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                    completedAt: odbOracle.utcNow(),
+                    nextAttemptAt: null,
+                    error: null,
+                  })
+                  .where(cond.eq(storageTransfers.id, transferId)),
+              )
+            },
+          )
+          work.whenOthers((failed) => {
+            failed.set(errorCode, new PlsqlExpression('NUMBER', 'SQLCODE'))
+            failed.rollback('storage_transfer')
+            failed.set(
+              error,
+              odbOracle.substr(
+                plsqlExpr.concat(
+                  odbOracle.sqlerrm(),
+                  odbOracle.chr(10),
+                  odbDbmsUtility.formatErrorBacktrace(),
+                ),
+                1,
+                2000,
+              ),
+            )
+            failed.ifThen(
+              cond.and([cond.eq(errorCode, 100), cond.eq(operation, 'MOVE')]),
+              (cancelled) =>
+                cancelled.query(
+                  odbQuery()
+                    .updateTable(storageTransfers)
+                    .set({
+                      status: 'CANCELLED',
+                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                      startedAt: odbOracle.utcNow(),
+                      nextAttemptAt: null,
+                      error,
+                    })
+                    .where(cond.eq(storageTransfers.id, transferId)),
+                ),
+              (retry) => {
+                retry.query(
+                  odbQuery()
+                    .updateTable(storageFiles)
+                    .set({
+                      status: odbOracle.caseWhen(
+                        cond.eq(operation, 'DELETE'),
+                        odbLiteral('DELETING'),
+                        odbLiteral('ERROR'),
+                        'VARCHAR2',
+                      ),
+                    })
+                    .where(cond.eq(storageFiles.id, storageId)),
+                )
+                retry.query(
+                  odbQuery()
+                    .updateTable(storageTransfers)
+                    .set({
+                      status: 'FAILED',
+                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                      startedAt: odbOracle.utcNow(),
+                      nextAttemptAt: odbOracle.plus(
+                        odbOracle.utcNow(),
+                        odbOracle.interval.seconds(300),
+                      ),
+                      error,
+                    })
+                    .where(cond.eq(storageTransfers.id, transferId)),
+                )
+              },
+            )
           })
-        },
-      )
+        })
+      })
       body.commit()
+      body.whenOthers((failed) => {
+        failed.rollback()
+        failed.raise()
+      })
     })
     .autonomous()
 
@@ -684,17 +981,23 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
     'remove',
     { in: { ownerId: storageTypes.ownerId, id: storageTypes.id } },
     ({ params: { ownerId, id }, body }) => {
-      const { count, backend, status, objectKey } = body.variables({
+      const { count, backend, status, s3EndpointId, objectKey } = body.variables({
         count: odbType.integer(),
         backend: storageFiles.backend,
         status: storageFiles.status,
+        s3EndpointId: storageFiles.s3EndpointId,
         objectKey: storageFiles.objectKey,
       })
       body.query(
         odbQuery()
           .selectFrom(storageFiles)
-          .select([storageFiles.backend, storageFiles.status, storageFiles.objectKey])
-          .into(backend, status, objectKey)
+          .select([
+            storageFiles.backend,
+            storageFiles.status,
+            storageFiles.s3EndpointId,
+            storageFiles.objectKey,
+          ])
+          .into(backend, status, s3EndpointId, objectKey)
           .where(cond.and([cond.eq(storageFiles.id, id), cond.eq(storageFiles.ownerId, ownerId)]))
           .forUpdate(),
       )
@@ -724,6 +1027,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             sourceBackend: 'S3',
             targetBackend: 'S3',
             operation: 'DELETE',
+            s3EndpointId,
             objectKey,
           })
         },
@@ -880,5 +1184,5 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       )
     },
   )
-  return { list, write, read, remove, sync, refAdd, refRemove, refList }
+  return { configureS3, useS3, list, write, read, remove, sync, refAdd, refRemove, refList }
 })

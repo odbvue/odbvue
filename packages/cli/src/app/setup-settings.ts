@@ -2,12 +2,28 @@ import { readFile } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import prompts, { type PromptObject } from 'prompts'
 
-import { authJwtSettings, odbAcl, odbLiteral, odbSettings, withConnection } from '@odbvue/odb'
+import {
+  authJwtSettings,
+  odbAcl,
+  odbLiteral,
+  odbSettings,
+  odbStorage,
+  withConnection,
+} from '@odbvue/odb'
 
 import { SecretsStore } from '../adapters/secrets-store.js'
 import { ConfigStore } from '../adapters/config-store.js'
 import { logger } from '../shared/logger.js'
 import { buildConnectionConfig } from './db-exec.js'
+
+type S3EndpointConfig = {
+  endpoint: string
+  region: string
+  bucket: string
+  access_key_id: string
+  secret_access_key: string
+  prefix: string
+}
 
 type SetupSettings = {
   host: string
@@ -37,12 +53,8 @@ type SetupSettings = {
   auth_ldap_wallet_path?: string
   auth_ldap_wallet_password?: string
   s3_enabled?: boolean | 'Y' | 'N'
-  s3_endpoint?: string
-  s3_region?: string
-  s3_bucket?: string
-  s3_access_key_id?: string
-  s3_secret_access_key?: string
-  s3_prefix?: string
+  s3?: Record<string, S3EndpointConfig>
+  s3_default?: string
   s3_default_hot_days?: string | number
   s3_sync_batch_size?: string | number
 }
@@ -93,6 +105,60 @@ const storagePrefixValid = (value: unknown) =>
   typeof value === 'string' &&
   value.length <= 256 &&
   (value === '' || (/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes('..')))
+const storageNameValid = (value: unknown) =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value)
+const parseS3Endpoints = (value: unknown): Record<string, S3EndpointConfig> => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid setting: s3 must be an object of named endpoint configurations')
+  }
+  const endpoints: Record<string, S3EndpointConfig> = {}
+  const validators: Record<string, (value: unknown) => boolean> = {
+    endpoint: storageEndpointValid,
+    region: storageRegionValid,
+    bucket: storageBucketValid,
+    access_key_id: storageAccessKeyValid,
+    secret_access_key: storageSecretKeyValid,
+    prefix: storagePrefixValid,
+  }
+  for (const [name, entry] of Object.entries(value)) {
+    if (!storageNameValid(name)) throw new Error('Invalid S3 configuration name')
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Invalid S3 configuration: ${name}`)
+    }
+    const config: Record<string, unknown> = {}
+    for (const [key, field] of Object.entries(entry)) {
+      const normalized = key.toLowerCase()
+      if (!Object.hasOwn(validators, normalized)) {
+        throw new Error(`Unknown S3 configuration field: ${name}.${key}`)
+      }
+      if (Object.hasOwn(config, normalized)) {
+        throw new Error(`Duplicate S3 configuration field: ${name}.${key}`)
+      }
+      if (!validators[normalized]!(field)) {
+        throw new Error(`Invalid setting: s3.${name}.${key}; no settings or ACLs were changed`)
+      }
+      config[normalized] = field
+    }
+    if (
+      typeof config.endpoint !== 'string' ||
+      typeof config.region !== 'string' ||
+      typeof config.bucket !== 'string' ||
+      typeof config.access_key_id !== 'string' ||
+      typeof config.secret_access_key !== 'string'
+    ) {
+      throw new Error(`Incomplete S3 configuration: ${name}; no settings or ACLs were changed`)
+    }
+    endpoints[name] = {
+      endpoint: config.endpoint,
+      region: config.region,
+      bucket: config.bucket,
+      access_key_id: config.access_key_id,
+      secret_access_key: config.secret_access_key,
+      prefix: typeof config.prefix === 'string' ? config.prefix : 'odbvue',
+    }
+  }
+  return endpoints
+}
 const storageIntegerValid = (minimum: number, maximum: number) => (value: unknown) => {
   const number =
     typeof value === 'number'
@@ -169,12 +235,7 @@ const googleValidators: Record<string, (value: unknown) => boolean> = {
 }
 const storageValidators: Record<string, (value: unknown) => boolean> = {
   s3_enabled: storageEnabledValid,
-  s3_endpoint: storageEndpointValid,
-  s3_region: storageRegionValid,
-  s3_bucket: storageBucketValid,
-  s3_access_key_id: storageAccessKeyValid,
-  s3_secret_access_key: storageSecretKeyValid,
-  s3_prefix: storagePrefixValid,
+  s3_default: storageNameValid,
   s3_default_hot_days: storageIntegerValid(0, 36500),
   s3_sync_batch_size: storageIntegerValid(1, 100),
 }
@@ -247,19 +308,6 @@ const settingsValid = (settings: Record<string, unknown>): settings is SetupSett
   typeof settings.auth_google_enabled === 'boolean' &&
   (!settings.auth_google_enabled ||
     Object.entries(googleValidators).every(([name, validate]) => validate(settings[name])))
-const storageConfigComplete = (settings: SetupSettings) => {
-  const configured =
-    settings.s3_endpoint !== undefined ||
-    settings.s3_enabled === true ||
-    settings.s3_enabled === 'Y'
-  return (
-    !configured ||
-    ['s3_endpoint', 's3_region', 's3_bucket', 's3_access_key_id', 's3_secret_access_key'].every(
-      (name) => settings[name as keyof SetupSettings] !== undefined,
-    )
-  )
-}
-
 export const runSetupSettings = async (file?: string): Promise<boolean> => {
   const fileSettings: Record<string, unknown> = {}
   if (file !== undefined) {
@@ -269,6 +317,13 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
     }
     for (const [key, value] of Object.entries(values)) {
       const normalized = key.toLowerCase()
+      if (normalized === 's3') {
+        if (Object.hasOwn(fileSettings, 's3')) {
+          throw new Error(`Duplicate setting key (case-insensitive): ${key}`)
+        }
+        fileSettings.s3 = parseS3Endpoints(value)
+        continue
+      }
       if (['auth_google_redirect_uri', 'auth_google_link_redirect_uri'].includes(normalized)) {
         throw new Error(
           `${normalized.toUpperCase()} is derived automatically; remove it from the settings file`,
@@ -490,60 +545,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       )
     }
   }
-  const storageConfigurationRequested =
-    settings.s3_endpoint !== undefined ||
-    settings.s3_enabled === true ||
-    settings.s3_enabled === 'Y'
-  if (!cancelled && storageConfigurationRequested) {
-    const storageQuestions: PromptObject[] = [
-      {
-        type: 'text',
-        name: 's3_endpoint',
-        message: 'S3-compatible endpoint base URL (no path or trailing slash)',
-        validate: (value) =>
-          storageEndpointValid(value) ||
-          'Enter an HTTP(S) endpoint URL with a valid hostname and optional port',
-      },
-      {
-        type: 'text',
-        name: 's3_region',
-        message: 'S3 signing region',
-        validate: (value) => storageRegionValid(value) || 'Enter a valid S3 signing region',
-      },
-      {
-        type: 'text',
-        name: 's3_bucket',
-        message: 'S3 bucket name (lowercase)',
-        validate: (value) => storageBucketValid(value) || 'Enter a valid lowercase bucket name',
-      },
-      {
-        type: 'password',
-        name: 's3_access_key_id',
-        message: 'S3 access key ID',
-        validate: (value) => storageAccessKeyValid(value) || 'Enter a valid S3 access key ID',
-      },
-      {
-        type: 'password',
-        name: 's3_secret_access_key',
-        message: 'S3 secret access key',
-        validate: (value) => storageSecretKeyValid(value) || 'Enter a valid S3 secret access key',
-      },
-    ]
-    const missingStorage = storageQuestions.filter(
-      (question) => !Object.hasOwn(settings, String(question.name)),
-    )
-    if (missingStorage.length) {
-      Object.assign(
-        settings,
-        await prompts(missingStorage, {
-          onCancel: () => {
-            cancelled = true
-          },
-        }),
-      )
-    }
-  }
-
   if (cancelled) {
     logger.info('Settings setup cancelled. No settings or ACLs were changed.')
     return false
@@ -556,9 +557,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
   }
   if (!settingsValid(settings)) {
     throw new Error('Invalid settings; no settings or ACLs were changed')
-  }
-  if (!storageConfigComplete(settings)) {
-    throw new Error('Invalid storage settings; no settings or ACLs were changed')
   }
   if (
     settings.auth_ldap_enabled &&
@@ -587,12 +585,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
   const storageWrites: typeof settingWrites = (
     [
       ['S3_ENABLED', 's3_enabled'],
-      ['S3_ENDPOINT', 's3_endpoint'],
-      ['S3_REGION', 's3_region'],
-      ['S3_BUCKET', 's3_bucket'],
-      ['S3_ACCESS_KEY_ID', 's3_access_key_id', ':storage_access_key_meta'],
-      ['S3_SECRET_ACCESS_KEY', 's3_secret_access_key', ':storage_secret_key_meta'],
-      ['S3_PREFIX', 's3_prefix'],
       ['S3_DEFAULT_HOT_DAYS', 's3_default_hot_days'],
       ['S3_SYNC_BATCH_SIZE', 's3_sync_batch_size'],
     ] as typeof settingWrites
@@ -612,18 +604,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       secret: 'Y',
       rules: [{ type: 'custom', params: 'jwt-secret' }],
     }),
-  }
-  if (storageWrites.length > 0) {
-    googleBindings.storage_access_key_meta = JSON.stringify({
-      label: 'S3 access key ID',
-      type: 'password',
-      secret: 'Y',
-    })
-    googleBindings.storage_secret_key_meta = JSON.stringify({
-      label: 'S3 secret access key',
-      type: 'password',
-      secret: 'Y',
-    })
   }
   for (const key of [
     'auth_password_enabled',
@@ -672,6 +652,18 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
   const writes = [
     ...settingWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
     ...storageWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
+    ...Object.keys(settings.s3 ?? {}).map((_, index) =>
+      odbStorage.configureS3(
+        `:s3_${index}_name`,
+        `:s3_${index}_endpoint`,
+        `:s3_${index}_region`,
+        `:s3_${index}_bucket`,
+        `:s3_${index}_access_key_id`,
+        `:s3_${index}_secret_access_key`,
+        `:s3_${index}_prefix`,
+      ),
+    ),
+    ...(settings.s3_default ? [odbStorage.useS3(':s3_default')] : []),
     ...authWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
   ]
     .map((call) => `  ${schema}.${call.toSQL()};`)
@@ -681,10 +673,21 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
         .map((host) => `  ${schema}.${odbAcl.addHttp(odbLiteral(host), 443).toSQL()};`)
         .join('\n')
     : ''
-  const storageEndpoint = settings.s3_endpoint ? new URL(settings.s3_endpoint) : undefined
-  const storageAcl = storageEndpoint
-    ? `  ${schema}.${odbAcl.addHttp(':storage_endpoint_host', ':storage_endpoint_port').toSQL()};`
-    : ''
+  const storageBindings: Record<string, string | number> = {}
+  const storageAcl = Object.entries(settings.s3 ?? {})
+    .map(([name, config], index) => {
+      const endpoint = new URL(config.endpoint)
+      storageBindings[`s3_${index}_name`] = name
+      for (const [key, value] of Object.entries(config)) {
+        storageBindings[`s3_${index}_${key}`] = value
+      }
+      storageBindings[`s3_${index}_host`] = endpoint.hostname
+      storageBindings[`s3_${index}_port`] = Number(
+        endpoint.port || (endpoint.protocol === 'https:' ? 443 : 80),
+      )
+      return `  ${schema}.${odbAcl.addHttp(`:s3_${index}_host`, `:s3_${index}_port`).toSQL()};`
+    })
+    .join('\n')
 
   const sql = `BEGIN
 ${writes}
@@ -707,14 +710,7 @@ END;`
         ...values,
         ...googleBindings,
         ...(settings.auth_ldap_enabled ? { ldap_port: settings.auth_ldap_port } : {}),
-        ...(storageEndpoint
-          ? {
-              storage_endpoint_host: storageEndpoint.hostname,
-              storage_endpoint_port: Number(
-                storageEndpoint.port || (storageEndpoint.protocol === 'https:' ? 443 : 80),
-              ),
-            }
-          : {}),
+        ...storageBindings,
         port_value: String(settings.port),
         jwt_secret: auth_jwt_secret ?? randomBytes(32).toString('hex'),
         jwt_expiration: String(auth_jwt_expiration_seconds),
@@ -732,7 +728,7 @@ END;`
     )
   }
   logger.success(
-    `SMTP, JWT, application URL, Google, and LDAP settings saved and host ACLs updated for ${schema}.${storageEndpoint ? ' S3 storage settings saved and endpoint ACL created.' : ''}`,
+    `SMTP, JWT, application URL, Google, and LDAP settings saved and host ACLs updated for ${schema}.${settings.s3 ? ' Named S3 configurations saved and endpoint ACLs created.' : ''}`,
   )
   return true
 }

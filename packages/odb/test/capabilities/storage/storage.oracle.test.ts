@@ -1,10 +1,17 @@
-import { createHash, createHmac } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import oracledb from 'oracledb'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { connect } from '../../../src/execution/oracle.js'
 import { odbStoragePackage } from '../../../src/capabilities/storage/index.js'
+import { odbSettingsPackage } from '../../../src/capabilities/settings/index.js'
 
 const connectString = process.env.ODB_TEST_CONNECT_STRING
+const extractFunction = (sql: string, name: string) => {
+  const start = sql.indexOf(`  FUNCTION ${name}(`, sql.indexOf('PACKAGE BODY'))
+  const end = sql.indexOf(`  END ${name};`, start)
+  if (start < 0 || end < 0) throw new Error(`Missing generated encryption function: ${name}`)
+  return sql.slice(start, end + `  END ${name};`.length)
+}
 
 describe.skipIf(!connectString)('storage S3 signing on Oracle', () => {
   let connection: Awaited<ReturnType<typeof connect>>
@@ -87,4 +94,138 @@ BEGIN
   DBMS_LOB.FREETEMPORARY(l_content);
 END;`)
   }, 30_000)
+
+  it('round-trips endpoint secrets with randomized ciphertext and rejects another field or encryption context', async () => {
+    const storageSql = odbStoragePackage.toSQLUp()
+    const settingsSql = odbSettingsPackage.toSQLUp()
+    await connection.execute(`DECLARE
+  l_first CLOB;
+  l_second CLOB;
+  l_rejected BOOLEAN := FALSE;
+  FUNCTION master_key RETURN RAW IS
+  BEGIN
+    RETURN HEXTORAW(RPAD('12', 64, '12'));
+  END;
+${extractFunction(storageSql, 'encrypt_value')}
+${extractFunction(storageSql, 'decrypt_value')}
+${extractFunction(settingsSql, 'encrypt_value').replaceAll('encrypt_value', 'encrypt_setting')}
+BEGIN
+  l_first := encrypt_value('endpoint-a:access-key', 'example-secret');
+  l_second := encrypt_value('endpoint-a:access-key', 'example-secret');
+  IF DBMS_LOB.COMPARE(l_first, l_second) = 0 OR
+     decrypt_value('endpoint-a:access-key', l_first) != 'example-secret' THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Endpoint secret round-trip or randomized IV failed');
+  END IF;
+  BEGIN
+    l_second := decrypt_value('endpoint-a:secret-key', l_first);
+  EXCEPTION WHEN OTHERS THEN
+    IF INSTR(SQLERRM, 'SETTINGS_CIPHERTEXT_INVALID') = 0 THEN RAISE; END IF;
+    l_rejected := TRUE;
+  END;
+  IF NOT l_rejected THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Ciphertext was accepted for another credential field');
+  END IF;
+  l_rejected := FALSE;
+  l_first := encrypt_setting('endpoint-a:access-key', 'example-secret');
+  BEGIN
+    l_second := decrypt_value('endpoint-a:access-key', l_first);
+  EXCEPTION WHEN OTHERS THEN
+    IF INSTR(SQLERRM, 'SETTINGS_CIPHERTEXT_INVALID') = 0 THEN RAISE; END IF;
+    l_rejected := TRUE;
+  END;
+  IF NOT l_rejected THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Settings ciphertext was accepted in the storage context');
+  END IF;
+END;`)
+  }, 30_000)
 })
+
+describe.skipIf(!connectString || process.env.ODB_TEST_STORAGE_APP !== '1')(
+  'named S3 endpoints on a deployed test schema',
+  () => {
+    let connection: Awaited<ReturnType<typeof connect>>
+    beforeAll(async () => {
+      connection = await connect({
+        connectString,
+        user: process.env.ODB_TEST_USER,
+        password: process.env.ODB_TEST_PASSWORD,
+        configDir: process.env.ODB_TEST_WALLET_DIR,
+        walletLocation: process.env.ODB_TEST_WALLET_DIR,
+        walletPassword: process.env.ODB_TEST_WALLET_PASSWORD,
+      })
+    }, 30_000)
+    afterEach(async () => {
+      await connection.rollback()
+    })
+    afterAll(async () => {
+      await connection?.close()
+    })
+
+    it('keeps file/delete locations when switching defaults and rotating credentials, and rejects location mutation', async () => {
+      const suffix = randomBytes(8).toString('hex')
+      await connection.execute(
+        `DECLARE
+  l_a CHAR(32);
+  l_rotated CHAR(32);
+  l_file CHAR(32) := LOWER(RAWTOHEX(SYS_GUID()));
+  l_access VARCHAR2(2000);
+  l_count NUMBER;
+  PROCEDURE expect_immutable(
+    p_name VARCHAR2, p_endpoint VARCHAR2, p_region VARCHAR2,
+    p_bucket VARCHAR2, p_prefix VARCHAR2
+  ) IS
+    l_rejected BOOLEAN := FALSE;
+  BEGIN
+    BEGIN
+      odb_storage.configure_s3(p_name, p_endpoint, p_region, p_bucket,
+        'access-a', 'secret-a', p_prefix);
+    EXCEPTION WHEN OTHERS THEN
+      IF INSTR(SQLERRM, 'STORAGE_S3_ENDPOINT_IMMUTABLE') = 0 THEN RAISE; END IF;
+      l_rejected := TRUE;
+    END;
+    IF NOT l_rejected THEN
+      RAISE_APPLICATION_ERROR(-20000, 'Location mutation was accepted');
+    END IF;
+  END;
+BEGIN
+  odb_storage.configure_s3(:name_a, 'https://a.example.test', 'eu-stockholm-1',
+    'bucket-a', 'access-a', 'secret-a', 'prefix');
+  odb_storage.configure_s3(:name_b, 'https://b.example.test', 'eu-stockholm-1',
+    'bucket-b', 'access-b', 'secret-b', NULL);
+  odb_storage.use_s3(:name_a);
+  SELECT id, DBMS_LOB.SUBSTR(access_key, 2000, 1) INTO l_a, l_access
+    FROM odb_storage_s3_endpoints WHERE name = :name_a;
+  IF l_access = 'access-a' OR SUBSTR(l_access, 1, 3) != 'v1:' THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Credentials are not encrypted');
+  END IF;
+  INSERT INTO odb_storage_files
+    (id, owner_id, file_name, mime_type, file_size, backend, s3_endpoint_id, object_key)
+  VALUES (l_file, 'storage-test', 'test.txt', 'text/plain', 1, 'S3', l_a, 'prefix/test');
+  odb_storage.remove('storage-test', l_file);
+  odb_storage.use_s3(:name_b);
+  odb_storage.configure_s3(:name_a, 'https://a.example.test', 'eu-stockholm-1',
+    'bucket-a', 'rotated-access', 'rotated-secret', 'prefix');
+  SELECT id INTO l_rotated FROM odb_storage_s3_endpoints
+    WHERE name = :name_a AND DBMS_LOB.SUBSTR(access_key, 2000, 1) != l_access;
+  IF l_rotated != l_a THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Credential rotation changed endpoint identity');
+  END IF;
+  SELECT COUNT(*) INTO l_count FROM odb_storage_files f
+    JOIN odb_storage_transfers t ON t.storage_id = f.id
+    WHERE f.id = l_file AND f.s3_endpoint_id = l_a AND t.s3_endpoint_id = l_a
+      AND t.object_key = f.object_key AND t.operation = 'DELETE';
+  IF l_count != 1 THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Default switch redirected an existing file or delete');
+  END IF;
+  expect_immutable(:name_a, 'https://changed.example.test', 'eu-stockholm-1', 'bucket-a', 'prefix');
+  expect_immutable(:name_a, 'https://a.example.test', 'eu-other-1', 'bucket-a', 'prefix');
+  expect_immutable(:name_a, 'https://a.example.test', 'eu-stockholm-1', 'different-bucket', 'prefix');
+  expect_immutable(:name_a, 'https://a.example.test', 'eu-stockholm-1', 'bucket-a', 'other');
+  expect_immutable(:name_a, 'https://a.example.test', 'eu-stockholm-1', 'bucket-a', NULL);
+  expect_immutable(:name_b, 'https://b.example.test', 'eu-stockholm-1', 'bucket-b', 'prefix');
+END;`,
+        { name_a: `storage-test-a-${suffix}`, name_b: `storage-test-b-${suffix}` },
+      )
+    }, 30_000)
+  },
+)

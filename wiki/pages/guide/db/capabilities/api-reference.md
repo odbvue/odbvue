@@ -23,7 +23,8 @@ transaction boundaries, typed calls, and sandbox services.
 Bootstrap leaves `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `SMTP_FROM_ADDR`, and `SMTP_FROM_NAME` empty. Run `ov setup-settings` (alias `ov ss`)
 after deployment to fill them and update the SMTP host ACL. It can also configure
-S3 settings and creates an HTTP ACL whenever `S3_ENDPOINT` is supplied.
+named `s3` configurations and creates an HTTP ACL for each imported endpoint.
+`s3_default` selects the destination for new transfers; see the [Storage guide](./storage).
 The command also provisions [JWT settings](./auth#jwt-configuration) and `APP_PUBLIC_URL` for signup
 confirmation emails; `ov setup settings` is equivalent. The application URL can
 be imported using the case-insensitive `app_public_url` JSON key or entered at

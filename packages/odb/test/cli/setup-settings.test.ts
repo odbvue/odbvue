@@ -140,14 +140,18 @@ const bindings = {
   jwt_secret_meta:
     '{"label":"JWT signing secret","type":"password","secret":"Y","rules":[{"type":"custom","params":"jwt-secret"}]}',
 }
+const storageEndpoint = {
+  endpoint: 'https://objects.example.com:9443',
+  region: 'eu-stockholm-1',
+  bucket: 'odbvue-storage',
+  access_key_id: 'test-access-key',
+  secret_access_key: 'test-secret-key',
+  prefix: 'odbvue',
+}
 const storageFileSettings = {
   s3_enabled: 'Y',
-  s3_endpoint: 'https://objects.example.com:9443',
-  s3_region: 'eu-stockholm-1',
-  s3_bucket: 'odbvue-storage',
-  s3_access_key_id: 'test-access-key',
-  s3_secret_access_key: 'test-secret-key',
-  s3_prefix: 'odbvue',
+  s3_default: 'stockholm',
+  s3: { stockholm: storageEndpoint },
   s3_default_hot_days: '0',
   s3_sync_batch_size: '10',
 }
@@ -485,66 +489,92 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     expect(state.connection.commit).toHaveBeenCalledTimes(1)
   })
 
-  it('writes S3 settings and creates an exact-host/port ACL atomically', async () => {
+  it('seeds named S3 endpoints, selects the default and grants exact-host/port ACLs atomically', async () => {
     state.readFile.mockResolvedValue(
       JSON.stringify({ ...completeSettingsFile, ...storageFileSettings }),
     )
     await expect(runSetupSettings('settings.json')).resolves.toBe(true)
     expect(state.prompts).not.toHaveBeenCalled()
     const [sql, values] = state.connection.execute.mock.calls[0]!
-    for (const name of Object.keys(storageFileSettings)) {
+    for (const name of ['s3_enabled', 's3_default_hot_days', 's3_sync_batch_size']) {
       expect(sql).toContain(`APP.odb_settings.write('${name.toUpperCase()}', :${name},`)
     }
-    expect(sql).toContain("APP.odb_settings.write('S3_ENDPOINT', :s3_endpoint, NULL)")
     expect(sql).toContain(
-      "APP.odb_settings.write('S3_ACCESS_KEY_ID', :s3_access_key_id, :storage_access_key_meta)",
+      'APP.odb_storage.configure_s3(:s3_0_name, :s3_0_endpoint, :s3_0_region, :s3_0_bucket, :s3_0_access_key_id, :s3_0_secret_access_key, :s3_0_prefix)',
     )
-    expect(sql).toContain(
-      "APP.odb_settings.write('S3_SECRET_ACCESS_KEY', :s3_secret_access_key, :storage_secret_key_meta)",
-    )
-    expect(sql).toContain('APP.odb_acl.add_http(:storage_endpoint_host, :storage_endpoint_port)')
+    expect(sql).toContain('APP.odb_storage.use_s3(:s3_default)')
+    expect(sql.indexOf('configure_s3(')).toBeLessThan(sql.indexOf('use_s3('))
+    expect(sql).toContain('APP.odb_acl.add_http(:s3_0_host, :s3_0_port)')
     expect(values).toMatchObject({
-      ...storageFileSettings,
-      storage_endpoint_host: 'objects.example.com',
-      storage_endpoint_port: 9443,
-      storage_access_key_meta: '{"label":"S3 access key ID","type":"password","secret":"Y"}',
-      storage_secret_key_meta: '{"label":"S3 secret access key","type":"password","secret":"Y"}',
+      s3_default: 'stockholm',
+      s3_0_name: 'stockholm',
+      ...Object.fromEntries(
+        Object.entries(storageEndpoint).map(([key, value]) => [`s3_0_${key}`, value]),
+      ),
+      s3_0_host: 'objects.example.com',
+      s3_0_port: 9443,
     })
-    expect(sql).not.toContain(storageFileSettings.s3_access_key_id)
-    expect(sql).not.toContain(storageFileSettings.s3_secret_access_key)
+    expect(values).not.toHaveProperty('s3')
+    expect(sql).not.toContain(storageEndpoint.access_key_id)
+    expect(sql).not.toContain(storageEndpoint.secret_access_key)
     expect(JSON.stringify(state.success.mock.calls)).not.toContain(
-      storageFileSettings.s3_secret_access_key,
+      storageEndpoint.secret_access_key,
     )
     expect(state.connection.execute).toHaveBeenCalledOnce()
     expect(state.connection.commit).toHaveBeenCalledOnce()
   })
 
-  it('masks missing S3 credentials when an endpoint is supplied', async () => {
-    const {
-      s3_access_key_id: _accessKey,
-      s3_secret_access_key: _secretKey,
-      ...partialStorageSettings
-    } = storageFileSettings
+  it('rejects incomplete named credentials before connecting instead of partially importing', async () => {
+    const { secret_access_key: _secretKey, ...incomplete } = storageEndpoint
     state.readFile.mockResolvedValue(
-      JSON.stringify({ ...completeSettingsFile, ...partialStorageSettings }),
+      JSON.stringify({ ...completeSettingsFile, s3: { stockholm: incomplete } }),
     )
-    state.prompts.mockResolvedValue({
-      s3_access_key_id: storageFileSettings.s3_access_key_id,
-      s3_secret_access_key: storageFileSettings.s3_secret_access_key,
+    await expect(runSetupSettings('settings.json')).rejects.toThrow(
+      'Incomplete S3 configuration: stockholm',
+    )
+    expect(state.connected).not.toHaveBeenCalled()
+    expect(state.prompts).not.toHaveBeenCalled()
+  })
+
+  it('imports multiple endpoints without deleting omitted names or embedding secrets in SQL', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        ...storageFileSettings,
+        s3: {
+          stockholm: storageEndpoint,
+          backup: {
+            ...storageEndpoint,
+            endpoint: 'http://backup.example.com:9000',
+            secret_access_key: "backup'secret",
+          },
+        },
+      }),
+    )
+    await runSetupSettings('settings.json')
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql.match(/odb_storage.configure_s3\(/g)).toHaveLength(2)
+    expect(sql.match(/odb_acl.add_http\(/g)).toHaveLength(2)
+    expect(values).toMatchObject({
+      s3_1_name: 'backup',
+      s3_1_host: 'backup.example.com',
+      s3_1_port: 9000,
+      s3_1_secret_access_key: "backup'secret",
     })
-    await expect(runSetupSettings('settings.json')).resolves.toBe(true)
-    const [questions] = state.prompts.mock.calls[0]!
-    expect(questions.map(({ name }) => name)).toEqual(['s3_access_key_id', 's3_secret_access_key'])
-    expect(questions).toContainEqual(
-      expect.objectContaining({ name: 's3_access_key_id', type: 'password' }),
+    expect(sql).not.toContain("backup'secret")
+    expect(sql).not.toMatch(/DELETE|remove_s3/i)
+  })
+
+  it('can select an existing default without reimporting credentials or changing ACLs', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({ ...completeSettingsFile, s3_default: 'backup' }),
     )
-    expect(questions).toContainEqual(
-      expect.objectContaining({ name: 's3_secret_access_key', type: 'password' }),
-    )
-    expect(state.connection.execute.mock.calls[0]![1]).toMatchObject({
-      s3_access_key_id: storageFileSettings.s3_access_key_id,
-      s3_secret_access_key: storageFileSettings.s3_secret_access_key,
-    })
+    await runSetupSettings('settings.json')
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql).toContain('odb_storage.use_s3(:s3_default)')
+    expect(sql).not.toContain('configure_s3')
+    expect(sql).not.toContain('odb_acl.add_http')
+    expect(values).toMatchObject({ s3_default: 'backup' })
   })
 
   it('does not create a storage ACL when no endpoint is supplied', async () => {
@@ -564,13 +594,13 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
       JSON.stringify({
         ...completeSettingsFile,
         ...storageFileSettings,
-        s3_endpoint: endpoint,
+        s3: { stockholm: { ...storageEndpoint, endpoint } },
       }),
     )
     await runSetupSettings('settings.json')
     expect(state.connection.execute.mock.calls[0]![1]).toMatchObject({
-      storage_endpoint_host: 'objects.example.com',
-      storage_endpoint_port: port,
+      s3_0_host: 'objects.example.com',
+      s3_0_port: port,
     })
   })
 
@@ -580,10 +610,41 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     'https://user@objects.example.com',
     'https://objects.example.com:65536',
   ])('rejects an invalid S3 endpoint before connecting: %s', async (endpoint) => {
-    state.readFile.mockResolvedValue(JSON.stringify({ s3_endpoint: endpoint }))
+    state.readFile.mockResolvedValue(
+      JSON.stringify({ s3: { stockholm: { ...storageEndpoint, endpoint } } }),
+    )
     await expect(runSetupSettings('settings.json')).rejects.toThrow('Invalid setting')
     expect(state.connected).not.toHaveBeenCalled()
     expect(state.connection.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['s3', []],
+    ['s3', { 'Invalid Name': storageEndpoint }],
+    ['s3', { stockholm: { ...storageEndpoint, unknown: 'value' } }],
+    ['s3', { stockholm: { ...storageEndpoint, ENDPOINT: storageEndpoint.endpoint } }],
+    ['s3', { stockholm: { ...storageEndpoint, prefix: '../escape' } }],
+    ['s3', { stockholm: { ...storageEndpoint, secret_access_key: 'key\nnewline' } }],
+    ['s3', { stockholm: { ...storageEndpoint, bucket: 'UPPERCASE' } }],
+  ])('rejects malformed named configurations before connecting (%s)', async (key, value) => {
+    state.readFile.mockResolvedValue(JSON.stringify({ [key]: value }))
+    await expect(runSetupSettings('settings.json')).rejects.toThrow()
+    expect(state.connected).not.toHaveBeenCalled()
+  })
+
+  it('defaults an omitted prefix but preserves an explicitly empty prefix', async () => {
+    const { prefix: _prefix, ...withoutPrefix } = storageEndpoint
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        s3: { stockholm: withoutPrefix, empty: { ...storageEndpoint, prefix: '' } },
+      }),
+    )
+    await runSetupSettings('settings.json')
+    expect(state.connection.execute.mock.calls[0]![1]).toMatchObject({
+      s3_0_prefix: 'odbvue',
+      s3_1_prefix: '',
+    })
   })
 
   it('uses supplied values and prompts only for missing values', async () => {
@@ -639,11 +700,8 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     ['{"app_public_url":"javascript:alert(1)"}', 'Invalid setting: app_public_url'],
     ['{"app_public_url":"https://example.com/?next=evil"}', 'Invalid setting: app_public_url'],
     ['{"s3_enabled":"maybe"}', 'Invalid setting: s3_enabled'],
-    ['{"s3_region":"eu stockholm"}', 'Invalid setting: s3_region'],
-    ['{"s3_bucket":"UPPERCASE"}', 'Invalid setting: s3_bucket'],
-    ['{"s3_access_key_id":"key with spaces"}', 'Invalid setting: s3_access_key_id'],
-    ['{"s3_secret_access_key":"key\\nwith newline"}', 'Invalid setting: s3_secret_access_key'],
-    ['{"s3_prefix":"../escape"}', 'Invalid setting: s3_prefix'],
+    ['{"s3_default":"Invalid Name"}', 'Invalid setting: s3_default'],
+    ['{"s3_endpoint":"https://objects.example.com"}', 'Unknown setting key: s3_endpoint'],
     ['{"s3_default_hot_days":"-1"}', 'Invalid setting: s3_default_hot_days'],
     ['{"s3_sync_batch_size":"101"}', 'Invalid setting: s3_sync_batch_size'],
     [

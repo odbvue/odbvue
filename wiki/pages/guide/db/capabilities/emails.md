@@ -69,9 +69,9 @@ ov setup settings .config/dev/settings.json
 
 JSON keys are case-insensitive (`smtp_host`, `SMTP_HOST`, and `Smtp_Host` are
 equivalent). The command also provisions [JWT configuration](./auth#jwt-configuration) and
-accepts the optional `S3_*` settings described in the [Storage guide](./storage).
-When `S3_ENDPOINT` is present, it creates the exact-host/port HTTP ACL
-in the same transaction. The other supported keys are the six SMTP IDs above
+accepts the named `s3` configurations and global S3 policy settings described in the
+[Storage guide](./storage). Each imported endpoint receives an exact-host/port HTTP
+ACL in the same transaction. The other supported keys are the six SMTP IDs above
 plus `AUTH_JWT_SECRET`, `AUTH_JWT_ISSUER`, `AUTH_JWT_EXPIRATION_SECONDS`, and
 `APP_PUBLIC_URL`. For example:
 

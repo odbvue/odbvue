@@ -21,7 +21,10 @@ const cipherSuite = odbDbmsCrypto.cipherSuite(
   odbDbmsCrypto.PAD_PKCS5,
 )
 
-export function settingsEncryption(pkg: Pick<Package, 'privateVariable' | 'privateFunc'>) {
+export function settingsEncryption(
+  pkg: Pick<Package, 'privateVariable' | 'privateFunc'>,
+  context = 'odb-settings',
+) {
   const cachedKey = pkg.privateVariable('g_master_key', odbType.raw(32))
   const cachedUri = pkg.privateVariable('g_master_key_uri', odbType.string(2000))
   const masterKey = pkg.privateFunc('master_key', odbType.raw(32), (fn) => {
@@ -130,9 +133,9 @@ export function settingsEncryption(pkg: Pick<Package, 'privateVariable' | 'priva
     odbDbmsCrypto.mac(utf8(odbLiteral(purpose)), odbDbmsCrypto.HMAC_SH256, key)
   const signature = (id: string, iv: string, ciphertext: string, key: string) =>
     odbDbmsCrypto.mac(
-      odbUtlRaw.concat(utf8(odbLiteral('odb-settings:v1:')), utf8(id), iv, ciphertext),
+      odbUtlRaw.concat(utf8(odbLiteral(`${context}:v1:`)), utf8(id), iv, ciphertext),
       odbDbmsCrypto.HMAC_SH256,
-      derivedKey(key, 'odb-settings:authentication'),
+      derivedKey(key, `${context}:authentication`),
     )
 
   const encrypt = pkg.privateFunc('encrypt_value', odbType.clob(), (fn) => {
@@ -152,7 +155,7 @@ export function settingsEncryption(pkg: Pick<Package, 'privateVariable' | 'priva
         odbDbmsCrypto.encrypt(
           utf8(value),
           cipherSuite,
-          derivedKey(key.name, 'odb-settings:encryption'),
+          derivedKey(key.name, `${context}:encryption`),
           iv,
         ),
       )
@@ -208,7 +211,7 @@ export function settingsEncryption(pkg: Pick<Package, 'privateVariable' | 'priva
           odbDbmsCrypto.decrypt(
             ciphertext,
             cipherSuite,
-            derivedKey(key.name, 'odb-settings:encryption'),
+            derivedKey(key.name, `${context}:encryption`),
             iv,
           ),
           odbLiteral('AL32UTF8'),

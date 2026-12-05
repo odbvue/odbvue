@@ -1,6 +1,6 @@
 # Storage
 
-Storage writes new files to Oracle as BLOBs and can move eligible files to an S3-compatible object store. `odbStorage` installs the file, reference, and transfer tables plus the `odb_storage` PL/SQL package. Transfer work runs in Oracle through `odbScheduler`, `UTL_HTTP`, and the existing network ACL capability; no external worker or cloud principal is used.
+Storage writes new files to Oracle as BLOBs and can move eligible files to an S3-compatible object store. `odbStorage` installs the S3 endpoint, file, reference, and transfer tables plus the `odb_storage` PL/SQL package. Transfer work runs in Oracle through `odbScheduler`, `UTL_HTTP`, and the existing network ACL capability; no external worker or cloud principal is used.
 
 The capability does not define ORDS routes, authenticate callers, or emit HTTP headers. An application package owns those responsibilities.
 
@@ -30,6 +30,7 @@ Binary uploads use the native ORDS BLOB body binding; they do not require `odbLo
 | `content`         | `BLOB`                     | File bytes while the Oracle backend is active.                         |
 | `backend`         | `VARCHAR2(3)`              | `DB` while stored in Oracle; `S3` after upload and verification.       |
 | `status`          | `VARCHAR2(10)`             | `ACTIVE`, `MIGRATING`, `ERROR`, or `DELETING`.                         |
+| `s3_endpoint_id`  | `CHAR(32)`                 | Stable reference to the assigned S3 configuration.                     |
 | `object_key`      | `VARCHAR2(1024)`           | Deterministic object key once a transfer starts.                       |
 | `checksum_sha256` | `VARCHAR2(64)`             | SHA-256 checksum verified after upload and before remote reads.        |
 | `hot_until`       | `TIMESTAMP(6)`             | Earliest time the file may be moved from Oracle.                       |
@@ -40,37 +41,35 @@ The table has a primary key on `id`, an index on `(owner_id, id)`, and a check l
 
 ## S3-compatible configuration
 
-The bootstrap migration seeds these settings with blank credentials and disables
-remote storage by default:
-
-These names replace the previous `STORAGE_*` storage settings. Existing deployments
-must provision the new settings before deploying the updated storage package;
-editing bootstrap does not reapply a migration. Reconfigure all values with
-`ov ss` or redeploy the bootstrap, and remove old settings separately if desired.
+The bootstrap migration disables remote storage by default and seeds these
+global settings:
 
 | Setting                                     | Purpose                                                                    |
 | ------------------------------------------- | -------------------------------------------------------------------------- |
 | `S3_ENABLED`                                | `Y` enables scheduled transfers and remote reads/deletes.                  |
-| `S3_ENDPOINT`                               | Base `http` or `https` URL with no path or trailing slash.                 |
-| `S3_REGION`                                 | Signature V4 region.                                                       |
-| `S3_BUCKET`                                 | Lowercase bucket name.                                                     |
-| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Static S3-compatible credentials; both are marked secret.                  |
-| `S3_PREFIX`                                 | Optional object-key prefix, default `odbvue`.                              |
+| `S3_ENDPOINT_ID`                            | Default destination ID, maintained by trusted setup through `s3_default`.  |
 | `S3_DEFAULT_HOT_DAYS`                       | Days to retain new files in Oracle before upload, default `7`.             |
 | `S3_SYNC_BATCH_SIZE`                        | Maximum files processed per scheduled run, default `10` (range `1`–`100`). |
 
-Configure these values through `ov ss` using a JSON settings file or through
-the administrator Settings page. For example:
+Seed named S3 configurations through `ov ss` using the `s3` JSON object.
+`s3_default` selects a configured name for future transfers; it may also select
+a previously imported name without resupplying its credentials. For example,
+add these keys to the settings file alongside the required SMTP/auth settings:
 
 ```json
 {
   "s3_enabled": "Y",
-  "s3_endpoint": "https://object-storage.example.com",
-  "s3_region": "eu-stockholm-1",
-  "s3_bucket": "app-files",
-  "s3_access_key_id": "replace-with-access-key",
-  "s3_secret_access_key": "replace-with-secret-key",
-  "s3_prefix": "odbvue",
+  "s3_default": "eu-stockholm-1",
+  "s3": {
+    "eu-stockholm-1": {
+      "endpoint": "https://object-storage.example.com",
+      "region": "eu-stockholm-1",
+      "bucket": "app-files",
+      "access_key_id": "replace-with-access-key",
+      "secret_access_key": "replace-with-secret-key",
+      "prefix": "odbvue"
+    }
+  },
   "s3_default_hot_days": "7",
   "s3_sync_batch_size": "10"
 }
@@ -80,25 +79,52 @@ the administrator Settings page. For example:
 ov ss .config/dev/settings.json
 ```
 
+Names use 1–64 lowercase letters, digits, dots, underscores or hyphens, beginning
+with a letter or digit. Configuration fields are case-insensitive. `endpoint`
+is a base HTTP(S) URL without a path or trailing slash, `region` is the SigV4
+region, and `bucket` is a lowercase bucket name. `prefix` defaults to `odbvue`;
+an empty string means no prefix. The old flat location/credential keys are no
+longer accepted. Redeploy the modified bootstrap before importing this format.
+
+Each name maps to one location in `odb_storage_s3_endpoints`. Reimporting
+the same name and location rotates credentials without changing its ID. The
+`configure_s3` procedure rejects changes to endpoint, region, bucket or prefix
+under that name: create a new name and select it through `s3_default`. Do not
+modify endpoint rows directly; direct SQL bypasses this protection and can
+redirect existing files and transfers. Omitting names from an import never
+deletes them. Foreign keys prevent deleting endpoint records referenced by files
+or transfer history; do not remove old credentials or ACLs while they are needed.
+Global enable/policy settings remain editable through the Settings page.
+
+Both credential columns hold authenticated ciphertext, never plaintext. Storage
+reuses the Settings master-key loader and encryption implementation with a
+separate cryptographic context, binding each value to its endpoint ID and
+credential field. Configure the [Settings master key](./settings) before seeding
+credentials. JSON credential inputs are passed as binds, not embedded in SQL;
+keep settings files containing secrets out of source control.
+
 Supported endpoints include OCI Object Storage's S3 Compatibility API, AWS S3,
-and MinIO. Use a static access key and secret; the implementation does not use
-instance or resource principals. When `S3_ENDPOINT` is present, `ov ss`
-grants the schema's HTTP ACL to the endpoint's exact hostname and port in the
-same transaction as the settings writes. HTTPS defaults to port 443 and HTTP to
-port 80; an explicit endpoint port is used as-is. The bootstrap already grants
-`UTL_HTTP` access, but the schema still needs outbound network and TLS access.
-Editing settings through the admin page does not change ACLs; use `ov ss` when
-changing the endpoint, or manage the grant separately with `odbAcl`.
+and MinIO. Use a static access key and secret; S3 requests do not use instance or
+resource principals. For every imported endpoint, `ov ss` grants the schema's
+HTTP ACL to its exact hostname and port in the same transaction as configuration,
+default selection, and settings writes. HTTPS defaults to port 443 and HTTP to
+port 80; an explicit port is used as-is. Old ACLs are retained. The bootstrap
+grants `UTL_HTTP` access, but outbound network and TLS access are still required.
 
 Each `write` keeps the BLOB in Oracle and schedules it for transfer after
-`hot_until`. The enabled `ODB_STORAGE_SYNC` job runs every 10 minutes, uploads
-to a deterministic key, downloads the object back, and checks its length and
+`hot_until`. The enabled `ODB_STORAGE_SYNC` job runs every 10 minutes. Before
+network I/O, it durably assigns the default endpoint ID and complete object key
+to due, unassigned transfers. Retries reuse that assignment even after a default
+change or interrupted upload; transfers not yet assigned use the new default.
+The job uploads to a deterministic key, downloads the object back, and checks its length and
 SHA-256 before switching the file to the S3 backend and clearing the Oracle
 BLOB. Failed attempts and their error text remain in `odb_storage_transfers`
-and retry after five minutes. `read` transparently fetches S3 objects and
-verifies their size and checksum. S3 deletion is also queued: the file is hidden
+and retry after five minutes. `read` transparently fetches S3 objects from the file's
+saved endpoint and verifies their size and checksum. S3 deletion is also queued: the file is hidden
 immediately, then the job deletes the remote object and its metadata. Deletion
-is blocked while a file has references.
+is blocked while a file has references. Delete transfers copy the saved endpoint
+and key from the file. Invalid default configuration records a failed assignment
+without preventing already assigned transfers from using their own endpoints.
 
 The worker processes at most the configured batch size and uses
 `FOR UPDATE SKIP LOCKED` so scheduled invocations do not claim the same work.
@@ -118,6 +144,8 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `read`                   | `ownerId`, `id`, `fileName` OUT, `mimeType` OUT, `fileSize` OUT, `content` OUT, `meta` OUT | Reads a file's BLOB and metadata.                                                                             |
 | `remove`                 | `ownerId`, `id`                                                                            | Deletes a file belonging to that owner.                                                                       |
 | `sync`                   | None                                                                                       | Processes a bounded batch of due moves and deletes; normally called by the seeded Scheduler job.              |
+| `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                    | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location. |
+| `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default. |
 | `ref.add` / `ref.remove` | `ownerId`, `id`, entity type/ID, relationship                                              | Adds or removes an owner-scoped file reference. Referenced files cannot be deleted.                           |
 | `ref.list`               | `ownerId`, `id`, `after`, `limit`, `items` OUT                                             | Cursor-paged references for one file.                                                                         |
 

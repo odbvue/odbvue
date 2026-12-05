@@ -100,34 +100,13 @@ export const migration = defineMigration('00000000000000_bootstrap', {
         meta: { label: 'Enable S3-compatible storage', type: 'switch' },
       },
       {
-        id: 'S3_ENDPOINT',
+        id: 'S3_ENDPOINT_ID',
         value: '',
-        meta: { label: 'S3 endpoint base URL (no path or trailing slash)', type: 'string' },
-      },
-      {
-        id: 'S3_REGION',
-        value: '',
-        meta: { label: 'S3 signing region', type: 'string' },
-      },
-      {
-        id: 'S3_BUCKET',
-        value: '',
-        meta: { label: 'S3 bucket name', type: 'string' },
-      },
-      {
-        id: 'S3_ACCESS_KEY_ID',
-        value: '',
-        meta: { label: 'S3 access key ID', type: 'password', secret: 'Y' },
-      },
-      {
-        id: 'S3_SECRET_ACCESS_KEY',
-        value: '',
-        meta: { label: 'S3 secret access key', type: 'password', secret: 'Y' },
-      },
-      {
-        id: 'S3_PREFIX',
-        value: 'odbvue',
-        meta: { label: 'S3 object key prefix', type: 'string' },
+        meta: {
+          label: 'Default S3 endpoint ID (configured by ov ss)',
+          type: 'string',
+          readonly: 'Y',
+        },
       },
       {
         id: 'S3_DEFAULT_HOT_DAYS',

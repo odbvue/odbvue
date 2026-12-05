@@ -4,12 +4,18 @@ import {
   odbStoragePackage,
   storageFiles,
   storageRefs,
+  storageS3Endpoints,
   storageTypes,
   storageTransfers,
 } from '../../../src/capabilities/storage/index.js'
 
 describe('Storage', () => {
   const sql = odbStorage.toSQLUp({ schema: 'APP' })
+  const procedure = (name: string) => {
+    const start = sql.indexOf(`  PROCEDURE ${name}`, sql.indexOf('PACKAGE BODY'))
+    if (start < 0) throw new Error(`Missing generated procedure: ${name}`)
+    return sql.slice(start, sql.indexOf(`  END ${name};`, start))
+  }
 
   it('installs a BLOB store and a transport-independent package', () => {
     expect(sql).toContain('CREATE TABLE APP.odb_storage_files')
@@ -29,9 +35,9 @@ describe('Storage', () => {
     expect(sql).toContain('STORAGE_OBJECT_INTEGRITY_FAILED')
     expect(sql).toContain("setting_value('S3_DEFAULT_HOT_DAYS')")
     expect(sql).not.toContain('odb_http')
-    expect(sql).not.toContain('DBMS_CLOUD')
+    expect(procedure('s3_request')).not.toContain('DBMS_CLOUD')
     expect(
-      odbStoragePackage.application().procedures.find((procedure) => procedure.name === 'sync')
+      odbStoragePackage.application().procedures.find((candidate) => candidate.name === 'sync')
         ?.autonomous,
     ).toBe(true)
     expect(odbStorage.types).toBe(storageTypes)
@@ -76,6 +82,10 @@ describe('Storage', () => {
   })
 
   it('emits typed calls and drops the package before the store', () => {
+    expect(odbStorage.configureS3('n', 'e', 'r', 'b', 'a', 's', 'p').toSQL()).toBe(
+      'odb_storage.configure_s3(n, e, r, b, a, s, p)',
+    )
+    expect(odbStorage.useS3('n').toSQL()).toBe('odb_storage.use_s3(n)')
     expect(odbStorage.write('u', 'f', 'm', 'b', 'NULL', 'id').toSQL()).toBe(
       'odb_storage.write(u, f, m, b, NULL, id)',
     )
@@ -106,6 +116,94 @@ describe('Storage', () => {
     expect(down.indexOf(storageRefs.toSQLDown({ schema: 'APP' }))).toBeLessThan(
       down.indexOf(storageFiles.toSQLDown({ schema: 'APP' })),
     )
+    expect(down.indexOf(storageFiles.toSQLDown({ schema: 'APP' }))).toBeLessThan(
+      down.indexOf(storageS3Endpoints.toSQLDown({ schema: 'APP' })),
+    )
+    expect(down.indexOf(storageTransfers.toSQLDown({ schema: 'APP' }))).toBeLessThan(
+      down.indexOf(storageS3Endpoints.toSQLDown({ schema: 'APP' })),
+    )
+  })
+
+  it('encrypts named endpoint credentials with the settings master key and a distinct authenticated context', () => {
+    const configure = procedure('configure_s3')
+    const load = procedure('load_s3_config')
+    expect(configure).toContain("encrypt_value(l_id || ':access-key', l_access_key)")
+    expect(configure).toContain("encrypt_value(l_id || ':secret-key', p_secret_key)")
+    expect(configure).toContain('access_key, secret_key) VALUES')
+    expect(configure).toContain('l_encrypted_access_key, l_encrypted_secret_key)')
+    expect(load).toContain("decrypt_value(p_id || ':access-key', l_encrypted_access_key)")
+    expect(load).toContain("decrypt_value(p_id || ':secret-key', l_encrypted_secret_key)")
+    expect(sql).toContain("id = 'APP_SETTINGS_MASTER_KEY_URI'")
+    expect(sql).toContain("'odb-storage-s3:encryption'")
+    expect(sql).toContain("'odb-storage-s3:authentication'")
+    expect(sql).toContain("'odb-storage-s3:v1:'")
+    expect(sql).toContain('DBMS_CRYPTO.RANDOMBYTES(16)')
+    expect(sql).toContain('SETTINGS_CIPHERTEXT_INVALID')
+  })
+
+  it('rejects location changes under a name but rotates only its encrypted credentials', () => {
+    const configure = procedure('configure_s3')
+    expect(configure).toContain('WHERE name = p_name FOR UPDATE')
+    for (const field of ['endpoint', 'region', 'bucket', 'prefix'])
+      expect(configure).toContain(`l_existing_${field} != l_${field}`)
+    expect(configure).toContain('l_existing_prefix IS NULL AND l_prefix IS NOT NULL')
+    expect(configure).toContain('l_existing_prefix IS NOT NULL AND l_prefix IS NULL')
+    expect(configure).toContain('STORAGE_S3_ENDPOINT_IMMUTABLE')
+    expect(configure).toContain(
+      'UPDATE odb_storage_s3_endpoints SET access_key = l_encrypted_access_key, secret_key = l_encrypted_secret_key WHERE id = l_id',
+    )
+    expect(configure).toContain('ROLLBACK TO storage_configure')
+    expect(sql).not.toContain('CREATE OR REPLACE TRIGGER')
+    expect(sql).toContain('CREATE UNIQUE INDEX APP.odb_storage_s3_uq_name')
+  })
+
+  it('uses the saved endpoint for reads and queued deletes, independently of the current default', () => {
+    const read = procedure('read')
+    const remove = procedure('remove')
+    expect(read).toContain('s3_endpoint_id')
+    expect(read).toContain('load_s3_config(l_s3_endpoint_id,')
+    expect(read).not.toContain('S3_ENDPOINT_ID')
+    expect(remove).toContain(
+      "source_backend, target_backend, operation, s3_endpoint_id, object_key) VALUES (p_id, 'S3', 'S3', 'DELETE', l_s3_endpoint_id, l_object_key)",
+    )
+    expect(remove).not.toContain('S3_ENDPOINT_ID')
+    expect(sql).toContain(
+      'FOREIGN KEY (s3_endpoint_id) REFERENCES APP.odb_storage_s3_endpoints (id)',
+    )
+    for (const setting of [
+      'S3_ENDPOINT',
+      'S3_REGION',
+      'S3_BUCKET',
+      'S3_PREFIX',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+    ])
+      expect(sql).not.toContain(`setting_value('${setting}')`)
+  })
+
+  it('commits endpoint/key assignment before network I/O and never reassigns retries', () => {
+    const sync = procedure('sync')
+    const assignment = sync.slice(0, sync.indexOf('FOR transfer IN'))
+    const processing = sync.slice(sync.indexOf('FOR transfer IN'))
+    expect(assignment).toContain('WHERE (s3_endpoint_id IS NULL')
+    expect(assignment).toContain("setting_value('S3_ENDPOINT_ID')")
+    expect(assignment).toContain('SET s3_endpoint_id = l_s3_endpoint_id, object_key = l_object_key')
+    expect(assignment).toContain('COMMIT;')
+    expect(assignment).not.toContain('s3_request(')
+    expect(processing).toContain('WHERE (s3_endpoint_id IS NOT NULL')
+    expect(processing).not.toContain("setting_value('S3_ENDPOINT_ID')")
+    expect(processing).toContain('l_s3_endpoint_id := transfer.s3_endpoint_id')
+    expect(processing).toContain('l_transfer_object_key := transfer.object_key')
+    expect(processing).toContain('load_s3_config(l_s3_endpoint_id,')
+    expect(processing).toContain('l_object_key := l_transfer_object_key')
+    expect(processing).toContain('ROLLBACK TO storage_transfer')
+    expect(processing).toContain("status = 'MIGRATING', s3_endpoint_id = l_s3_endpoint_id")
+    const failure = processing.slice(processing.indexOf('ROLLBACK TO storage_transfer'))
+    expect(failure).not.toContain('s3_endpoint_id =')
+    expect(failure).not.toContain('object_key =')
+    expect(sync.match(/FOR UPDATE SKIP LOCKED/g)).toHaveLength(2)
+    expect(assignment).toContain('ROLLBACK TO storage_assignment')
+    expect(assignment).toContain("status = 'FAILED'")
   })
 
   it('protects referenced files and validates entity references', () => {

@@ -4,7 +4,7 @@ import { odbBlock } from '../../schema/package.js'
 import { odbScheduler } from '../scheduler/index.js'
 import { MAX_FILE_BYTES } from './constants.js'
 import { odbStoragePackage } from './package.js'
-import { storageFiles, storageRefs, storageTransfers } from './tables.js'
+import { storageFiles, storageRefs, storageS3Endpoints, storageTransfers } from './tables.js'
 import { storageTypes } from './types.js'
 
 const seededTransferJob = odbScheduler.seed({
@@ -30,6 +30,7 @@ export const odbStorage = {
   },
   toSQLUp(options: { schema?: string } = {}): string {
     return [
+      storageS3Endpoints.toSQLUp(options),
       storageFiles.toSQLUp(options),
       storageRefs.toSQLUp(options),
       storageTransfers.toSQLUp(options),
@@ -42,10 +43,33 @@ export const odbStorage = {
       storageTransfers.toSQLDown(options),
       storageRefs.toSQLDown(options),
       storageFiles.toSQLDown(options),
+      storageS3Endpoints.toSQLDown(options),
     ].join('\n')
   },
   types: storageTypes,
   maxFileBytes: MAX_FILE_BYTES,
+  configureS3(
+    name: PlsqlRenderable,
+    endpoint: PlsqlRenderable,
+    region: PlsqlRenderable,
+    bucket: PlsqlRenderable,
+    accessKey: PlsqlRenderable,
+    secretKey: PlsqlRenderable,
+    prefix: PlsqlRenderable,
+  ) {
+    return odbStoragePackage.configureS3(
+      name,
+      endpoint,
+      region,
+      bucket,
+      accessKey,
+      secretKey,
+      prefix,
+    )
+  },
+  useS3(name: PlsqlRenderable) {
+    return odbStoragePackage.useS3(name)
+  },
   list(
     ownerId: PlsqlRenderable,
     after: PlsqlRenderable,

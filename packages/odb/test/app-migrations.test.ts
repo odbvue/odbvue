@@ -1046,18 +1046,17 @@ describe('app-owned ORDS migrations', () => {
     expect(bootstrap).toContain('CREATE OR REPLACE PACKAGE ODBVUE.odb_storage AS')
     for (const setting of [
       'S3_ENABLED',
-      'S3_ENDPOINT',
-      'S3_REGION',
-      'S3_BUCKET',
-      'S3_ACCESS_KEY_ID',
-      'S3_SECRET_ACCESS_KEY',
-      'S3_PREFIX',
+      'S3_ENDPOINT_ID',
       'S3_DEFAULT_HOT_DAYS',
       'S3_SYNC_BATCH_SIZE',
     ]) {
       expect(bootstrap).toContain(`odb_settings.write('${setting}',`)
       expect(bootstrap).toContain(`setting_value('${setting}')`)
     }
+    expect(bootstrap).toContain('CREATE TABLE ODBVUE.odb_storage_s3_endpoints')
+    expect(bootstrap).toContain('STORAGE_S3_ENDPOINT_IMMUTABLE')
+    expect(bootstrap).toContain('access_key CLOB NOT NULL')
+    expect(bootstrap).toContain('secret_key CLOB NOT NULL')
     expect(bootstrap).toContain('ODB_STORAGE_SYNC')
     expect(bootstrap).toContain("ODBVUE.odb_scheduler.enable_job('ODB_STORAGE_SYNC')")
     expect(bootstrap.toLowerCase()).toContain('odbvue.odb_emails.backfill_storage_refs;')

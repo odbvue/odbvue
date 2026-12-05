@@ -32,11 +32,17 @@ Never store the client secret in frontend config.
 Only enabled Google setup grants HTTPS ACLs for www.googleapis.com and
 oauth2.googleapis.com on port 443. Disabling preserves saved Google credentials.
 SMTP/JWT/application settings remain required. Existing JWT generation is unchanged.
-Optional S3_* settings can be supplied in the JSON file. When
-S3_ENDPOINT is present, ov ss grants HTTP access to its exact hostname and
-port in the same transaction as the settings writes. S3 access and secret keys
-are accepted only through bound inputs and are stored as encrypted secrets.
-No storage ACL is changed when the endpoint is omitted.
+Optional named S3 configurations use {"s3":{"name":{"endpoint":"https://host",
+"region":"region","bucket":"bucket","access_key_id":"key","secret_access_key":"secret",
+"prefix":"odbvue"}},"s3_default":"name"}. Names are lowercase letters/digits/dots/
+underscores/hyphens, beginning with a letter or digit (up to 64 characters).
+Keep S3_ENABLED, S3_DEFAULT_HOT_DAYS and S3_SYNC_BATCH_SIZE as global settings.
+ov ss grants HTTP access to each imported endpoint's exact hostname and port
+in the same transaction. Credentials are bound inputs and encrypted in the
+endpoint table using the Settings master key. Reimport a name to rotate credentials;
+changing its location requires a new name. Omitted names and old ACLs are retained.
+S3_DEFAULT may select an existing name without importing credentials or changing ACLs.
+The old flat S3_ENDPOINT/REGION/BUCKET/credential/PREFIX keys are not accepted.
 AUTH_LDAP_ENABLED accepts true/false; omitted file values preserve the current policy.
 Interactive setup offers LDAP disabled by default. When enabled, supply AUTH_LDAP_HOST,
 AUTH_LDAP_PORT (default 389), AUTH_LDAP_BASE_DN, AUTH_LDAP_LOGIN_ATTRIBUTE (uid),

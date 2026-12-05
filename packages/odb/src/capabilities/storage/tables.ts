@@ -1,6 +1,20 @@
 import { odbTable } from '../../schema/table.js'
 import { MAX_FILE_BYTES } from './constants.js'
 
+export const storageS3Endpoints = odbTable('odb_storage_s3_endpoints', (table) => ({
+  id: table.guid().primaryKey().defaultSysGuid(),
+  endpointName: table.string('name', 64).notNull(),
+  endpoint: table.string(2048).notNull(),
+  region: table.string(128).notNull(),
+  bucket: table.string(63).notNull(),
+  prefix: table.string(256),
+  accessKey: table.clob().notNull(),
+  secretKey: table.clob().notNull(),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+}))
+  .unique('odb_storage_s3_uq_name', (columns) => [columns.endpointName])
+  .check('odb_storage_s3_chk_name', "REGEXP_LIKE(name, '^[a-z0-9][a-z0-9._-]{0,63}$', 'c')")
+
 export const storageFiles = odbTable('odb_storage_files', (table) => ({
   id: table.guid().primaryKey().defaultSysGuid(),
   ownerId: table.string(32).notNull(),
@@ -10,6 +24,7 @@ export const storageFiles = odbTable('odb_storage_files', (table) => ({
   content: table.column('content', 'blob'),
   backend: table.string(3).notNull().default('DB'),
   status: table.string(10).notNull().default('ACTIVE'),
+  s3EndpointId: table.guid(),
   objectKey: table.string(1024),
   checksumSha256: table.string(64),
   hotUntil: table.timestamp(),
@@ -26,6 +41,17 @@ export const storageFiles = odbTable('odb_storage_files', (table) => ({
     'odb_storage_files_chk_location',
     "(backend = 'DB' AND (object_key IS NULL OR status IN ('MIGRATING', 'ERROR'))) OR (backend = 'S3' AND object_key IS NOT NULL)",
   )
+  .check(
+    'odb_storage_files_chk_s3',
+    '(s3_endpoint_id IS NULL AND object_key IS NULL) OR (s3_endpoint_id IS NOT NULL AND object_key IS NOT NULL)',
+  )
+  .foreignKey(
+    'odb_storage_files_fk_s3',
+    (columns) => [columns.s3EndpointId],
+    storageS3Endpoints,
+    (columns) => [columns.id],
+  )
+  .index('odb_storage_files_ix_s3', (columns) => [columns.s3EndpointId])
   .index('odb_storage_files_ix_owner', (columns) => [columns.ownerId, columns.id])
 
 export const storageRefs = odbTable('odb_storage_refs', (table) => ({
@@ -54,6 +80,7 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
   sourceBackend: table.string(3).notNull(),
   targetBackend: table.string(3).notNull(),
   operation: table.string(6).notNull().default('MOVE'),
+  s3EndpointId: table.guid(),
   objectKey: table.string(1024),
   status: table.string(10).notNull().default('PENDING'),
   attempts: table.number().precision(10).notNull().default(0),
@@ -71,6 +98,17 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
     "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'CANCELLED')",
   )
   .check('odb_storage_transfers_chk_attempts', 'attempts >= 0')
+  .check(
+    'odb_storage_transfers_chk_s3',
+    "(s3_endpoint_id IS NULL AND object_key IS NULL AND operation = 'MOVE') OR (s3_endpoint_id IS NOT NULL AND object_key IS NOT NULL)",
+  )
+  .foreignKey(
+    'odb_storage_transfers_fk_s3',
+    (columns) => [columns.s3EndpointId],
+    storageS3Endpoints,
+    (columns) => [columns.id],
+  )
+  .index('odb_storage_transfers_ix_s3', (columns) => [columns.s3EndpointId])
   .index('odb_storage_transfers_ix_queue', (columns) => [
     columns.status,
     columns.nextAttemptAt,
