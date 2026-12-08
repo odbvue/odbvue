@@ -99,6 +99,7 @@ describe('Storage', () => {
     )
     expect(odbStorage.remove('u', 'id').toSQL()).toBe('odb_storage.remove(u, id)')
     expect(odbStorage.retry('u', 'transfer').toSQL()).toBe('odb_storage.retry(u, transfer)')
+    expect(odbStorage.reconcile('u', 'transfer').toSQL()).toBe('odb_storage.reconcile(u, transfer)')
     expect(odbStorage.sync().toSQL()).toBe('odb_storage.sync()')
     expect(odbStorage.ref.add('u', 'id', 'type', 'entity', 'relationship').toSQL()).toBe(
       'odb_storage.ref_add(u, id, type, entity, relationship)',
@@ -232,6 +233,22 @@ describe('Storage', () => {
     expect(retry).toContain("SET status = 'PENDING', attempts = 0")
   })
 
+  it('adds uncertain transfer reconciliation and exponential retry backoff', () => {
+    expect(sql).toContain(
+      "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'UNCERTAIN', 'CANCELLED')",
+    )
+    const reconcile = procedure('reconcile')
+    expect(reconcile).toContain("status = 'UNCERTAIN'")
+    expect(reconcile).toContain('l_claim_token := LOWER(RAWTOHEX(SYS_GUID()))')
+    expect(reconcile).toContain('s3_request(l_endpoint, l_region, l_bucket')
+    expect(reconcile).toContain('STORAGE_OBJECT_INTEGRITY_FAILED')
+    expect(reconcile).toContain('HTTP 404')
+    expect(reconcile).toContain("status = 'FAILED'")
+    expect(reconcile).toContain('claim_token = NULL')
+    expect(sql).toContain('p_attempts < 9')
+    expect(sql).toContain('86400')
+  })
+
   it('retains the remote location during deletion and defers cleanup while a move is processing', () => {
     const remove = procedure('remove')
     const sync = procedure('sync')
@@ -261,9 +278,13 @@ describe('Storage', () => {
     expect(sync).toContain(
       "status = 'PROCESSING' AND operation = 'DELETE' AND lease_until < SYS_EXTRACT_UTC(SYSTIMESTAMP)",
     )
+    expect(sync).toContain(
+      "status = 'PROCESSING' AND operation = 'MOVE' AND lease_until < SYS_EXTRACT_UTC(SYSTIMESTAMP)",
+    )
     expect(sync).toContain('l_claim_token := LOWER(RAWTOHEX(SYS_GUID()))')
     expect(sync.match(/lock_transfer_claim\(transfer\.id, l_claim_token\)/g)).toHaveLength(4)
-    expect(sync).toContain("IF (l_operation = 'MOVE' AND l_put_pending = TRUE) THEN")
+    expect(sync).toContain("status = 'UNCERTAIN'")
+    expect(sync).toContain("IF (l_operation = 'MOVE' AND l_put_pending = TRUE")
     expect(sync.indexOf('l_put_pending := TRUE')).toBeLessThan(
       sync.indexOf("'PUT', l_file_content"),
     )

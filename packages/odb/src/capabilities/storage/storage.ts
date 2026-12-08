@@ -105,6 +105,9 @@ export const odbStorage = {
   retry(ownerId: PlsqlRenderable, transferId: PlsqlRenderable) {
     return odbStoragePackage.retry(ownerId, transferId)
   },
+  reconcile(ownerId: PlsqlRenderable, transferId: PlsqlRenderable) {
+    return odbStoragePackage.reconcile(ownerId, transferId)
+  },
   sync() {
     return odbStoragePackage.sync()
   },

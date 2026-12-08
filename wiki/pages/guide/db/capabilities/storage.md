@@ -138,16 +138,19 @@ I/O. Each transfer's final state is committed independently and fenced by a
 unique claim token. Expired DELETE claims are recovered after six hours; a late
 worker cannot finalize a reclaimed claim.
 
-An interrupted MOVE, or a PUT that fails without a confirmed response, remains
-`PROCESSING` for operator investigation, even after its lease expires. A timeout
-does not prove the S3 server stopped writing, so automatic retry or cleanup could
-otherwise leave a late object behind. Inspect `started_at`, `lease_until`, `error`
-and the saved endpoint and key. Before intervening, ensure the original Oracle
-session has stopped and the S3 service has definitively finished any in-flight
-PUT for that key. If that cannot be established, leave the transfer quarantined.
-Once it is safe, an administrator can mark that specific MOVE `FAILED`, clear
-its claim and lease, and use the owner-scoped retry. If the file is `DELETING`,
-the retried move queues deletion instead of uploading.
+An interrupted MOVE, or a PUT/GET that fails without a confirmed response,
+becomes `UNCERTAIN` instead of remaining indefinitely `PROCESSING`. Definitive
+4xx PUT responses remain ordinary failed moves and use owner-scoped retry.
+An owner reconciles an uncertain move with
+`odbStorage.reconcile(ownerId, transferId)`. Reconciliation claims the transfer,
+reaches the saved endpoint and key, and verifies object size and SHA-256.
+
+A matching object finalizes migration or queues deletion if the file is
+`DELETING`. A definite HTTP 404 changes a deleting file to completed cleanup or
+changes a live file to `FAILED` for normal retry. Network or 5xx failures keep
+the transfer `UNCERTAIN`. Before reconciliation, the caller must establish that
+the original worker and any in-flight PUT have stopped; reconciliation never
+accepts an object without the existing size and checksum checks.
 
 `sync` runs as an autonomous
 transaction so its commits do not commit a caller's unrelated work. With
@@ -165,6 +168,7 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `read`                   | `ownerId`, `id`, `fileName` OUT, `mimeType` OUT, `fileSize` OUT, `content` OUT, `meta` OUT | Reads a file's BLOB and metadata.                                                                             |
 | `remove`                 | `ownerId`, `id`                                                                            | Deletes a file belonging to that owner.                                                                       |
 | `retry`                  | `ownerId`, `transferId`                                                                    | Resets one failed transfer for its owning user.                                                               |
+| `reconcile`              | `ownerId`, `transferId`                                                                    | Resolves an owner-scoped uncertain MOVE by verifying the saved remote object.                                 |
 | `sync`                   | None                                                                                       | Processes a bounded batch of due moves and deletes; normally called by the seeded Scheduler job.              |
 | `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                 | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location.    |
 | `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default.                                      |

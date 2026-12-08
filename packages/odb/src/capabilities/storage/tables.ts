@@ -97,7 +97,7 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
   .check('odb_storage_transfers_chk_operation', "operation IN ('MOVE', 'DELETE')")
   .check(
     'odb_storage_transfers_chk_status',
-    "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'CANCELLED')",
+    "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'UNCERTAIN', 'CANCELLED')",
   )
   .check('odb_storage_transfers_chk_attempts', 'attempts >= 0')
   .check(
