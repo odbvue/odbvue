@@ -275,6 +275,9 @@ export function defineStorageS3(pkg: PackageImpl) {
       body.set(response, odbUtlHttp.getResponse(httpRequest))
       body.set(open, true)
       body.set(responseCode, response.field('status_code', 'NUMBER'))
+      body.ifThen(cond.and([cond.eq(method, 'GET'), cond.eq(responseCode, 404)]), (missing) =>
+        missing.raiseApplicationError(-20007, odbLiteral('STORAGE_OBJECT_NOT_FOUND')),
+      )
       body.ifThen(
         cond.not(
           cond.or([

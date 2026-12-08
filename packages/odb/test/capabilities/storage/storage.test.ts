@@ -242,14 +242,15 @@ describe('Storage', () => {
     expect(reconcile).toContain('l_claim_token := LOWER(RAWTOHEX(SYS_GUID()))')
     expect(reconcile).toContain('s3_request(l_endpoint, l_region, l_bucket')
     expect(reconcile).toContain('STORAGE_OBJECT_INTEGRITY_FAILED')
-    expect(reconcile).toContain('HTTP 404')
+    expect(reconcile).toContain('l_error_code = -20007')
     expect(reconcile).toContain("status = 'FAILED'")
     expect(reconcile).toContain('claim_token = NULL')
-    expect(sql).toContain('p_attempts < 9')
+    expect(sql).toContain('attempts + 1 < 10')
     expect(sql).toContain('86400')
+    expect(sql).toMatch(/CASE WHEN attempts \+ 1 < 10 THEN .*? ELSE 86400 END/)
   })
 
-  it('retains the remote location during deletion and defers cleanup while a move is processing', () => {
+  it('retains the remote location and defers cleanup while a move is unresolved', () => {
     const remove = procedure('remove')
     const sync = procedure('sync')
     expect(sql).toContain("status IN ('MIGRATING', 'ERROR', 'DELETING')")
@@ -258,13 +259,13 @@ describe('Storage', () => {
     expect(remove.indexOf('SAVEPOINT storage_remove')).toBeLessThan(
       remove.indexOf('STORAGE_FILE_REFERENCED'),
     )
-    expect(remove).toContain("operation = 'MOVE' AND status = 'PROCESSING'")
+    expect(remove).toContain(
+      "operation = 'MOVE' AND (status = 'PROCESSING' OR status = 'UNCERTAIN')",
+    )
     expect(remove).toContain('IF l_count = 0 THEN')
     expect(sync).toContain('l_file_s3_endpoint_id != l_s3_endpoint_id')
     expect(sync).toContain('l_object_key != l_transfer_object_key')
-    expect(sync).toContain(
-      'SELECT status INTO l_status FROM odb_storage_files WHERE id = l_storage_id FOR UPDATE',
-    )
+    expect(sync).toContain('STORAGE_MOVE_UNRESOLVED')
   })
 
   it('fences reclaimed deletes and quarantines uncertain or stale uploads', () => {
@@ -282,7 +283,7 @@ describe('Storage', () => {
       "status = 'PROCESSING' AND operation = 'MOVE' AND lease_until < SYS_EXTRACT_UTC(SYSTIMESTAMP)",
     )
     expect(sync).toContain('l_claim_token := LOWER(RAWTOHEX(SYS_GUID()))')
-    expect(sync.match(/lock_transfer_claim\(transfer\.id, l_claim_token\)/g)).toHaveLength(4)
+    expect(sync.match(/lock_transfer_claim\(transfer\.id, l_claim_token\)/g)).toHaveLength(5)
     expect(sync).toContain("status = 'UNCERTAIN'")
     expect(sync).toContain("IF (l_operation = 'MOVE' AND l_put_pending = TRUE")
     expect(sync.indexOf('l_put_pending := TRUE')).toBeLessThan(
@@ -291,6 +292,40 @@ describe('Storage', () => {
     expect(
       sync.indexOf('l_put_pending := FALSE', sync.indexOf('l_put_pending := TRUE')),
     ).toBeGreaterThan(sync.indexOf("'PUT', l_file_content"))
+  })
+
+  it('requires operator quiescence and fences reconciliation before every database change', () => {
+    const reconcile = procedure('reconcile')
+    const network = reconcile.indexOf('s3_request(')
+    const failure = reconcile.indexOf('WHEN OTHERS THEN', network)
+    const successPath = reconcile.slice(network, failure)
+    const failurePath = reconcile.slice(failure)
+    expect(reconcile).toContain('PRAGMA AUTONOMOUS_TRANSACTION')
+    expect(reconcile.indexOf('STORAGE_WRITER_NOT_QUIESCED')).toBeLessThan(network)
+    expect(reconcile).toContain('l_writer_quiesced_at IS NULL')
+    expect(reconcile).toContain('l_file_s3_endpoint_id != l_s3_endpoint_id')
+    expect(reconcile).toContain('l_file_object_key != l_object_key')
+    expect(successPath.indexOf('FOR UPDATE')).toBeLessThan(
+      successPath.indexOf('lock_transfer_claim'),
+    )
+    expect(successPath.indexOf('lock_transfer_claim')).toBeLessThan(
+      successPath.indexOf('UPDATE odb_storage_files'),
+    )
+    expect(failurePath.indexOf('lock_storage_file')).toBeLessThan(
+      failurePath.indexOf('lock_transfer_claim'),
+    )
+    expect(failurePath.indexOf('lock_transfer_claim')).toBeLessThan(
+      failurePath.indexOf('SELECT status INTO l_status'),
+    )
+    expect(failurePath.indexOf('SELECT status INTO l_status')).toBeLessThan(
+      failurePath.indexOf('l_error_code = -20007'),
+    )
+    expect(failurePath).not.toContain('DELETE FROM odb_storage_files')
+    expect(failurePath).toContain('writer_quiesced_at = NULL')
+    expect(failurePath).toContain('RAISE;')
+    expect(procedure('s3_request')).toContain(
+      "raise_application_error(-20007, 'STORAGE_OBJECT_NOT_FOUND')",
+    )
   })
 
   it('orders transfer selection before applying the batch limit and caps automatic attempts', () => {

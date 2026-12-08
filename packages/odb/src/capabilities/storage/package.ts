@@ -17,24 +17,13 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
   const s3 = defineStorageS3(pkg)
   const { encrypt, decrypt } = settingsEncryption(pkg, 'odb-storage-s3')
 
-  const retryDelay = pkg.privateFunc('retry_delay', odbType.number(), (fn) => {
-    const { attempts } = fn.parameters({ in: { attempts: odbType.number() } })
-    fn.body((body) => {
-      const delay = body.variables({ delay: odbType.number() }).delay
-      body.set(
-        delay,
-        odbOracle.caseWhen(
-          cond.lt(attempts, 9),
-          odbOracle.toNumber(
-            plsqlExpr.multiply(300, odbOracle.power(2, plsqlExpr.subtract(attempts, 1))),
-          ),
-          odbLiteral(86400),
-          'NUMBER',
-        ),
-      )
-      body.return(delay)
-    })
-  })
+  const retryDelay = (attempts: PlsqlExpression<'number'>) =>
+    odbOracle.caseWhen(
+      cond.lt(attempts, 10),
+      plsqlExpr.multiply(300, odbOracle.power(2, plsqlExpr.subtract(attempts, 1))),
+      odbLiteral(86400),
+      'NUMBER',
+    )
 
   const setting = pkg.privateFunc('setting_value', odbSettings.types.value, (fn) => {
     const { id } = fn.parameters({ in: { id: odbSettings.types.id } })
@@ -592,6 +581,23 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
     })
   })
 
+  const lockFile = pkg.privateFunc('lock_storage_file', odbType.boolean(), (fn) => {
+    const { id } = fn.parameters({ in: { id: storageFiles.id } })
+    fn.body((body) => {
+      const lockedId = body.variables({ lockedId: storageFiles.id }).lockedId
+      body.query(
+        odbQuery()
+          .selectFrom(storageFiles)
+          .select(storageFiles.id)
+          .into(lockedId)
+          .where(cond.eq(storageFiles.id, id))
+          .forUpdate(),
+      )
+      body.return(true)
+      body.when('NO_DATA_FOUND', (missing) => missing.return(false))
+    })
+  })
+
   const sync = pkg
     .proc('sync', {}, ({ body }) => {
       const {
@@ -620,6 +626,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         errorCode,
         claimToken,
         putPending,
+        unresolvedMoves,
+        fileExists,
       } = body.variables({
         endpoint: odbType.string(2048),
         region: odbType.string(128),
@@ -646,6 +654,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         errorCode: odbType.number(),
         claimToken: storageTransfers.claimToken,
         putPending: odbType.boolean(),
+        unresolvedMoves: odbType.integer(),
+        fileExists: odbType.boolean(),
       })
       body.set(batchSizeText, setting.invoke(odbLiteral('S3_SYNC_BATCH_SIZE')))
       body.ifThen(
@@ -770,7 +780,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     nextAttemptAt: odbOracle.plus(
                       odbOracle.utcNow(),
                       odbOracle.interval.seconds(
-                        retryDelay.invoke(plsqlExpr.add(storageTransfers.attempts, 1)),
+                        retryDelay(plsqlExpr.add(storageTransfers.attempts, 1)),
                       ),
                     ),
                     error,
@@ -797,11 +807,11 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
           .updateTable(storageTransfers)
           .set({
             status: 'UNCERTAIN',
-            startedAt: odbOracle.utcNow(),
             completedAt: null,
             nextAttemptAt: null,
             claimToken: null,
             leaseUntil: null,
+            writerQuiescedAt: null,
             error: odbLiteral('Recovered stale processing move for reconciliation'),
           })
           .where(
@@ -848,6 +858,31 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
               status: 'PROCESSING',
               startedAt: odbOracle.utcNow(),
               claimToken,
+              writerToken: odbOracle.caseWhen(
+                cond.eq(operation, 'MOVE'),
+                claimToken,
+                odbOracle.null(),
+                'VARCHAR2',
+              ),
+              writerSessionId: odbOracle.caseWhen(
+                cond.eq(operation, 'MOVE'),
+                odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('SESSIONID')),
+                odbOracle.null(),
+                'VARCHAR2',
+              ),
+              writerInstance: odbOracle.caseWhen(
+                cond.eq(operation, 'MOVE'),
+                odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('INSTANCE')),
+                odbOracle.null(),
+                'VARCHAR2',
+              ),
+              writerStartedAt: odbOracle.caseWhen(
+                cond.eq(operation, 'MOVE'),
+                odbOracle.utcNow(),
+                odbOracle.null(),
+                'TIMESTAMP',
+              ),
+              writerQuiescedAt: null,
               leaseUntil: odbOracle.plus(
                 odbOracle.utcNow(),
                 odbOracle.interval.seconds(CLAIM_RECOVERY_SECONDS),
@@ -916,6 +951,25 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             work.ifThen(
               cond.eq(operation, 'DELETE'),
               (remove) => {
+                remove.query(
+                  odbQuery()
+                    .selectFrom(storageTransfers)
+                    .select(odbOracle.count())
+                    .into(unresolvedMoves)
+                    .where(
+                      cond.and([
+                        cond.eq(storageTransfers.storageId, storageId),
+                        cond.eq(storageTransfers.operation, 'MOVE'),
+                        cond.or([
+                          cond.eq(storageTransfers.status, 'PROCESSING'),
+                          cond.eq(storageTransfers.status, 'UNCERTAIN'),
+                        ]),
+                      ]),
+                    ),
+                )
+                remove.ifThen(cond.gt(unresolvedMoves, 0), (blocked) =>
+                  blocked.raiseApplicationError(-20008, odbLiteral('STORAGE_MOVE_UNRESOLVED')),
+                )
                 remove.ifThen(
                   cond.or([
                     cond.and([cond.ne(sourceBackend, 'S3'), cond.ne(sourceBackend, 'DB')]),
@@ -945,6 +999,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     odbOracle.null(),
                     verifiedContent,
                   ),
+                )
+                remove.ifThen(cond.eq(lockFile.invoke(storageId), false), (missing) =>
+                  missing.raiseApplicationError(-20004, odbLiteral('STORAGE_FILE_NOT_FOUND')),
                 )
                 remove.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), false), (lost) =>
                   lost.raiseApplicationError(-20006, odbLiteral('STORAGE_TRANSFER_CLAIM_LOST')),
@@ -1055,6 +1112,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         verifiedContent,
                       ),
                     )
+                    migrate.set(putPending, false)
                     migrate.call(
                       s3.request.invoke(
                         endpoint,
@@ -1087,7 +1145,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         ),
                     )
                     migrate.call(odbDbmsLob.freeTemporary(verifiedContent))
-                    migrate.set(putPending, false)
+                    migrate.ifThen(cond.eq(lockFile.invoke(storageId), false), (missing) =>
+                      missing.raiseApplicationError(-20004, odbLiteral('STORAGE_FILE_NOT_FOUND')),
+                    )
                     migrate.ifThen(
                       cond.eq(lockClaim.invoke(transferId, claimToken), false),
                       (lost) =>
@@ -1167,22 +1227,21 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                   2000,
                 ),
               )
-              failed.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), true), (owned) => {
-                owned.ifThen(
+              failed.set(fileExists, lockFile.invoke(storageId))
+              failed.ifThen(cond.eq(fileExists, false), (missing) => {
+                missing.ifThen(
                   cond.and([
                     cond.eq(operation, 'MOVE'),
-                    cond.eq(putPending, true),
-                    cond.not(cond.gt(odbOracle.instr(error, odbLiteral('HTTP 4')), 0)),
+                    cond.eq(lockClaim.invoke(transferId, claimToken), true),
                   ]),
-                  (uncertain) => {
-                    uncertain.query(
+                  (cancelled) => {
+                    cancelled.query(
                       odbQuery()
                         .updateTable(storageTransfers)
                         .set({
-                          status: 'UNCERTAIN',
+                          status: 'CANCELLED',
                           attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                          startedAt: odbOracle.utcNow(),
-                          completedAt: null,
+                          completedAt: odbOracle.utcNow(),
                           nextAttemptAt: null,
                           claimToken: null,
                           leaseUntil: null,
@@ -1190,128 +1249,153 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         })
                         .where(cond.eq(storageTransfers.id, transferId)),
                     )
-                    uncertain.commit()
-                  },
-                  (safe) => {
-                    safe.ifThen(
-                      cond.and([cond.eq(errorCode, 100), cond.eq(operation, 'MOVE')]),
-                      (cancelled) =>
-                        cancelled.query(
-                          odbQuery()
-                            .updateTable(storageTransfers)
-                            .set({
-                              status: 'CANCELLED',
-                              attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                              startedAt: odbOracle.utcNow(),
-                              nextAttemptAt: null,
-                              claimToken: null,
-                              leaseUntil: null,
-                              error,
-                            })
-                            .where(cond.eq(storageTransfers.id, transferId)),
-                        ),
-                      (retry) => {
-                        retry.ifThen(
-                          cond.eq(operation, 'MOVE'),
-                          (moveFailure) => {
-                            moveFailure.query(
-                              odbQuery()
-                                .selectFrom(storageFiles)
-                                .select(storageFiles.status)
-                                .into(status)
-                                .where(cond.eq(storageFiles.id, storageId)),
-                            )
-                            moveFailure.ifThen(
-                              cond.eq(status, 'DELETING'),
-                              (deleting) => {
-                                deleting.insertInto(storageTransfers, {
-                                  storageId,
-                                  sourceBackend: 'DB',
-                                  targetBackend: 'S3',
-                                  operation: 'DELETE',
-                                  s3EndpointId,
-                                  objectKey: transferObjectKey,
-                                })
-                                deleting.query(
-                                  odbQuery()
-                                    .updateTable(storageTransfers)
-                                    .set({
-                                      status: 'CANCELLED',
-                                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                                      completedAt: odbOracle.utcNow(),
-                                      nextAttemptAt: null,
-                                      claimToken: null,
-                                      leaseUntil: null,
-                                      error: odbLiteral('Cancelled because the file was deleted'),
-                                    })
-                                    .where(cond.eq(storageTransfers.id, transferId)),
-                                )
-                              },
-                              (failedMigration) => {
-                                failedMigration.query(
-                                  odbQuery()
-                                    .updateTable(storageFiles)
-                                    .set({
-                                      status: 'ERROR',
-                                      s3EndpointId,
-                                      objectKey: transferObjectKey,
-                                    })
-                                    .where(cond.eq(storageFiles.id, storageId)),
-                                )
-                                failedMigration.query(
-                                  odbQuery()
-                                    .updateTable(storageTransfers)
-                                    .set({
-                                      status: 'FAILED',
-                                      attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                                      startedAt: odbOracle.utcNow(),
-                                      claimToken: null,
-                                      leaseUntil: null,
-                                      nextAttemptAt: odbOracle.plus(
-                                        odbOracle.utcNow(),
-                                        odbOracle.interval.seconds(
-                                          retryDelay.invoke(
-                                            plsqlExpr.add(storageTransfers.attempts, 1),
-                                          ),
-                                        ),
-                                      ),
-                                      error,
-                                    })
-                                    .where(cond.eq(storageTransfers.id, transferId)),
-                                )
-                              },
-                            )
-                          },
-                          (deleteFailure) => {
-                            deleteFailure.query(
-                              odbQuery()
-                                .updateTable(storageTransfers)
-                                .set({
-                                  status: 'FAILED',
-                                  attempts: plsqlExpr.add(storageTransfers.attempts, 1),
-                                  startedAt: odbOracle.utcNow(),
-                                  claimToken: null,
-                                  leaseUntil: null,
-                                  nextAttemptAt: odbOracle.plus(
-                                    odbOracle.utcNow(),
-                                    odbOracle.interval.seconds(
-                                      retryDelay.invoke(
-                                        plsqlExpr.add(storageTransfers.attempts, 1),
-                                      ),
-                                    ),
-                                  ),
-                                  error,
-                                })
-                                .where(cond.eq(storageTransfers.id, transferId)),
-                            )
-                          },
-                        )
-                        retry.commit()
-                      },
-                    )
                   },
                 )
               })
+              failed.ifThen(
+                cond.and([
+                  cond.eq(fileExists, true),
+                  cond.eq(lockClaim.invoke(transferId, claimToken), true),
+                ]),
+                (owned) => {
+                  owned.ifThen(
+                    cond.and([cond.eq(operation, 'MOVE'), cond.eq(putPending, true)]),
+                    (uncertain) => {
+                      uncertain.query(
+                        odbQuery()
+                          .updateTable(storageTransfers)
+                          .set({
+                            status: 'UNCERTAIN',
+                            attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                            completedAt: null,
+                            nextAttemptAt: null,
+                            claimToken: null,
+                            leaseUntil: null,
+                            writerQuiescedAt: null,
+                            error,
+                          })
+                          .where(cond.eq(storageTransfers.id, transferId)),
+                      )
+                      uncertain.commit()
+                    },
+                    (safe) => {
+                      safe.ifThen(
+                        cond.and([cond.eq(errorCode, 100), cond.eq(operation, 'MOVE')]),
+                        (cancelled) =>
+                          cancelled.query(
+                            odbQuery()
+                              .updateTable(storageTransfers)
+                              .set({
+                                status: 'CANCELLED',
+                                attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                                startedAt: odbOracle.utcNow(),
+                                nextAttemptAt: null,
+                                claimToken: null,
+                                leaseUntil: null,
+                                error,
+                              })
+                              .where(cond.eq(storageTransfers.id, transferId)),
+                          ),
+                        (retry) => {
+                          retry.ifThen(
+                            cond.eq(operation, 'MOVE'),
+                            (moveFailure) => {
+                              moveFailure.query(
+                                odbQuery()
+                                  .selectFrom(storageFiles)
+                                  .select(storageFiles.status)
+                                  .into(status)
+                                  .where(cond.eq(storageFiles.id, storageId)),
+                              )
+                              moveFailure.ifThen(
+                                cond.eq(status, 'DELETING'),
+                                (deleting) => {
+                                  deleting.insertInto(storageTransfers, {
+                                    storageId,
+                                    sourceBackend: 'DB',
+                                    targetBackend: 'S3',
+                                    operation: 'DELETE',
+                                    s3EndpointId,
+                                    objectKey: transferObjectKey,
+                                  })
+                                  deleting.query(
+                                    odbQuery()
+                                      .updateTable(storageTransfers)
+                                      .set({
+                                        status: 'CANCELLED',
+                                        attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                                        completedAt: odbOracle.utcNow(),
+                                        nextAttemptAt: null,
+                                        claimToken: null,
+                                        leaseUntil: null,
+                                        error: odbLiteral('Cancelled because the file was deleted'),
+                                      })
+                                      .where(cond.eq(storageTransfers.id, transferId)),
+                                  )
+                                },
+                                (failedMigration) => {
+                                  failedMigration.query(
+                                    odbQuery()
+                                      .updateTable(storageFiles)
+                                      .set({
+                                        status: 'ERROR',
+                                        s3EndpointId,
+                                        objectKey: transferObjectKey,
+                                      })
+                                      .where(cond.eq(storageFiles.id, storageId)),
+                                  )
+                                  failedMigration.query(
+                                    odbQuery()
+                                      .updateTable(storageTransfers)
+                                      .set({
+                                        status: 'FAILED',
+                                        attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                                        startedAt: odbOracle.utcNow(),
+                                        claimToken: null,
+                                        leaseUntil: null,
+                                        nextAttemptAt: odbOracle.plus(
+                                          odbOracle.utcNow(),
+                                          odbOracle.interval.seconds(
+                                            retryDelay(plsqlExpr.add(storageTransfers.attempts, 1)),
+                                          ),
+                                        ),
+                                        error,
+                                      })
+                                      .where(cond.eq(storageTransfers.id, transferId)),
+                                  )
+                                },
+                              )
+                            },
+                            (deleteFailure) => {
+                              deleteFailure.query(
+                                odbQuery()
+                                  .updateTable(storageTransfers)
+                                  .set({
+                                    status: 'FAILED',
+                                    attempts: plsqlExpr.add(storageTransfers.attempts, 1),
+                                    startedAt: odbOracle.utcNow(),
+                                    claimToken: null,
+                                    leaseUntil: null,
+                                    nextAttemptAt: odbOracle.plus(
+                                      odbOracle.utcNow(),
+                                      odbOracle.interval.seconds(
+                                        retryDelay(plsqlExpr.add(storageTransfers.attempts, 1)),
+                                      ),
+                                    ),
+                                    error,
+                                  })
+                                  .where(cond.eq(storageTransfers.id, transferId)),
+                              )
+                            },
+                          )
+                          retry.commit()
+                        },
+                      )
+                    },
+                  )
+                },
+              )
+              failed.commit()
             })
           })
         })
@@ -1416,7 +1500,10 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     cond.and([
                       cond.eq(storageTransfers.storageId, id),
                       cond.eq(storageTransfers.operation, 'MOVE'),
-                      cond.eq(storageTransfers.status, 'PROCESSING'),
+                      cond.or([
+                        cond.eq(storageTransfers.status, 'PROCESSING'),
+                        cond.eq(storageTransfers.status, 'UNCERTAIN'),
+                      ]),
                     ]),
                   ),
               )
@@ -1520,9 +1607,12 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         storedOwnerId,
         s3EndpointId,
         objectKey,
+        fileS3EndpointId,
+        fileObjectKey,
         status,
         backend,
         fileSize,
+        fileContent,
         checksumSha256,
         verifiedContent,
         endpoint,
@@ -1533,14 +1623,19 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         prefix,
         claimToken,
         error,
+        errorCode,
+        writerQuiescedAt,
       } = body.variables({
         storageId: storageTransfers.storageId,
         storedOwnerId: storageFiles.ownerId,
         s3EndpointId: storageTransfers.s3EndpointId,
         objectKey: storageTransfers.objectKey,
+        fileS3EndpointId: storageFiles.s3EndpointId,
+        fileObjectKey: storageFiles.objectKey,
         status: storageFiles.status,
         backend: storageFiles.backend,
         fileSize: storageFiles.fileSize,
+        fileContent: odbType.blob(),
         checksumSha256: storageFiles.checksumSha256,
         verifiedContent: odbType.blob(),
         endpoint: odbType.string(2048),
@@ -1551,24 +1646,21 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         prefix: odbType.string(256),
         claimToken: storageTransfers.claimToken,
         error: odbType.string(2000),
+        errorCode: odbType.number(),
+        writerQuiescedAt: storageTransfers.writerQuiescedAt,
       })
       body.savepoint('storage_reconcile')
       body.query(
         odbQuery()
           .selectFrom(storageTransfers)
-          .select([
-            storageTransfers.storageId,
-            storageTransfers.s3EndpointId,
-            storageTransfers.objectKey,
-          ])
-          .into(storageId, s3EndpointId, objectKey)
+          .select(storageTransfers.storageId)
+          .into(storageId)
           .where(
             cond.and([
               cond.eq(storageTransfers.id, transferId),
               cond.eq(storageTransfers.status, 'UNCERTAIN'),
             ]),
-          )
-          .forUpdate(),
+          ),
       )
       body.query(
         odbQuery()
@@ -1578,14 +1670,60 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             storageFiles.status,
             storageFiles.backend,
             storageFiles.fileSize,
+            storageFiles.content,
             storageFiles.checksumSha256,
+            storageFiles.s3EndpointId,
+            storageFiles.objectKey,
           ])
-          .into(storedOwnerId, status, backend, fileSize, checksumSha256)
+          .into(
+            storedOwnerId,
+            status,
+            backend,
+            fileSize,
+            fileContent,
+            checksumSha256,
+            fileS3EndpointId,
+            fileObjectKey,
+          )
           .where(cond.eq(storageFiles.id, storageId))
           .forUpdate(),
       )
       body.ifThen(cond.or([cond.isNull(ownerId), cond.ne(storedOwnerId, ownerId)]), (then) =>
         then.notFound('STORAGE_TRANSFER_NOT_FOUND'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(storageTransfers)
+          .select([
+            storageTransfers.s3EndpointId,
+            storageTransfers.objectKey,
+            storageTransfers.writerQuiescedAt,
+          ])
+          .into(s3EndpointId, objectKey, writerQuiescedAt)
+          .where(
+            cond.and([
+              cond.eq(storageTransfers.id, transferId),
+              cond.eq(storageTransfers.storageId, storageId),
+              cond.eq(storageTransfers.operation, 'MOVE'),
+              cond.eq(storageTransfers.status, 'UNCERTAIN'),
+            ]),
+          )
+          .forUpdate(),
+      )
+      body.ifThen(cond.isNull(writerQuiescedAt), (unverified) =>
+        unverified.conflict('STORAGE_WRITER_NOT_QUIESCED'),
+      )
+      body.ifThen(
+        cond.or([
+          cond.ne(backend, 'DB'),
+          cond.isNull(s3EndpointId),
+          cond.isNull(objectKey),
+          cond.isNull(checksumSha256),
+          cond.isNull(fileContent),
+          cond.and([cond.isNotNull(fileS3EndpointId), cond.ne(fileS3EndpointId, s3EndpointId)]),
+          cond.and([cond.isNotNull(fileObjectKey), cond.ne(fileObjectKey, objectKey)]),
+        ]),
+        (invalid) => invalid.conflict('STORAGE_SOURCE_UNAVAILABLE'),
       )
       body.set(claimToken, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
       body.query(
@@ -1643,6 +1781,15 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
           (mismatch) =>
             mismatch.raiseApplicationError(-20003, odbLiteral('STORAGE_OBJECT_INTEGRITY_FAILED')),
         )
+        work.call(odbDbmsLob.freeTemporary(verifiedContent))
+        work.query(
+          odbQuery()
+            .selectFrom(storageFiles)
+            .select(storageFiles.status)
+            .into(status)
+            .where(cond.eq(storageFiles.id, storageId))
+            .forUpdate(),
+        )
         work.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), false), (lost) =>
           lost.raiseApplicationError(-20006, odbLiteral('STORAGE_TRANSFER_CLAIM_LOST')),
         )
@@ -1692,12 +1839,14 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
               nextAttemptAt: null,
               claimToken: null,
               leaseUntil: null,
+              writerQuiescedAt: null,
               error: null,
             })
             .where(cond.eq(storageTransfers.id, transferId)),
         )
         work.commit()
         work.whenOthers((failed) => {
+          failed.set(errorCode, new PlsqlExpression('NUMBER', 'SQLCODE'))
           failed.rollback('storage_reconcile')
           failed.set(
             error,
@@ -1711,15 +1860,33 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
               2000,
             ),
           )
+          failed.ifThen(cond.eq(lockFile.invoke(storageId), false), (missing) =>
+            missing.raiseApplicationError(-20004, odbLiteral('STORAGE_FILE_NOT_FOUND')),
+          )
+          failed.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), false), (lost) =>
+            lost.raiseApplicationError(-20006, odbLiteral('STORAGE_TRANSFER_CLAIM_LOST')),
+          )
+          failed.query(
+            odbQuery()
+              .selectFrom(storageFiles)
+              .select(storageFiles.status)
+              .into(status)
+              .where(cond.eq(storageFiles.id, storageId)),
+          )
           failed.ifThen(
-            cond.gt(odbOracle.instr(error, odbLiteral('HTTP 404')), 0),
+            cond.eq(errorCode, -20007),
             (missing) => {
               missing.ifThen(
                 cond.eq(status, 'DELETING'),
                 (deleting) => {
-                  deleting.query(
-                    odbQuery().deleteFrom(storageFiles).where(cond.eq(storageFiles.id, storageId)),
-                  )
+                  deleting.insertInto(storageTransfers, {
+                    storageId,
+                    sourceBackend: 'DB',
+                    targetBackend: 'S3',
+                    operation: 'DELETE',
+                    s3EndpointId,
+                    objectKey,
+                  })
                   deleting.query(
                     odbQuery()
                       .updateTable(storageTransfers)
@@ -1729,6 +1896,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         nextAttemptAt: null,
                         claimToken: null,
                         leaseUntil: null,
+                        writerQuiescedAt: null,
                         error: null,
                       })
                       .where(cond.eq(storageTransfers.id, transferId)),
@@ -1751,11 +1919,12 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         nextAttemptAt: odbOracle.plus(
                           odbOracle.utcNow(),
                           odbOracle.interval.seconds(
-                            retryDelay.invoke(plsqlExpr.add(storageTransfers.attempts, 1)),
+                            retryDelay(plsqlExpr.add(storageTransfers.attempts, 1)),
                           ),
                         ),
                         claimToken: null,
                         leaseUntil: null,
+                        writerQuiescedAt: null,
                         error,
                       })
                       .where(cond.eq(storageTransfers.id, transferId)),
@@ -1774,6 +1943,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     nextAttemptAt: null,
                     claimToken: null,
                     leaseUntil: null,
+                    writerQuiescedAt: null,
                     error,
                   })
                   .where(cond.eq(storageTransfers.id, transferId)),
@@ -1781,11 +1951,20 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             },
           )
           failed.commit()
+          failed.ifThen(cond.ne(errorCode, -20007), (unexpected) => unexpected.raise())
         })
       })
-      body.when('NO_DATA_FOUND', (handler) => handler.notFound('STORAGE_TRANSFER_NOT_FOUND'))
+      body.when('NO_DATA_FOUND', (handler) => {
+        handler.rollback()
+        handler.notFound('STORAGE_TRANSFER_NOT_FOUND')
+      })
+      body.whenOthers((failed) => {
+        failed.rollback()
+        failed.raise()
+      })
     },
   )
+  reconcile.autonomous()
 
   const refAdd = pkg.proc(
     'ref_add',

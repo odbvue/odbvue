@@ -119,14 +119,14 @@ change or interrupted upload; transfers not yet assigned use the new default.
 The job uploads to a deterministic key, downloads the object back, and checks its length and
 SHA-256 before switching the file to the S3 backend and clearing the Oracle
 BLOB. Definite failed attempts and their error text remain in `odb_storage_transfers` and retry
-after five minutes, up to 10 attempts. An owner can manually retry a failed
+with exponential backoff from five minutes to 24 hours, up to 10 attempts. An owner can manually retry a failed
 transfer with `odbStorage.retry(ownerId, transferId)`. `read` transparently
 fetches S3 objects from the file's saved endpoint and verifies their size and
 checksum, regardless of whether new moves are enabled. S3 deletion is also
 queued: the file is hidden immediately, then the job deletes the remote object
 and its metadata. Deletion is blocked while a file has references. Delete
 transfers copy the saved endpoint and key from the file, which retains that location
-until remote deletion succeeds. Deleting a file with a processing move waits for
+until remote deletion succeeds. Deleting a file with a processing or uncertain move waits for
 that move to finish before queuing cleanup. Invalid default configuration
 records a failed assignment without preventing already assigned transfers from
 using their own endpoints.
@@ -138,22 +138,40 @@ I/O. Each transfer's final state is committed independently and fenced by a
 unique claim token. Expired DELETE claims are recovered after six hours; a late
 worker cannot finalize a reclaimed claim.
 
-An interrupted MOVE, or a PUT/GET that fails without a confirmed response,
-becomes `UNCERTAIN` instead of remaining indefinitely `PROCESSING`. Definitive
-4xx PUT responses remain ordinary failed moves and use owner-scoped retry.
-An owner reconciles an uncertain move with
-`odbStorage.reconcile(ownerId, transferId)`. Reconciliation claims the transfer,
-reaches the saved endpoint and key, and verifies object size and SHA-256.
+An interrupted MOVE, or a PUT that fails before returning successfully, becomes
+`UNCERTAIN`. A lease expiry, a stopped database session, a GET, and HTTP 404 do
+not prove that an S3 server has stopped processing a PUT. An uncertain MOVE
+blocks remote deletion and ordinary retry, even after its lease expires.
 
-A matching object finalizes migration or queues deletion if the file is
-`DELETING`. A definite HTTP 404 changes a deleting file to completed cleanup or
-changes a live file to `FAILED` for normal retry. Network or 5xx failures keep
-the transfer `UNCERTAIN`. Before reconciliation, the caller must establish that
-the original worker and any in-flight PUT have stopped; reconciliation never
-accepts an object without the existing size and checksum checks.
+Only a trusted database operator can authorize reconciliation. Inspect the
+transfer's `writer_token`, `writer_session_id` (Oracle audit session ID),
+`writer_instance`, `writer_started_at`, endpoint and object key. Establish
+independently that the original database worker cannot resume **and** the S3
+provider has definitively finished the corresponding PUT. Session IDs alone do
+not establish remote quiescence. If either condition cannot be established,
+leave the transfer quarantined; there is no generally safe timeout or GET-based
+proof. After confirming both, the operator records the decision directly in
+the database, using the observed writer token to avoid authorizing a different
+attempt:
 
-`sync` runs as an autonomous
-transaction so its commits do not commit a caller's unrelated work. With
+```sql
+UPDATE odb_storage_transfers
+SET writer_quiesced_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+WHERE id = :transfer_id AND status = 'UNCERTAIN' AND writer_token = :observed_writer_token;
+COMMIT;
+```
+
+Confirm exactly one row was updated. Do not expose this database update to
+untrusted application users; it is an operational attestation, not an automatic
+proof. An owner can then call `odbStorage.reconcile(ownerId, transferId)`.
+Reconciliation uses the saved endpoint and key and checks object size and
+SHA-256. A matching object finalizes migration or queues deletion. A definite
+HTTP 404 queues deletion for a deleting file or marks a live file `FAILED` for
+retry. Other failures preserve the Oracle BLOB, reset the attestation, and
+surface the error. A stale reconciliation also resets the attestation.
+
+Both `sync` and `reconcile` run as autonomous
+transactions so their commits do not commit a caller's unrelated work. With
 `S3_ENABLED = 'N'`, new moves pause while queued deletes continue; reads remain
 available for existing S3-backed files.
 
@@ -168,7 +186,7 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `read`                   | `ownerId`, `id`, `fileName` OUT, `mimeType` OUT, `fileSize` OUT, `content` OUT, `meta` OUT | Reads a file's BLOB and metadata.                                                                             |
 | `remove`                 | `ownerId`, `id`                                                                            | Deletes a file belonging to that owner.                                                                       |
 | `retry`                  | `ownerId`, `transferId`                                                                    | Resets one failed transfer for its owning user.                                                               |
-| `reconcile`              | `ownerId`, `transferId`                                                                    | Resolves an owner-scoped uncertain MOVE by verifying the saved remote object.                                 |
+| `reconcile`              | `ownerId`, `transferId`                                                                    | Resolves an uncertain MOVE after a trusted operator has recorded writer quiescence.                           |
 | `sync`                   | None                                                                                       | Processes a bounded batch of due moves and deletes; normally called by the seeded Scheduler job.              |
 | `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                 | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location.    |
 | `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default.                                      |
@@ -319,10 +337,14 @@ The capability raises transport-independent ODB errors. The sandbox's ORDS handl
 | `STORAGE_FILE_NOT_FOUND`          | File does not exist for the supplied owner.                                                        |
 | `STORAGE_FILE_REFERENCED`         | At least one entity reference prevents deletion.                                                   |
 | `STORAGE_FILE_DELETE_PENDING`     | The file is already queued for remote deletion.                                                    |
-| `STORAGE_TRANSFER_NOT_FOUND`      | The failed transfer does not exist or is not owned by the supplied owner.                          |
+| `STORAGE_TRANSFER_NOT_FOUND`      | The transfer is unavailable for the operation or is not owned by the supplied owner.               |
 | `STORAGE_TRANSFER_NOT_RETRYABLE`  | The transfer changed state before the retry was applied.                                           |
+| `STORAGE_WRITER_NOT_QUIESCED`     | A trusted operator has not confirmed that the uncertain writer has stopped.                        |
+| `STORAGE_TRANSFER_CLAIM_LOST`     | The worker no longer owns its transfer claim.                                                      |
+| `STORAGE_MOVE_UNRESOLVED`         | Remote deletion is blocked by an unresolved MOVE.                                                  |
 | `STORAGE_S3_CONFIG_INVALID`       | S3-compatible settings are missing or malformed.                                                   |
 | `STORAGE_OBJECT_REQUEST_FAILED`   | The endpoint returned an unexpected HTTP status.                                                   |
+| `STORAGE_OBJECT_NOT_FOUND`        | The S3 GET returned HTTP 404.                                                                      |
 | `STORAGE_OBJECT_INTEGRITY_FAILED` | Remote content does not match the stored size or checksum.                                         |
 
 ## Limits And Scope
