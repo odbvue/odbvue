@@ -163,6 +163,22 @@ BEGIN
   END IF;
 END;`)
   }, 30_000)
+
+  it('classifies only complete S3 authentication rejections as definitive PUT failures', async () => {
+    const sql = odbStoragePackage.toSQLUp()
+    await connection.execute(`DECLARE
+${extractFunction(sql, 'is_rejected_put')}
+BEGIN
+  IF NOT is_rejected_put(403, '<Error><Code>SignatureDoesNotMatch</Code><Message>bad signature</Message></Error>')
+     OR NOT is_rejected_put(403, '<?xml version="1.0"?><Error><Code>InvalidAccessKeyId</Code></Error>')
+     OR is_rejected_put(500, '<Error><Code>SignatureDoesNotMatch</Code></Error>')
+     OR is_rejected_put(403, '<Error><Code>AccessDenied</Code></Error>')
+     OR is_rejected_put(403, '<Error><Code>SignatureDoesNotMatch</Code>')
+     OR is_rejected_put(403, '<html><Code>SignatureDoesNotMatch</Code></html>') THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Incorrect PUT response classification');
+  END IF;
+END;`)
+  }, 30_000)
 })
 
 describe.skipIf(!connectString || process.env.ODB_TEST_STORAGE_APP !== '1')(
@@ -324,6 +340,7 @@ END;`,
       const fileId = randomBytes(16).toString('hex')
       const markerId = randomBytes(16).toString('hex')
       const transferId = randomBytes(16).toString('hex')
+      const writerToken = randomBytes(16).toString('hex')
       const other = await connect({
         connectString,
         user: process.env.ODB_TEST_USER,
@@ -342,17 +359,66 @@ END;`,
   VALUES (:file_id, 'storage-test', 'test.txt', 'text/plain', 0, EMPTY_BLOB(), 'DB', 'MIGRATING',
     :endpoint, 'test/object', RPAD('0', 64, '0'));
   INSERT INTO odb_storage_transfers
-    (id, storage_id, source_backend, target_backend, operation, status, s3_endpoint_id, object_key)
-  VALUES (:transfer_id, :file_id, 'DB', 'S3', 'MOVE', 'UNCERTAIN', :endpoint, 'test/object');
+    (id, storage_id, source_backend, target_backend, operation, status, s3_endpoint_id, object_key, writer_token)
+  VALUES (:transfer_id, :file_id, 'DB', 'S3', 'MOVE', 'UNCERTAIN', :endpoint, 'test/object', :writer_token);
 END;`,
           {
             endpoint: endpointId,
             endpoint_name: `storage-reconcile-${endpointId}`,
             file_id: fileId,
             transfer_id: transferId,
+            writer_token: writerToken,
           },
         )
         await connection.commit()
+        const generatedConfirm = extractProcedure(
+          odbStoragePackage.toSQLUp(),
+          'confirm_writer_quiesced',
+        )
+        const untrustedConfirm = generatedConfirm.replace(
+          "SYS_CONTEXT('USERENV', 'SESSION_USER')",
+          "'#' || SYS_CONTEXT('USERENV', 'CURRENT_USER')",
+        )
+        if (untrustedConfirm === generatedConfirm)
+          throw new Error('Generated operator identity check not found')
+        await expect(
+          other.execute(
+            `DECLARE
+${untrustedConfirm}
+BEGIN
+  confirm_writer_quiesced(:id, :token, 'test');
+END;`,
+            { id: transferId, token: writerToken },
+          ),
+        ).rejects.toThrow('STORAGE_OPERATOR_REQUIRED')
+        if (process.env.ODB_TEST_UNPRIVILEGED_USER) {
+          if (!process.env.ODB_TEST_UNPRIVILEGED_PASSWORD)
+            throw new Error('ODB_TEST_UNPRIVILEGED_PASSWORD is required')
+          const schema = await connection.execute<{ name: string }>(
+            'SELECT USER AS "name" FROM dual',
+          )
+          const schemaName = schema.rows?.[0]?.name
+          if (!schemaName || !/^[A-Za-z][A-Za-z0-9_$#]{0,127}$/.test(schemaName))
+            throw new Error('Test schema name cannot be safely qualified')
+          const unprivileged = await connect({
+            connectString,
+            user: process.env.ODB_TEST_UNPRIVILEGED_USER,
+            password: process.env.ODB_TEST_UNPRIVILEGED_PASSWORD,
+            configDir: process.env.ODB_TEST_WALLET_DIR,
+            walletLocation: process.env.ODB_TEST_WALLET_DIR,
+            walletPassword: process.env.ODB_TEST_WALLET_PASSWORD,
+          })
+          try {
+            await expect(
+              unprivileged.execute(
+                `BEGIN ${schemaName}.odb_storage.confirm_writer_quiesced(:id, :token, 'test'); END;`,
+                { id: transferId, token: writerToken },
+              ),
+            ).rejects.toThrow('STORAGE_OPERATOR_REQUIRED')
+          } finally {
+            await unprivileged.close()
+          }
+        }
         await connection.execute(
           `INSERT INTO odb_storage_files (id, owner_id, file_name, mime_type, file_size, content)
            VALUES (:id, 'storage-test', 'marker', 'text/plain', 0, EMPTY_BLOB())`,
@@ -383,10 +449,56 @@ END;`,
         )
         expect(blocked.rows?.[0]?.count).toBe(0)
 
+        await expect(
+          other.execute('BEGIN odb_storage.confirm_writer_quiesced(:id, :token, :reason); END;', {
+            id: transferId,
+            token: randomBytes(16).toString('hex'),
+            reason: 'verified test worker',
+          }),
+        ).rejects.toThrow('STORAGE_WRITER_TOKEN_MISMATCH')
+        await expect(
+          other.execute('BEGIN odb_storage.confirm_writer_quiesced(:id, :token, :reason); END;', {
+            id: transferId,
+            token: writerToken,
+            reason: ' ',
+          }),
+        ).rejects.toThrow('STORAGE_CONFIRMATION_REASON_INVALID')
         await other.execute(
-          `UPDATE odb_storage_transfers SET writer_quiesced_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
-           WHERE id = :id AND status = 'UNCERTAIN'`,
-          { id: transferId },
+          'BEGIN odb_storage.confirm_writer_quiesced(:id, :token, :reason); END;',
+          {
+            id: transferId,
+            token: writerToken,
+            reason: 'verified test worker',
+          },
+        )
+        const audit = await other.execute<{ count: number }>(
+          `SELECT COUNT(*) AS "count" FROM odb_audit_logs
+           WHERE event_name = 'storage.writer.quiesced'
+             AND JSON_VALUE(attributes, '$."storage.transfer.id"') = :id
+             AND JSON_VALUE(attributes, '$."storage.writer.token"') = :token
+             AND JSON_VALUE(attributes, '$."storage.reason"') = 'verified test worker'`,
+          { id: transferId, token: writerToken },
+        )
+        expect(audit.rows?.[0]?.count).toBe(1)
+        await other.execute(
+          "UPDATE odb_storage_transfers SET status = 'PROCESSING' WHERE id = :id",
+          {
+            id: transferId,
+          },
+        )
+        await other.commit()
+        await expect(
+          other.execute('BEGIN odb_storage.confirm_writer_quiesced(:id, :token, :reason); END;', {
+            id: transferId,
+            token: writerToken,
+            reason: 'verified test worker',
+          }),
+        ).rejects.toThrow('STORAGE_TRANSFER_NOT_RECONCILABLE')
+        await other.execute(
+          "UPDATE odb_storage_transfers SET status = 'UNCERTAIN' WHERE id = :id",
+          {
+            id: transferId,
+          },
         )
         await other.commit()
         await expect(
@@ -400,10 +512,12 @@ END;`,
           file_status: string
           has_content: number
           has_error: number
+          confirmed_token: string
         }>(
           `SELECT t.status AS "status", f.status AS "file_status",
             CASE WHEN f.content IS NOT NULL THEN 1 ELSE 0 END AS "has_content",
-            CASE WHEN t.error IS NOT NULL THEN 1 ELSE 0 END AS "has_error"
+            CASE WHEN t.error IS NOT NULL THEN 1 ELSE 0 END AS "has_error",
+            t.writer_quiesced_token AS "confirmed_token"
            FROM odb_storage_transfers t JOIN odb_storage_files f ON f.id = t.storage_id
            WHERE t.id = :id`,
           { id: transferId },
@@ -413,6 +527,7 @@ END;`,
           file_status: 'DELETING',
           has_content: 1,
           has_error: 1,
+          confirmed_token: writerToken,
         })
         const marker = await other.execute<{ count: number }>(
           'SELECT COUNT(*) AS "count" FROM odb_storage_files WHERE id = :id',
@@ -427,6 +542,8 @@ END;`,
   DELETE FROM odb_storage_transfers WHERE id = :transfer_id;
   DELETE FROM odb_storage_files WHERE id = :file_id;
   DELETE FROM odb_storage_s3_endpoints WHERE id = :endpoint;
+  DELETE FROM odb_audit_logs WHERE event_name = 'storage.writer.quiesced'
+    AND JSON_VALUE(attributes, '$."storage.transfer.id"') = :transfer_id;
 END;`,
           { transfer_id: transferId, file_id: fileId, endpoint: endpointId },
         )
@@ -447,6 +564,14 @@ END;`,
       { mode: 'missing', transfer: 'FAILED', file: 'ERROR', backend: 'DB', content: 1, deletes: 0 },
       {
         mode: 'corrupt',
+        transfer: 'UNCERTAIN',
+        file: 'MIGRATING',
+        backend: 'DB',
+        content: 1,
+        deletes: 0,
+      },
+      {
+        mode: 'timeout',
         transfer: 'UNCERTAIN',
         file: 'MIGRATING',
         backend: 'DB',
@@ -499,6 +624,7 @@ END;`,
         const endpointId = randomBytes(16).toString('hex')
         const fileId = randomBytes(16).toString('hex')
         const transferId = randomBytes(16).toString('hex')
+        const writerToken = randomBytes(16).toString('hex')
         const checksum = createHash('sha256').update('payload').digest('hex')
         const sql = odbStoragePackage.toSQLUp()
         try {
@@ -516,15 +642,17 @@ BEGIN
   RETURNING content INTO l_content;
   DBMS_LOB.WRITEAPPEND(l_content, UTL_RAW.LENGTH(l_data), l_data);
   INSERT INTO odb_storage_transfers
-    (id, storage_id, source_backend, target_backend, operation, status, s3_endpoint_id, object_key, writer_quiesced_at)
+    (id, storage_id, source_backend, target_backend, operation, status, s3_endpoint_id, object_key,
+     writer_token, writer_quiesced_at, writer_quiesced_by, writer_quiesced_token, writer_quiesced_reason)
   VALUES (:transfer_id, :file_id, 'DB', 'S3', 'MOVE', 'UNCERTAIN', :endpoint, 'test/object',
-    SYS_EXTRACT_UTC(SYSTIMESTAMP));
+    :writer_token, SYS_EXTRACT_UTC(SYSTIMESTAMP), 'test-operator', :writer_token, 'test evidence');
 END;`,
             {
               endpoint: endpointId,
               endpoint_name: `storage-reconcile-${endpointId}`,
               file_id: fileId,
               transfer_id: transferId,
+              writer_token: writerToken,
               checksum,
             },
           )
@@ -554,7 +682,7 @@ ${extractFunction(sql, 'lock_transfer_claim')}
   BEGIN
     IF l_mode IN ('lost', 'lost-valid', 'late') THEN
       UPDATE odb_storage_transfers SET status = 'UNCERTAIN', claim_token = NULL,
-        lease_until = NULL, writer_quiesced_at = NULL, error = 'new-owner-state'
+        lease_until = NULL, error = 'new-owner-state'
         WHERE id = l_transfer_id;
       IF l_mode = 'late' THEN
         odb_storage.remove('storage-test', l_file_id);
@@ -563,6 +691,9 @@ ${extractFunction(sql, 'lock_transfer_claim')}
       UPDATE odb_storage_files SET status = 'DELETING' WHERE id = l_file_id;
     END IF;
     COMMIT;
+    IF l_mode = 'timeout' THEN
+      RAISE_APPLICATION_ERROR(-20001, 'simulated GET timeout');
+    END IF;
     IF l_mode IN ('missing', 'missing-deleting', 'lost', 'late') THEN
       RAISE_APPLICATION_ERROR(-20007, 'STORAGE_OBJECT_NOT_FOUND');
     END IF;
@@ -581,6 +712,8 @@ END;`
           })
           if (scenario.mode === 'corrupt') {
             await expect(invocation).rejects.toThrow('STORAGE_OBJECT_INTEGRITY_FAILED')
+          } else if (scenario.mode === 'timeout') {
+            await expect(invocation).rejects.toThrow('simulated GET timeout')
           } else if (
             scenario.mode === 'lost' ||
             scenario.mode === 'lost-valid' ||
@@ -596,11 +729,13 @@ END;`
             backend: string
             content: number
             deletes: number
+            confirmed_token: string | null
           }>(
             `SELECT t.status AS "transfer", f.status AS "file", f.backend AS "backend",
             CASE WHEN f.content IS NOT NULL THEN 1 ELSE 0 END AS "content",
             (SELECT COUNT(*) FROM odb_storage_transfers d
-             WHERE d.storage_id = f.id AND d.operation = 'DELETE') AS "deletes"
+             WHERE d.storage_id = f.id AND d.operation = 'DELETE') AS "deletes",
+            t.writer_quiesced_token AS "confirmed_token"
            FROM odb_storage_transfers t JOIN odb_storage_files f ON f.id = t.storage_id
            WHERE t.id = :id`,
             { id: transferId },
@@ -611,6 +746,11 @@ END;`
             backend: scenario.backend,
             content: scenario.content,
             deletes: scenario.deletes,
+            confirmed_token: ['valid', 'missing', 'deleting', 'missing-deleting'].includes(
+              scenario.mode,
+            )
+              ? null
+              : writerToken,
           })
         } finally {
           await connection.rollback()
@@ -626,6 +766,90 @@ END;`,
         }
       },
       60_000,
+    )
+
+    it.skipIf(process.env.ODB_TEST_STORAGE_LIVE !== '1')(
+      'moves, reads and deletes a file through a configured S3 endpoint',
+      async () => {
+        const endpointName = process.env.ODB_TEST_STORAGE_ENDPOINT_NAME
+        if (!endpointName) throw new Error('ODB_TEST_STORAGE_ENDPOINT_NAME is required')
+        const owner = `storage-live-${randomBytes(8).toString('hex')}`
+        const created = await connection.execute<{ file_id: string }>(
+          `DECLARE
+  l_content BLOB;
+  l_id CHAR(32);
+  l_endpoint CHAR(32);
+  l_prefix VARCHAR2(1024);
+  l_enabled NUMBER;
+  l_data RAW(100) := UTL_RAW.CAST_TO_RAW('live storage lifecycle test');
+BEGIN
+  SELECT COUNT(*) INTO l_enabled FROM odb_settings_store
+    WHERE id = 'S3_ENABLED' AND DBMS_LOB.COMPARE(value, 'Y') = 0;
+  IF l_enabled != 1 THEN RAISE_APPLICATION_ERROR(-20000, 'S3_ENABLED must be Y'); END IF;
+  SELECT id, prefix INTO l_endpoint, l_prefix FROM odb_storage_s3_endpoints WHERE name = :endpoint;
+  DBMS_LOB.CREATETEMPORARY(l_content, TRUE);
+  DBMS_LOB.WRITEAPPEND(l_content, UTL_RAW.LENGTH(l_data), l_data);
+  odb_storage.write(:owner, 'lifecycle.txt', 'text/plain', l_content, NULL, l_id);
+  UPDATE odb_storage_transfers SET s3_endpoint_id = l_endpoint,
+    object_key = CASE WHEN l_prefix IS NULL THEN l_id ELSE l_prefix || '/' || l_id END,
+    next_attempt_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+    WHERE storage_id = l_id AND operation = 'MOVE';
+  :file_id := l_id;
+  DBMS_LOB.FREETEMPORARY(l_content);
+  COMMIT;
+END;`,
+          {
+            endpoint: endpointName,
+            owner,
+            file_id: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 32 },
+          },
+        )
+        const fileId = created.outBinds?.file_id
+        if (!fileId) throw new Error(`Live storage write did not return an ID for ${owner}`)
+        await connection.execute('BEGIN odb_storage.sync; END;')
+        const migrated = await connection.execute<{
+          backend: string
+          file: string
+          transfer: string
+          error: string | null
+        }>(
+          `SELECT f.backend AS "backend", f.status AS "file", t.status AS "transfer", t.error AS "error"
+           FROM odb_storage_files f JOIN odb_storage_transfers t ON t.storage_id = f.id
+           WHERE f.id = :id AND t.operation = 'MOVE'`,
+          { id: fileId },
+        )
+        expect(migrated.rows?.[0], `Live storage file ${fileId}`).toEqual({
+          backend: 'S3',
+          file: 'ACTIVE',
+          transfer: 'COMPLETE',
+          error: null,
+        })
+        await connection.execute(
+          `DECLARE
+  l_name VARCHAR2(255); l_mime VARCHAR2(200); l_size NUMBER; l_content BLOB; l_meta CLOB;
+BEGIN
+  odb_storage.read(:owner, :id, l_name, l_mime, l_size, l_content, l_meta);
+  IF l_name != 'lifecycle.txt' OR l_mime != 'text/plain' OR l_size != 27
+     OR UTL_RAW.CAST_TO_VARCHAR2(DBMS_LOB.SUBSTR(l_content, 27, 1)) != 'live storage lifecycle test' THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Live storage retrieval differs from uploaded content');
+  END IF;
+  odb_storage.remove(:owner, :id);
+  COMMIT;
+END;`,
+          { owner, id: fileId },
+        )
+        await connection.execute('BEGIN odb_storage.sync; END;')
+        const remaining = await connection.execute<{ count: number }>(
+          'SELECT COUNT(*) AS "count" FROM odb_storage_files WHERE id = :id',
+          { id: fileId },
+        )
+        expect(remaining.rows?.[0]?.count, `Live storage file ${fileId}`).toBe(0)
+        await connection.execute('DELETE FROM odb_storage_transfers WHERE storage_id = :id', {
+          id: fileId,
+        })
+        await connection.commit()
+      },
+      120_000,
     )
   },
 )

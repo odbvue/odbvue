@@ -14,6 +14,24 @@ const utf8 = (value: Parameters<typeof odbUtlI18n.stringToRaw>[0]) =>
   odbUtlI18n.stringToRaw(value, odbLiteral('AL32UTF8'))
 
 export function defineStorageS3(pkg: PackageImpl) {
+  const isRejectedPut = pkg.privateFunc('is_rejected_put', odbType.boolean(), (fn) => {
+    const { status, responseBody } = fn.parameters({
+      in: { status: odbType.number(), responseBody: odbType.string(32767) },
+    })
+    fn.body((body) =>
+      body.return(
+        cond.and([
+          cond.eq(status, 403),
+          cond.regexpLike(
+            responseBody,
+            '^[[:space:]]*(<\\?xml[^>]*\\?>[[:space:]]*)?<Error([[:space:]][^>]*)?>[[:space:]]*<Code>[[:space:]]*(SignatureDoesNotMatch|InvalidAccessKeyId)[[:space:]]*</Code>.*</Error>[[:space:]]*$',
+            'cn',
+          ),
+        ]),
+      ),
+    )
+  })
+
   const sign = pkg.privateFunc('s3_signature', odbType.string(4000), (fn) => {
     const { method, endpoint, region, accessKey, secretKey, uri, payloadHash, amzDate } =
       fn.parameters({
@@ -198,6 +216,7 @@ export function defineStorageS3(pkg: PackageImpl) {
         offset,
         responseCode,
         total,
+        errorBody,
       } = body.variables({
         context: odbUtlHttp.context,
         httpRequest: odbUtlHttp.request,
@@ -214,6 +233,7 @@ export function defineStorageS3(pkg: PackageImpl) {
         offset: odbType.integer(),
         responseCode: odbType.number(),
         total: odbType.number(),
+        errorBody: odbType.string(32767),
       })
       open.initialize(false)
       timeoutChanged.initialize(false)
@@ -278,6 +298,26 @@ export function defineStorageS3(pkg: PackageImpl) {
       body.ifThen(cond.and([cond.eq(method, 'GET'), cond.eq(responseCode, 404)]), (missing) =>
         missing.raiseApplicationError(-20007, odbLiteral('STORAGE_OBJECT_NOT_FOUND')),
       )
+      body.ifThen(cond.and([cond.eq(method, 'PUT'), cond.eq(responseCode, 403)]), (put) => {
+        put.set(errorBody, null)
+        put.block((read) => {
+          read.while(cond.eq(odbLiteral(1), 1), (loop) => {
+            loop.call(odbUtlHttp.readRaw(response, chunk, odbLiteral(8192)))
+            loop.set(total, plsqlExpr.add(total, odbUtlRaw.length(chunk)))
+            loop.ifThen(cond.gt(total, 16384), (tooLarge) =>
+              tooLarge.raiseApplicationError(
+                -20001,
+                odbLiteral('STORAGE_OBJECT_REQUEST_FAILED: HTTP 403'),
+              ),
+            )
+            loop.set(errorBody, plsqlExpr.concat(errorBody, odbUtlRaw.castToVarchar2(chunk)))
+          })
+          read.when(odbUtlHttp.END_OF_BODY, (done) => done.null())
+        })
+        put.ifThen(cond.eq(isRejectedPut.invoke(responseCode, errorBody), true), (rejected) =>
+          rejected.raiseApplicationError(-20009, odbLiteral('STORAGE_PUT_REJECTED')),
+        )
+      })
       body.ifThen(
         cond.not(
           cond.or([

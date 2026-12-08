@@ -93,6 +93,9 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
   writerInstance: table.string(64),
   writerStartedAt: table.timestamp(),
   writerQuiescedAt: table.timestamp(),
+  writerQuiescedBy: table.string(128),
+  writerQuiescedToken: table.guid(),
+  writerQuiescedReason: table.string(2000),
   completedAt: table.timestamp(),
   error: table.string(2000),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
@@ -105,6 +108,10 @@ export const storageTransfers = odbTable('odb_storage_transfers', (table) => ({
     "status IN ('PENDING', 'PROCESSING', 'COMPLETE', 'FAILED', 'UNCERTAIN', 'CANCELLED')",
   )
   .check('odb_storage_transfers_chk_attempts', 'attempts >= 0')
+  .check(
+    'odb_storage_transfers_chk_quiesced',
+    '(writer_quiesced_at IS NULL AND writer_quiesced_by IS NULL AND writer_quiesced_token IS NULL AND writer_quiesced_reason IS NULL) OR (writer_quiesced_at IS NOT NULL AND writer_quiesced_by IS NOT NULL AND writer_quiesced_token IS NOT NULL AND writer_quiesced_reason IS NOT NULL AND writer_token IS NOT NULL AND writer_quiesced_token = writer_token)',
+  )
   .check(
     'odb_storage_transfers_chk_s3',
     "(s3_endpoint_id IS NULL AND object_key IS NULL AND operation = 'MOVE') OR (s3_endpoint_id IS NOT NULL AND object_key IS NOT NULL)",

@@ -105,6 +105,13 @@ export const odbStorage = {
   retry(ownerId: PlsqlRenderable, transferId: PlsqlRenderable) {
     return odbStoragePackage.retry(ownerId, transferId)
   },
+  confirmWriterQuiesced(
+    transferId: PlsqlRenderable,
+    writerToken: PlsqlRenderable,
+    reason: PlsqlRenderable,
+  ) {
+    return odbStoragePackage.confirmWriterQuiesced(transferId, writerToken, reason)
+  },
   reconcile(ownerId: PlsqlRenderable, transferId: PlsqlRenderable) {
     return odbStoragePackage.reconcile(ownerId, transferId)
   },

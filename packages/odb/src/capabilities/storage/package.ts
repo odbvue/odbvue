@@ -811,7 +811,6 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             nextAttemptAt: null,
             claimToken: null,
             leaseUntil: null,
-            writerQuiescedAt: null,
             error: odbLiteral('Recovered stale processing move for reconciliation'),
           })
           .where(
@@ -883,6 +882,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                 'TIMESTAMP',
               ),
               writerQuiescedAt: null,
+              writerQuiescedBy: null,
+              writerQuiescedToken: null,
+              writerQuiescedReason: null,
               leaseUntil: odbOracle.plus(
                 odbOracle.utcNow(),
                 odbOracle.interval.seconds(CLAIM_RECOVERY_SECONDS),
@@ -1259,7 +1261,11 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                 ]),
                 (owned) => {
                   owned.ifThen(
-                    cond.and([cond.eq(operation, 'MOVE'), cond.eq(putPending, true)]),
+                    cond.and([
+                      cond.eq(operation, 'MOVE'),
+                      cond.eq(putPending, true),
+                      cond.ne(errorCode, -20009),
+                    ]),
                     (uncertain) => {
                       uncertain.query(
                         odbQuery()
@@ -1272,6 +1278,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                             claimToken: null,
                             leaseUntil: null,
                             writerQuiescedAt: null,
+                            writerQuiescedBy: null,
+                            writerQuiescedToken: null,
+                            writerQuiescedReason: null,
                             error,
                           })
                           .where(cond.eq(storageTransfers.id, transferId)),
@@ -1598,6 +1607,98 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
     },
   )
 
+  const confirmWriterQuiesced = pkg.proc(
+    'confirm_writer_quiesced',
+    {
+      in: {
+        transferId: storageTransfers.id,
+        writerToken: storageTransfers.writerToken,
+        reason: odbType.string(2000),
+      },
+    },
+    ({ params: { transferId, writerToken, reason }, body }) => {
+      const { operation, status, storedToken, operator } = body.variables({
+        operation: storageTransfers.operation,
+        status: storageTransfers.status,
+        storedToken: storageTransfers.writerToken,
+        operator: odbType.string(128),
+      })
+      body.set(operator, odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('SESSION_USER')))
+      body.ifThen(
+        cond.or([
+          cond.isNull(operator),
+          cond.ne(
+            operator,
+            odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('CURRENT_USER')),
+          ),
+          cond.isNotNull(odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('PROXY_USER'))),
+          cond.isNotNull(
+            plsqlExpr.call('VARCHAR2', 'owa_util.get_cgi_env', odbLiteral('REQUEST_METHOD')),
+          ),
+        ]),
+        (forbidden) => forbidden.forbidden('STORAGE_OPERATOR_REQUIRED'),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(odbOracle.trim(reason)),
+          cond.gt(odbOracle.length(odbOracle.trim(reason)), 2000),
+        ]),
+        (invalid) => invalid.invalid('STORAGE_CONFIRMATION_REASON_INVALID'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(storageTransfers)
+          .select([
+            storageTransfers.operation,
+            storageTransfers.status,
+            storageTransfers.writerToken,
+          ])
+          .into(operation, status, storedToken)
+          .where(cond.eq(storageTransfers.id, transferId))
+          .forUpdate(),
+      )
+      body.ifThen(cond.or([cond.ne(operation, 'MOVE'), cond.ne(status, 'UNCERTAIN')]), (invalid) =>
+        invalid.conflict('STORAGE_TRANSFER_NOT_RECONCILABLE'),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(writerToken),
+          cond.isNull(storedToken),
+          cond.ne(writerToken, storedToken),
+        ]),
+        (stale) => stale.conflict('STORAGE_WRITER_TOKEN_MISMATCH'),
+      )
+      body.auditEvent('Storage writer quiescence attested', {
+        'event.name': odbLiteral('storage.writer.quiesced'),
+        'db.user': operator,
+        'storage.transfer.id': transferId,
+        'storage.writer.token': writerToken,
+        'storage.reason': odbOracle.trim(reason),
+      })
+      body.query(
+        odbQuery()
+          .updateTable(storageTransfers)
+          .set({
+            writerQuiescedAt: odbOracle.utcNow(),
+            writerQuiescedBy: operator,
+            writerQuiescedToken: writerToken,
+            writerQuiescedReason: odbOracle.trim(reason),
+          })
+          .where(cond.eq(storageTransfers.id, transferId)),
+      )
+      body.commit()
+      body.when('NO_DATA_FOUND', (missing) => {
+        missing.rollback()
+        missing.notFound('STORAGE_TRANSFER_NOT_FOUND')
+      })
+      body.whenOthers((failed) => {
+        failed.rollback()
+        failed.raise()
+      })
+    },
+  )
+  confirmWriterQuiesced.autonomous()
+
   const reconcile = pkg.proc(
     'reconcile',
     { in: { ownerId: storageTypes.ownerId, transferId: storageTransfers.id } },
@@ -1625,6 +1726,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         error,
         errorCode,
         writerQuiescedAt,
+        writerQuiescedToken,
+        writerToken,
       } = body.variables({
         storageId: storageTransfers.storageId,
         storedOwnerId: storageFiles.ownerId,
@@ -1648,6 +1751,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         error: odbType.string(2000),
         errorCode: odbType.number(),
         writerQuiescedAt: storageTransfers.writerQuiescedAt,
+        writerQuiescedToken: storageTransfers.writerQuiescedToken,
+        writerToken: storageTransfers.writerToken,
       })
       body.savepoint('storage_reconcile')
       body.query(
@@ -1698,8 +1803,10 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             storageTransfers.s3EndpointId,
             storageTransfers.objectKey,
             storageTransfers.writerQuiescedAt,
+            storageTransfers.writerQuiescedToken,
+            storageTransfers.writerToken,
           ])
-          .into(s3EndpointId, objectKey, writerQuiescedAt)
+          .into(s3EndpointId, objectKey, writerQuiescedAt, writerQuiescedToken, writerToken)
           .where(
             cond.and([
               cond.eq(storageTransfers.id, transferId),
@@ -1710,8 +1817,14 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
           )
           .forUpdate(),
       )
-      body.ifThen(cond.isNull(writerQuiescedAt), (unverified) =>
-        unverified.conflict('STORAGE_WRITER_NOT_QUIESCED'),
+      body.ifThen(
+        cond.or([
+          cond.isNull(writerQuiescedAt),
+          cond.isNull(writerQuiescedToken),
+          cond.isNull(writerToken),
+          cond.ne(writerQuiescedToken, writerToken),
+        ]),
+        (unverified) => unverified.conflict('STORAGE_WRITER_NOT_QUIESCED'),
       )
       body.ifThen(
         cond.or([
@@ -1840,6 +1953,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
               claimToken: null,
               leaseUntil: null,
               writerQuiescedAt: null,
+              writerQuiescedBy: null,
+              writerQuiescedToken: null,
+              writerQuiescedReason: null,
               error: null,
             })
             .where(cond.eq(storageTransfers.id, transferId)),
@@ -1897,6 +2013,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         claimToken: null,
                         leaseUntil: null,
                         writerQuiescedAt: null,
+                        writerQuiescedBy: null,
+                        writerQuiescedToken: null,
+                        writerQuiescedReason: null,
                         error: null,
                       })
                       .where(cond.eq(storageTransfers.id, transferId)),
@@ -1925,6 +2044,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         claimToken: null,
                         leaseUntil: null,
                         writerQuiescedAt: null,
+                        writerQuiescedBy: null,
+                        writerQuiescedToken: null,
+                        writerQuiescedReason: null,
                         error,
                       })
                       .where(cond.eq(storageTransfers.id, transferId)),
@@ -1943,7 +2065,6 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     nextAttemptAt: null,
                     claimToken: null,
                     leaseUntil: null,
-                    writerQuiescedAt: null,
                     error,
                   })
                   .where(cond.eq(storageTransfers.id, transferId)),
@@ -2109,6 +2230,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
     read,
     remove,
     retry,
+    confirmWriterQuiesced,
     reconcile,
     sync,
     refAdd,

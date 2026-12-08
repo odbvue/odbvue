@@ -99,6 +99,9 @@ describe('Storage', () => {
     )
     expect(odbStorage.remove('u', 'id').toSQL()).toBe('odb_storage.remove(u, id)')
     expect(odbStorage.retry('u', 'transfer').toSQL()).toBe('odb_storage.retry(u, transfer)')
+    expect(odbStorage.confirmWriterQuiesced('transfer', 'writer', 'reason').toSQL()).toBe(
+      'odb_storage.confirm_writer_quiesced(transfer, writer, reason)',
+    )
     expect(odbStorage.reconcile('u', 'transfer').toSQL()).toBe('odb_storage.reconcile(u, transfer)')
     expect(odbStorage.sync().toSQL()).toBe('odb_storage.sync()')
     expect(odbStorage.ref.add('u', 'id', 'type', 'entity', 'relationship').toSQL()).toBe(
@@ -321,11 +324,54 @@ describe('Storage', () => {
       failurePath.indexOf('l_error_code = -20007'),
     )
     expect(failurePath).not.toContain('DELETE FROM odb_storage_files')
-    expect(failurePath).toContain('writer_quiesced_at = NULL')
+    const uncertainPath = failurePath.slice(failurePath.lastIndexOf("SET status = 'UNCERTAIN'"))
+    expect(uncertainPath).not.toContain('writer_quiesced_at = NULL')
+    expect(reconcile).toContain('l_writer_quiesced_token != l_writer_token')
     expect(failurePath).toContain('RAISE;')
     expect(procedure('s3_request')).toContain(
       "raise_application_error(-20007, 'STORAGE_OBJECT_NOT_FOUND')",
     )
+  })
+
+  it('restricts, binds and audits writer confirmations', () => {
+    const confirm = procedure('confirm_writer_quiesced')
+    expect(confirm).toContain('PRAGMA AUTONOMOUS_TRANSACTION')
+    expect(confirm).toContain("SYS_CONTEXT('USERENV', 'SESSION_USER')")
+    expect(confirm).toContain("SYS_CONTEXT('USERENV', 'CURRENT_USER')")
+    expect(confirm).toContain("SYS_CONTEXT('USERENV', 'PROXY_USER') IS NOT NULL")
+    expect(confirm).toContain("owa_util.get_cgi_env('REQUEST_METHOD') IS NOT NULL")
+    expect(confirm).toContain('STORAGE_OPERATOR_REQUIRED')
+    expect(confirm).toContain('STORAGE_CONFIRMATION_REASON_INVALID')
+    expect(confirm).toContain('FOR UPDATE')
+    expect(confirm).toContain("l_operation != 'MOVE' OR l_status != 'UNCERTAIN'")
+    expect(confirm).toContain('p_writer_token != l_stored_token')
+    expect(confirm).toContain('STORAGE_WRITER_TOKEN_MISMATCH')
+    expect(confirm).toContain("'storage.writer.quiesced'")
+    expect(confirm).toContain("'storage.reason', TRIM(p_reason)")
+    expect(confirm.indexOf('odb_audit.info')).toBeLessThan(
+      confirm.indexOf('UPDATE odb_storage_transfers'),
+    )
+    expect(sql).toContain('writer_quiesced_token = writer_token')
+  })
+
+  it('retries only definitive S3 authentication rejections and quarantines unknown PUT outcomes', () => {
+    const sync = procedure('sync')
+    const request = procedure('s3_request')
+    const recovery = sync.slice(
+      sync.indexOf("SET status = 'UNCERTAIN'"),
+      sync.indexOf("SET status = 'FAILED'", sync.indexOf("SET status = 'UNCERTAIN'")),
+    )
+    const newClaim = sync.slice(
+      sync.indexOf("SET status = 'PROCESSING'"),
+      sync.indexOf('IF SQL%ROWCOUNT', sync.indexOf("SET status = 'PROCESSING'")),
+    )
+    expect(request).toContain('is_rejected_put(l_response_code, l_error_body) = TRUE')
+    expect(request).toContain("raise_application_error(-20009, 'STORAGE_PUT_REJECTED')")
+    expect(sql).toContain('SignatureDoesNotMatch|InvalidAccessKeyId')
+    expect(sync).toContain('l_put_pending = TRUE AND l_error_code != -20009')
+    expect(recovery).not.toContain('writer_quiesced_')
+    for (const field of ['at', 'by', 'token', 'reason'])
+      expect(newClaim).toContain(`writer_quiesced_${field} = NULL`)
   })
 
   it('orders transfer selection before applying the batch limit and caps automatic attempts', () => {

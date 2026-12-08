@@ -138,8 +138,11 @@ I/O. Each transfer's final state is committed independently and fenced by a
 unique claim token. Expired DELETE claims are recovered after six hours; a late
 worker cannot finalize a reclaimed claim.
 
-An interrupted MOVE, or a PUT that fails before returning successfully, becomes
-`UNCERTAIN`. A lease expiry, a stopped database session, a GET, and HTTP 404 do
+An interrupted MOVE, or a PUT with an unknown outcome, becomes `UNCERTAIN`.
+A complete S3 HTTP 403 response reporting `SignatureDoesNotMatch` or
+`InvalidAccessKeyId` is treated as a definitive rejection and follows normal
+retry policy. Other PUT failures are conservatively considered uncertain.
+A lease expiry, a stopped database session, a GET, and HTTP 404 do
 not prove that an S3 server has stopped processing a PUT. An uncertain MOVE
 blocks remote deletion and ordinary retry, even after its lease expires.
 
@@ -150,30 +153,52 @@ independently that the original database worker cannot resume **and** the S3
 provider has definitively finished the corresponding PUT. Session IDs alone do
 not establish remote quiescence. If either condition cannot be established,
 leave the transfer quarantined; there is no generally safe timeout or GET-based
-proof. After confirming both, the operator records the decision directly in
-the database, using the observed writer token to avoid authorizing a different
-attempt:
+proof. After confirming both, the operator connects directly as the storage
+schema owner and records the attestation with the observed writer token and a
+nonempty explanation (at most 2,000 characters):
 
 ```sql
-UPDATE odb_storage_transfers
-SET writer_quiesced_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
-WHERE id = :transfer_id AND status = 'UNCERTAIN' AND writer_token = :observed_writer_token;
-COMMIT;
+BEGIN
+  odb_storage.confirm_writer_quiesced(:transfer_id, :observed_writer_token, :reason);
+END;
 ```
 
-Confirm exactly one row was updated. Do not expose this database update to
-untrusted application users; it is an operational attestation, not an automatic
-proof. An owner can then call `odbStorage.reconcile(ownerId, transferId)`.
+The operation rejects proxy and HTTP sessions and direct sessions not logged in
+as the schema owner. Oracle grants package execution rather than individual
+procedures, so do not expose this operation through an application endpoint or
+share schema-owner credentials with untrusted users. It locks the transfer,
+rejects stale tokens and active reconciliation, and records the operator, token,
+reason, and timestamp. An audit event retains the attestation after active
+confirmation is cleared. The audit log is autonomous: if the confirmation later
+rolls back, the event still records that an attestation was made, not that it
+was committed. Audit failure prevents confirmation.
+
+An owner can then call `odbStorage.reconcile(ownerId, transferId)`.
 Reconciliation uses the saved endpoint and key and checks object size and
 SHA-256. A matching object finalizes migration or queues deletion. A definite
 HTTP 404 queues deletion for a deleting file or marks a live file `FAILED` for
-retry. Other failures preserve the Oracle BLOB, reset the attestation, and
-surface the error. A stale reconciliation also resets the attestation.
+retry. Other failures preserve the Oracle BLOB and confirmation and surface the
+error. Stale reconciliation recovery also preserves confirmation for the same
+writer. A new MOVE attempt clears it; successful reconciliation clears the
+active confirmation but not its audit history.
 
-Both `sync` and `reconcile` run as autonomous
+`sync`, `reconcile`, and `confirm_writer_quiesced` run as autonomous
 transactions so their commits do not commit a caller's unrelated work. With
 `S3_ENABLED = 'N'`, new moves pause while queued deletes continue; reads remain
 available for existing S3-backed files.
+
+### Live S3 lifecycle regression
+
+The opt-in Oracle test can exercise a configured OCI S3-compatible endpoint or
+MinIO with `ODB_TEST_CONNECT_STRING`, `ODB_TEST_USER`, `ODB_TEST_PASSWORD`,
+`ODB_TEST_STORAGE_APP=1`, `ODB_TEST_STORAGE_LIVE=1`, and
+`ODB_TEST_STORAGE_ENDPOINT_NAME` set. Configure an enabled named endpoint and
+Oracle network/TLS access first. Run it separately against each provider.
+Use only a dedicated test schema and bucket: `sync` processes the shared queue,
+and failures may leave test files, transfers, or remote objects for inspection.
+For a real cross-schema authorization check, also set
+`ODB_TEST_UNPRIVILEGED_USER` and `ODB_TEST_UNPRIVILEGED_PASSWORD` for a test
+user granted `EXECUTE` on the storage package.
 
 ## Capability API
 
@@ -187,6 +212,7 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `remove`                 | `ownerId`, `id`                                                                            | Deletes a file belonging to that owner.                                                                       |
 | `retry`                  | `ownerId`, `transferId`                                                                    | Resets one failed transfer for its owning user.                                                               |
 | `reconcile`              | `ownerId`, `transferId`                                                                    | Resolves an uncertain MOVE after a trusted operator has recorded writer quiescence.                           |
+| `confirmWriterQuiesced`  | `transferId`, `writerToken`, `reason`                                                      | Trusted schema-owner attestation for a specific uncertain MOVE writer; not an owner API.                      |
 | `sync`                   | None                                                                                       | Processes a bounded batch of due moves and deletes; normally called by the seeded Scheduler job.              |
 | `configureS3`            | `name`, `endpoint`, `region`, `bucket`, `accessKey`, `secretKey`, `prefix`                 | Trusted provisioning: creates a named endpoint or rotates encrypted credentials for an unchanged location.    |
 | `useS3`                  | `name`                                                                                     | Trusted provisioning: selects an existing named endpoint as the default.                                      |
