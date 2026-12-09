@@ -192,7 +192,7 @@ describe('Storage', () => {
     const sync = procedure('sync')
     const assignment = sync.slice(0, sync.indexOf('FOR transfer IN'))
     const processing = sync.slice(sync.indexOf('FOR transfer IN'))
-    expect(assignment).toContain('WHERE (s3_endpoint_id IS NULL')
+    expect(assignment).toContain('WHERE (t.s3_endpoint_id IS NULL')
     expect(assignment).toContain("setting_value('S3_ENDPOINT_ID')")
     expect(assignment).toContain('SET s3_endpoint_id = l_s3_endpoint_id, object_key = l_object_key')
     expect(assignment).toContain('COMMIT;')
@@ -209,6 +209,16 @@ describe('Storage', () => {
     expect(processing).toContain("status = 'MIGRATING', s3_endpoint_id = l_s3_endpoint_id")
     expect(assignment).toContain('ROLLBACK TO storage_assignment')
     expect(assignment).toContain("status = 'FAILED'")
+  })
+
+  it('qualifies both transfer queue queries against the settings join', () => {
+    const sync = procedure('sync')
+    for (const loop of ['unassigned', 'transfer']) {
+      expect(sync).toContain(
+        `FOR ${loop} IN (SELECT t.storage_id, t.id, t.operation, t.s3_endpoint_id, t.object_key FROM odb_storage_transfers t JOIN odb_settings_store s ON s.id = 'S3_ENABLED'`,
+      )
+    }
+    expect(sync).toContain('ORDER BY t.created_at ASC, t.id ASC')
   })
 
   it('keeps S3 reads and queued deletes available when migration sync is disabled', () => {
@@ -376,11 +386,11 @@ describe('Storage', () => {
 
   it('orders transfer selection before applying the batch limit and caps automatic attempts', () => {
     const sync = procedure('sync')
-    expect(sync).toContain('ORDER BY created_at ASC, id ASC FETCH FIRST l_batch_size ROWS ONLY')
+    expect(sync).toContain('ORDER BY t.created_at ASC, t.id ASC FETCH FIRST l_batch_size ROWS ONLY')
     expect(sync).toContain(
-      'ORDER BY created_at ASC, id ASC FETCH FIRST l_batch_remaining ROWS ONLY',
+      'ORDER BY t.created_at ASC, t.id ASC FETCH FIRST l_batch_remaining ROWS ONLY',
     )
-    expect(sync).toContain("DBMS_LOB.COMPARE(value, 'Y') = 0")
+    expect(sync).toContain("DBMS_LOB.COMPARE(s.value, 'Y') = 0")
     expect(sync).toContain('attempts < 10')
     expect(sync).not.toContain('ROWNUM')
   })

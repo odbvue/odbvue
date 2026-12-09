@@ -31,6 +31,90 @@ const loadUpSql = async () => {
 }
 
 describe('app-owned ORDS migrations', () => {
+  it('exposes admin-only paged storage metadata and history without file bytes or worker secrets', async () => {
+    const { adminPackage, migration } = await migrations['00000000000003-admin']()
+    const endpoints = compileApplicationEndpoints(adminPackage.application()).filter((endpoint) =>
+      ['storage', 'storage/:id', 'users/:id/storage'].includes(endpoint.effectivePattern),
+    )
+    expect(endpoints).toHaveLength(3)
+    for (const endpoint of endpoints) {
+      expect(endpoint.toNode().source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    }
+
+    const globalList = endpoints
+      .find((endpoint) => endpoint.effectivePattern === 'storage')!
+      .toNode()
+    const userList = endpoints
+      .find((endpoint) => endpoint.effectivePattern === 'users/:id/storage')!
+      .toNode()
+    const details = endpoints
+      .find((endpoint) => endpoint.effectivePattern === 'storage/:id')!
+      .toNode()
+    expect(globalList.source).toContain("'nextCursor' VALUE")
+    expect(userList.source).toContain("'nextCursor' VALUE")
+    expect(userList.params).toContainEqual(
+      expect.objectContaining({ name: 'id', sourceType: 'URI' }),
+    )
+    expect(details.source).toMatch(/p_references => v_output_\d+/)
+    expect(details.source).toMatch(/p_transfers => v_output_\d+/)
+    const detailResponseNames = details.params
+      .filter((param) => param.sourceType === 'RESPONSE')
+      .map((param) => param.name)
+    expect(detailResponseNames).toEqual(
+      expect.arrayContaining([
+        'id',
+        'ownerId',
+        'fileName',
+        'fileSize',
+        'meta',
+        'references',
+        'transfers',
+      ]),
+    )
+    expect(detailResponseNames).not.toContain('content')
+    expect(detailResponseNames).not.toContain('objectKey')
+    expect(detailResponseNames).not.toContain('writerToken')
+
+    const sql = migration.compile().up().join('\n')
+    const globalStart = sql.indexOf('PROCEDURE list_storage', sql.indexOf('PACKAGE BODY'))
+    const globalSql = sql.slice(globalStart, sql.indexOf('END list_storage;', globalStart))
+    expect(globalSql).toContain('INSTR(LOWER(file_name), LOWER(TRIM(p_search)))')
+    expect(globalSql).toContain(
+      'ORDER BY created_at DESC, id DESC FETCH FIRST NVL(p_limit, 25) + 1 ROWS ONLY',
+    )
+    expect(globalSql).toContain('p_owner_id IS NULL OR owner_id = p_owner_id')
+    expect(globalSql).not.toContain('content')
+
+    const userStart = sql.indexOf('PROCEDURE list_user_storage', sql.indexOf('PACKAGE BODY'))
+    const userSql = sql.slice(userStart, sql.indexOf('END list_user_storage;', userStart))
+    expect(userSql).toContain('FROM odb_auth_users WHERE id = p_id')
+    expect(userSql).toContain('owner_id = p_id')
+    expect(userSql.indexOf('owner_id = p_id')).toBeLessThan(
+      userSql.indexOf('ORDER BY created_at DESC'),
+    )
+
+    const detailsStart = sql.indexOf('PROCEDURE get_storage', sql.indexOf('PACKAGE BODY'))
+    const detailsSql = sql.slice(detailsStart, sql.indexOf('END get_storage;', detailsStart))
+    expect(detailsSql).toContain('FROM odb_storage_refs WHERE id_storage = p_id')
+    expect(detailsSql).toContain('FROM odb_storage_transfers WHERE storage_id = p_id')
+    expect(detailsSql).toContain('ADMIN_STORAGE_NOT_FOUND')
+    expect(detailsSql).not.toContain('content')
+    expect(detailsSql).not.toContain('object_key')
+    expect(detailsSql).not.toContain('writer_token')
+
+    const document = generateApplicationOpenApi(adminPackage.application())
+    expect(document.paths).toHaveProperty('/admin/storage')
+    expect(document.paths).toHaveProperty('/admin/storage/{id}')
+    expect(document.paths).toHaveProperty('/admin/users/{id}/storage')
+    expect(document.components.schemas.AdminGetStorageResponse?.properties).toHaveProperty('meta')
+    expect(
+      document.components.schemas.AdminGetStorageResponse?.properties.checksumSha256,
+    ).toMatchObject({ type: ['string', 'null'] })
+    expect(document.components.schemas.AdminGetStorageResponse?.properties).toHaveProperty(
+      'transfers',
+    )
+  })
+
   it('exposes admin-only email history and metadata without message content', async () => {
     const { adminPackage, migration } = await migrations['00000000000003-admin']()
     const endpoints = compileApplicationEndpoints(adminPackage.application()).filter(
@@ -326,6 +410,9 @@ describe('app-owned ORDS migrations', () => {
       'GET',
       'GET',
       'GET',
+      'GET',
+      'GET',
+      'GET',
       'PUT',
       'GET',
       'GET',
@@ -344,7 +431,7 @@ describe('app-owned ORDS migrations', () => {
     expect(new Set(endpoints.map((endpoint) => endpoint.toNode().module))).toEqual(
       new Set(['admin']),
     )
-    for (const endpoint of endpoints.slice(3, 6)) {
+    for (const endpoint of endpoints.slice(6, 9)) {
       const node = endpoint.toNode()
       expect(node.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
       const columns = node.params.find((param) => param.resultColumns?.length)?.resultColumns
@@ -381,6 +468,9 @@ describe('app-owned ORDS migrations', () => {
       '/admin/emails',
       '/admin/users/{id}/emails',
       '/admin/emails/{id}',
+      '/admin/storage',
+      '/admin/users/{id}/storage',
+      '/admin/storage/{id}',
       '/admin/users',
       '/admin/users/{id}',
       '/admin/users/{id}/status',
@@ -566,7 +656,7 @@ describe('app-owned ORDS migrations', () => {
     const [catalog, grants, available, mutation] = compileApplicationEndpoints(
       adminPackage.application(),
     )
-      .slice(6)
+      .slice(9)
       .map((endpoint) => endpoint.toNode())
     for (const node of [catalog, grants, available, mutation]) {
       expect(node?.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")

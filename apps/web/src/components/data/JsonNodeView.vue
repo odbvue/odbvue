@@ -110,6 +110,7 @@ const headers = computed(() =>
     title: key === '' ? '""' : key,
     key: `column-${index}`,
     value: `cells.${index}`,
+    minWidth: 128,
     maxWidth: 320,
   })),
 )

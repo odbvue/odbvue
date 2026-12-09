@@ -18,12 +18,14 @@ import UserDetailsTab from '@/modules/admin/pages/users/[id]/index.vue'
 import UserPermissionsTab from '@/modules/admin/pages/users/[id]/permissions.vue'
 import UserAuditTab from '@/modules/admin/pages/users/[id]/audit.vue'
 import UserEmailsTab from '@/modules/admin/pages/users/[id]/emails.vue'
+import UserStorageTab from '@/modules/admin/pages/users/[id]/storage.vue'
 import Audit from '@/modules/admin/pages/audit/index.vue'
 import Roles from '@/modules/admin/pages/roles/index.vue'
 import Settings from '@/modules/admin/pages/settings/index.vue'
 import Jobs from '@/modules/admin/pages/jobs/index.vue'
 import JobHistory from '@/modules/admin/pages/jobs/[name].vue'
 import Emails from '@/modules/admin/pages/emails/index.vue'
+import Storage from '@/modules/admin/pages/storage/index.vue'
 import Admin from '@/modules/admin/pages/index.vue'
 import App from '@/app/App.vue'
 import messages from '@/modules/admin/i18n/en.json'
@@ -130,11 +132,13 @@ async function setup(
     | 'permissions'
     | 'audit'
     | 'user-emails'
+    | 'user-storage'
     | 'global-audit'
     | 'settings'
     | 'jobs'
     | 'job-history'
-    | 'emails' = false,
+    | 'emails'
+    | 'storage' = false,
 ) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -152,6 +156,7 @@ async function setup(
           },
           { path: 'audit', name: '/admin/users/[id]/audit', component: UserAuditTab },
           { path: 'emails', name: '/admin/users/[id]/emails', component: UserEmailsTab },
+          { path: 'storage', name: '/admin/users/[id]/storage', component: UserStorageTab },
         ],
       },
       { path: '/admin/roles', component: Roles },
@@ -160,6 +165,7 @@ async function setup(
       { path: '/admin/jobs', component: Jobs },
       { path: '/admin/jobs/:name', component: JobHistory },
       { path: '/admin/emails', component: Emails },
+      { path: '/admin/storage', component: Storage },
     ],
   })
   await router.push(
@@ -167,10 +173,14 @@ async function setup(
       ? '/admin/jobs/EXAMPLE_JOB'
       : page === 'global-audit'
         ? '/admin/audit'
-        : page === 'roles' || page === 'settings' || page === 'jobs' || page === 'emails'
+        : page === 'roles' ||
+            page === 'settings' ||
+            page === 'jobs' ||
+            page === 'emails' ||
+            page === 'storage'
           ? `/admin/${page}`
           : page
-            ? `/admin/users/${user.id}${page === 'user-emails' ? '/emails' : page === 'permissions' || page === 'audit' ? `/${page}` : ''}`
+            ? `/admin/users/${user.id}${page === 'user-emails' ? '/emails' : page === 'user-storage' ? '/storage' : page === 'permissions' || page === 'audit' ? `/${page}` : ''}`
             : '/admin/users',
   )
   const wrapper = mount(App, {
@@ -509,8 +519,32 @@ describe('admin page metadata', () => {
     },
   )
 
+  it.each([
+    ['en', messages],
+    ['de', de],
+    ['fr', fr],
+  ] as const)(
+    'shows a translated Storage tile linking to the file list in %s',
+    (locale, translations) => {
+      const card = defineComponent({
+        props: ['to', 'title', 'text'],
+        template: '<a :href="to">{{ title }} {{ text }}</a>',
+      })
+      const wrapper = mount(Admin, {
+        global: {
+          plugins: [createI18n({ legacy: false, locale, messages: { [locale]: translations } })],
+          stubs: { VContainer: container, VRow: container, VCol: container, VCard: card },
+        },
+      })
+      wrappers.push(wrapper)
+      const tile = wrapper.get('a[href="/admin/storage"]')
+      expect(tile.text()).toContain(translations['admin.storage'])
+      expect(tile.text()).toContain(translations['admin.storageDescription'])
+    },
+  )
+
   it('discovers the landing page, users list, user details, roles, audit, and settings', () => {
-    expect(Object.keys(pages)).toHaveLength(13)
+    expect(Object.keys(pages)).toHaveLength(15)
   })
 
   describe('admin emails', () => {
@@ -751,6 +785,154 @@ describe('admin page metadata', () => {
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(ui.notification.value).toBeUndefined()
       expect(refetchTable).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('admin storage', () => {
+    it('passes search and opaque cursors unchanged, then loads metadata-only details', async () => {
+      const { wrapper } = await setup('storage')
+      const page = {
+        items: [
+          {
+            id: 'B'.repeat(32),
+            ownerId: user.id,
+            fileName: 'report.pdf',
+            mimeType: 'application/pdf',
+            fileSize: 1024,
+            backend: 'DB',
+            status: 'ACTIVE',
+            createdAt: '2026-11-27T18:00:00Z',
+          },
+        ],
+        nextCursor: 'opaque-storage-cursor',
+      }
+      const complete = vi.fn<OvTableFetchRequest['complete']>()
+      const { signal } = new AbortController()
+      get.mockResolvedValueOnce({ data: page, error: null, status: 200, headers: null })
+      const component = wrapper.findComponent(table)
+      component.vm.$emit('fetch', {
+        cursor: 'opaque',
+        limit: 5,
+        search: ' report ',
+        signal,
+        complete,
+      } satisfies OvTableFetchRequest)
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith('/admin/storage', {
+        query: { cursor: 'opaque', limit: 5, search: 'report', ownerId: undefined },
+        signal,
+      })
+      expect(complete).toHaveBeenCalledExactlyOnceWith(page)
+      const options: OvTableOptions = component.props('options')
+      expect(options.search?.placeholder).toBe('Filename or owner ID')
+      expect(options.columns.map((column) => column.name)).toEqual([
+        'ownerId',
+        'fileName',
+        'fileSize',
+        'status',
+        'actions',
+      ])
+      expect(options.columns).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'ownerId',
+            maxLength: 12,
+            format: { to: '/admin/users/{{value}}' },
+          }),
+          expect.objectContaining({
+            name: 'fileName',
+            label: 'admin.storageFileName',
+            maxLength: 30,
+          }),
+          expect.objectContaining({ name: 'status', label: 'admin.status' }),
+        ]),
+      )
+      const fileId = page.items[0]!.id
+      get.mockResolvedValueOnce({
+        data: {
+          id: fileId,
+          ownerId: user.id,
+          fileName: 'report.pdf',
+          mimeType: 'application/pdf',
+          fileSize: 1024,
+          backend: 'DB',
+          status: 'ACTIVE',
+          meta: '{}',
+          references: [],
+          transfers: [],
+        },
+        error: null,
+        status: 200,
+        headers: null,
+      })
+      component.vm.$emit('action', 'admin.storageDetails', [], { id: fileId })
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith(`/admin/storage/${fileId}`, {
+        signal: expect.any(AbortSignal),
+      })
+      expect(wrapper.findComponent(jsonViewer).props('data')).toMatchObject({
+        fileName: 'report.pdf',
+        references: [],
+        transfers: [],
+      })
+    })
+
+    it('keeps the full owner link and value when its display is shortened', async () => {
+      const { wrapper } = await setup('storage')
+      const options: OvTableOptions = wrapper.findComponent(table).props('options')
+      const ownerColumn = options.columns.find((column) => column.name === 'ownerId')
+      const emit = vi.fn<(event: string, ...args: unknown[]) => void>()
+      const owner = mount(
+        { render: renderViewItem(user.id, ownerColumn, {}, { items: [] }, emit) },
+        {
+          global: {
+            stubs: {
+              VChip: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+              VBtn: { template: '<button />' },
+              VLabel: { template: '<span><slot /></span>' },
+            },
+          },
+        },
+      )
+      wrappers.push(owner)
+      expect(owner.get('a').attributes('href')).toBe(`/admin/users/${user.id}`)
+      expect(owner.get('a').attributes('title')).toBe(user.id)
+      expect(owner.get('a').text()).toBe(user.id.slice(0, 12))
+      await owner.get('button').trigger('click')
+      expect(emit).toHaveBeenCalledWith('details', 'admin.storageOwnerId', user.id)
+    })
+
+    it('lists only the selected user’s files from the user storage tab', async () => {
+      const { wrapper } = await setup('user-storage')
+      expect(wrapper.findComponent(tabs).props('modelValue')).toBe('storage')
+      expect(get).toHaveBeenCalledExactlyOnceWith(`/admin/users/${user.id}`)
+      const component = wrapper.findComponent(table)
+      const options: OvTableOptions = component.props('options')
+      expect(options.stateKey).toBe(`admin.users.${user.id}.storage`)
+      expect(component.props('title')).toBeUndefined()
+      expect(options.columns.map((column) => column.name)).toEqual([
+        'fileName',
+        'fileSize',
+        'status',
+        'actions',
+      ])
+      const page = { items: [], nextCursor: 'opaque-user-storage-cursor' }
+      const complete = vi.fn<OvTableFetchRequest['complete']>()
+      const { signal } = new AbortController()
+      get.mockResolvedValueOnce({ data: page, error: null, status: 200, headers: null })
+      component.vm.$emit('fetch', {
+        cursor: undefined,
+        limit: 5,
+        search: 'photo',
+        signal,
+        complete,
+      } satisfies OvTableFetchRequest)
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith(`/admin/users/${user.id}/storage`, {
+        query: { cursor: undefined, limit: 5, search: 'photo' },
+        signal,
+      })
+      expect(complete).toHaveBeenCalledExactlyOnceWith(page)
     })
   })
 
@@ -1290,12 +1472,12 @@ describe('admin roles list', () => {
 })
 
 describe('admin user details', () => {
-  it.each(['permissions', 'audit', 'user-emails'] as const)(
+  it.each(['permissions', 'audit', 'user-emails', 'user-storage'] as const)(
     'opens %s directly and loads only its content',
     async (selected) => {
       const { wrapper } = await setup(selected)
       expect(wrapper.findComponent(tabs).props('modelValue')).toBe(
-        selected === 'user-emails' ? 'emails' : selected,
+        selected === 'user-emails' ? 'emails' : selected === 'user-storage' ? 'storage' : selected,
       )
       expect(wrapper.findAllComponents(table)).toHaveLength(1)
       expect(get).toHaveBeenCalledExactlyOnceWith(`/admin/users/${user.id}`)
@@ -1439,6 +1621,7 @@ describe('admin user details', () => {
       messages['admin.permissions'],
       messages['admin.audit'],
       messages['admin.emails'],
+      messages['admin.storage'],
     ])
     expect(get).toHaveBeenCalledTimes(1)
     expect(component.props('options').items).toHaveLength(6)

@@ -219,6 +219,24 @@ The TypeScript helpers return typed PL/SQL calls for `body.call(...)`. Bare stri
 | `ref.add` / `ref.remove` | `ownerId`, `id`, entity type/ID, relationship                                              | Adds or removes an owner-scoped file reference. Referenced files cannot be deleted.                           |
 | `ref.list`               | `ownerId`, `id`, `after`, `limit`, `items` OUT                                             | Cursor-paged references for one file.                                                                         |
 
+## Administration
+
+The admin application exposes read-only storage views to callers with the
+`admin` role:
+
+- `GET /admin/storage` lists file metadata across owners. Search matches
+  filenames and owner IDs; an optional `ownerId` query narrows the results.
+  Results use server-side cursor paging.
+- `GET /admin/users/:id/storage` lists only the selected user's files, also
+  with server-side cursor paging. Unknown user IDs return `404`.
+- `GET /admin/storage/:id` returns file metadata, JSON metadata, references,
+  and transfer history.
+
+These routes never return file bytes, S3 object keys or credentials, or
+transfer-worker fencing tokens. They do not download or delete files. The
+administration pages provide the same metadata-only views globally and on each
+user's Storage tab.
+
 ```ts
 body.call(odbStorage.write(ownerId, fileName, mimeType, content, 'NULL', id))
 body.call(odbStorage.write(ownerId, fileName, mimeType, content, meta, id))

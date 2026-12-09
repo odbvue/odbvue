@@ -12,6 +12,9 @@
       <v-tab value="emails" :to="tabLocation('emails')" :disabled="!user" exact>
         {{ t('admin.emails') }}
       </v-tab>
+      <v-tab value="storage" :to="tabLocation('storage')" :disabled="!user" exact>
+        {{ t('admin.storage') }}
+      </v-tab>
     </v-tabs>
     <RouterView v-slot="{ Component }">
       <component
@@ -56,15 +59,17 @@ const tabRoutes = {
   permissions: '/admin/users/[id]/permissions',
   audit: '/admin/users/[id]/audit',
   emails: '/admin/users/[id]/emails',
+  storage: '/admin/users/[id]/storage',
 } as const
 const tab = computed(() => {
   if (route.name === tabRoutes.permissions) return 'permissions'
   if (route.name === tabRoutes.audit) return 'audit'
   if (route.name === tabRoutes.emails) return 'emails'
+  if (route.name === tabRoutes.storage) return 'storage'
   return 'details'
 })
 
-function tabLocation(value: 'details' | 'permissions' | 'audit' | 'emails') {
+function tabLocation(value: 'details' | 'permissions' | 'audit' | 'emails' | 'storage') {
   return {
     name: tabRoutes[value],
     params: { id: id.value },

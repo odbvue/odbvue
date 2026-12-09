@@ -676,7 +676,7 @@ export const renderViewItem = (
             })
         }
 
-        children.push(h(VChip, chipProps, slots))
+        children.push(h(VChip, { ...chipProps, ...(isTrimmed ? { title: valueStr } : {}) }, slots))
       }
 
       if (isTrimmed && valueStr) {

@@ -255,6 +255,7 @@ describe('VOvView', () => {
     // Value should be truncated
     expect(wrapper.text()).not.toContain('This is a very long description')
     expect(wrapper.text()).toContain('This is a')
+    expect(wrapper.find('[title="This is a very long description"]').exists()).toBe(true)
   })
 
   it('hides item when format has hidden: true', () => {

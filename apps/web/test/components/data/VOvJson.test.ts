@@ -227,6 +227,21 @@ describe('VOvJson', () => {
     }
   })
 
+  it('keeps record columns readable and preserves long IDs in narrow containers', () => {
+    const id = '62298c2a08d95f08e063020559123456'
+    const wrapper = mountJson({
+      data: { transfers: [{ id, operation: 'MOVE', status: 'COMPLETE' }] },
+    })
+    try {
+      const table = wrapper.get('.ov-json-records')
+      expect(table.get('th').attributes('style')).toContain('min-width: 128px')
+      expect(table.get('tbody td').text()).toBe(id)
+      expect(table.find('.v-table__wrapper').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('uses compact primitive lists, preserves multiline text, and collapses deep sections until opened', async () => {
     const wrapper = mountJson({
       data: {

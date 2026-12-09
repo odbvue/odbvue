@@ -108,6 +108,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/admin/storage/': RouteRecordInfo<
+      '/admin/storage/',
+      '/admin/storage',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/admin/users/': RouteRecordInfo<
       '/admin/users/',
       '/admin/users',
@@ -124,6 +131,7 @@ declare module 'vue-router/auto-routes' {
       | '/admin/users/[id]/audit'
       | '/admin/users/[id]/emails'
       | '/admin/users/[id]/permissions'
+      | '/admin/users/[id]/storage'
     >,
     '/admin/users/[id]/': RouteRecordInfo<
       '/admin/users/[id]/',
@@ -149,6 +157,13 @@ declare module 'vue-router/auto-routes' {
     '/admin/users/[id]/permissions': RouteRecordInfo<
       '/admin/users/[id]/permissions',
       '/admin/users/:id/permissions',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
+    '/admin/users/[id]/storage': RouteRecordInfo<
+      '/admin/users/[id]/storage',
+      '/admin/users/:id/storage',
       { id: ParamValue<true> },
       { id: ParamValue<false> },
       | never
@@ -516,6 +531,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/modules/admin/pages/storage/index.vue': {
+      routes:
+        | '/admin/storage/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'src/modules/admin/pages/users/index.vue': {
       routes:
         | '/admin/users/'
@@ -531,6 +554,7 @@ declare module 'vue-router/auto-routes' {
         | '/admin/users/[id]/audit'
         | '/admin/users/[id]/emails'
         | '/admin/users/[id]/permissions'
+        | '/admin/users/[id]/storage'
       views:
         | 'default'
       pathParamNames:
@@ -563,6 +587,14 @@ declare module 'vue-router/auto-routes' {
     'src/modules/admin/pages/users/[id]/permissions.vue': {
       routes:
         | '/admin/users/[id]/permissions'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/admin/pages/users/[id]/storage.vue': {
+      routes:
+        | '/admin/users/[id]/storage'
       views:
         | never
       pathParamNames:

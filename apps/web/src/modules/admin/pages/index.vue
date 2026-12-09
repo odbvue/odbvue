@@ -55,6 +55,15 @@
           hover
         />
       </v-col>
+      <v-col cols="12" md="6">
+        <v-card
+          to="/admin/storage"
+          prepend-icon="$mdiFolder"
+          :title="t('admin.storage')"
+          :text="t('admin.storageDescription')"
+          hover
+        />
+      </v-col>
     </v-row>
   </v-container>
 </template>

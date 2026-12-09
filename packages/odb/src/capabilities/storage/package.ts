@@ -671,40 +671,39 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       )
       body.set(batchRemaining, batchSize)
       const queuedTransfers = (assigned: boolean, transferOperation?: 'MOVE' | 'DELETE') => {
+        const transfers = storageTransfers.as('t')
+        const settings = settingsStore.as('s')
         const query = odbQuery()
-          .selectFrom(storageTransfers)
-          .join(settingsStore, (eb) => eb('odb_settings_store.id', '=', odbLiteral('S3_ENABLED')))
+          .selectFrom(transfers)
+          .join(settings, (eb) => eb(settings.id, '=', odbLiteral('S3_ENABLED')))
           .select([
-            storageTransfers.storageId,
-            storageTransfers.id,
-            storageTransfers.operation,
-            storageTransfers.s3EndpointId,
-            storageTransfers.objectKey,
+            transfers.storageId,
+            transfers.id,
+            transfers.operation,
+            transfers.s3EndpointId,
+            transfers.objectKey,
           ])
           .where(
             cond.and([
               assigned
-                ? cond.isNotNull(storageTransfers.s3EndpointId)
-                : cond.isNull(storageTransfers.s3EndpointId),
+                ? cond.isNotNull(transfers.s3EndpointId)
+                : cond.isNull(transfers.s3EndpointId),
               transferOperation
-                ? cond.eq(storageTransfers.operation, transferOperation)
+                ? cond.eq(transfers.operation, transferOperation)
                 : cond.or([
-                    cond.eq(storageTransfers.operation, 'DELETE'),
-                    cond.eq(odbDbmsLob.compare(settingsStore.value, odbLiteral('Y')), 0),
+                    cond.eq(transfers.operation, 'DELETE'),
+                    cond.eq(odbDbmsLob.compare(settings.value, odbLiteral('Y')), 0),
                   ]),
+              cond.or([cond.eq(transfers.status, 'PENDING'), cond.eq(transfers.status, 'FAILED')]),
               cond.or([
-                cond.eq(storageTransfers.status, 'PENDING'),
-                cond.eq(storageTransfers.status, 'FAILED'),
+                cond.isNull(transfers.nextAttemptAt),
+                cond.lte(transfers.nextAttemptAt, odbOracle.utcNow()),
               ]),
-              cond.or([
-                cond.isNull(storageTransfers.nextAttemptAt),
-                cond.lte(storageTransfers.nextAttemptAt, odbOracle.utcNow()),
-              ]),
-              cond.lt(storageTransfers.attempts, MAX_TRANSFER_ATTEMPTS),
+              cond.lt(transfers.attempts, MAX_TRANSFER_ATTEMPTS),
             ]),
           )
-          .orderBy(storageTransfers.createdAt)
-          .orderBy(storageTransfers.id)
+          .orderBy(transfers.createdAt)
+          .orderBy(transfers.id)
           .limit(transferOperation ? batchSize : batchRemaining)
         return query
       }

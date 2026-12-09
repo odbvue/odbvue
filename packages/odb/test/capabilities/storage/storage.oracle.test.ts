@@ -202,6 +202,24 @@ describe.skipIf(!connectString || process.env.ODB_TEST_STORAGE_APP !== '1')(
       await connection?.close()
     })
 
+    it('compiles both generated transfer queue cursors', async () => {
+      const sql = odbStoragePackage.toSQLUp()
+      const cursors = ['unassigned', 'transfer'].map((name) => {
+        const match = sql.match(new RegExp(`FOR ${name} IN \\((SELECT [^\\n]+)\\) LOOP`))
+        if (!match) throw new Error(`Missing generated ${name} cursor`)
+        return match[1]
+      })
+      await connection.execute(`DECLARE
+  l_batch_size NUMBER := 1;
+  l_batch_remaining NUMBER := 1;
+BEGIN
+  IF 1 = 0 THEN
+    FOR unassigned IN (${cursors[0]}) LOOP NULL; END LOOP;
+    FOR transfer IN (${cursors[1]}) LOOP NULL; END LOOP;
+  END IF;
+END;`)
+    }, 30_000)
+
     it('keeps file/delete locations when switching defaults and rotating credentials, and rejects location mutation', async () => {
       const suffix = randomBytes(8).toString('hex')
       await connection.execute(

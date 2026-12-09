@@ -196,6 +196,7 @@ describe('admin user details view', () => {
             },
             { path: 'audit', name: '/admin/users/[id]/audit', component: UserAudit },
             { path: 'emails', name: '/admin/users/[id]/emails', component: {} },
+            { path: 'storage', name: '/admin/users/[id]/storage', component: {} },
           ],
         },
       ],
@@ -231,6 +232,7 @@ describe('admin user details view', () => {
         'permissions',
         'audit',
         'emails',
+        'storage',
       ])
       expect(tabs[0]?.text()).toBe(messages['admin.details'])
       expect(tabs[1]?.attributes('href')).toBe(`/admin/users/${user.id}/permissions`)
