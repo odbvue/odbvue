@@ -1,12 +1,6 @@
 <template>
   <div>
-    <v-ov-table
-      :options="options"
-      :title="userId !== undefined ? undefined : 'admin.storage'"
-      :description="userId !== undefined ? undefined : 'admin.storageDescription'"
-      @fetch="fetchFiles"
-      @action="onAction"
-    />
+    <v-ov-table :options="options" @fetch="fetchFiles" @action="onAction" />
     <v-ov-dialog
       v-model="detailsOpen"
       :title="file?.fileName || t('admin.storageDetails')"
@@ -80,7 +74,7 @@ const options = computed<OvTableOptions>(() => ({
   key: 'id',
   stateKey: props.stateKey ?? 'admin.storage',
   search: {
-    placeholder: t(props.userId === undefined ? 'admin.searchStorage' : 'admin.searchUserStorage'),
+    placeholder: props.userId === undefined ? 'admin.searchStorage' : 'admin.searchUserStorage',
   },
   columns: [
     ...(props.userId === undefined
@@ -94,7 +88,7 @@ const options = computed<OvTableOptions>(() => ({
         ]
       : []),
     { name: 'fileName', label: 'admin.storageFileName', maxLength: 30 },
-    { name: 'fileSize', label: 'admin.storageFileSize' },
+    { name: 'fileSize', label: 'admin.storageFileSize', format: { bytes: true } },
     {
       name: 'status',
       label: 'admin.status',

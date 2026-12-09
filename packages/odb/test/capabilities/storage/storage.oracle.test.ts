@@ -35,6 +35,73 @@ describe.skipIf(!connectString)('storage S3 signing on Oracle', () => {
     await connection?.close()
   })
 
+  it('updates usage with writes, confirmed moves and deletes, and rolls it back with file changes', async () => {
+    const suffix = randomBytes(8).toString('hex')
+    const sql = odbStoragePackage.toSQLUp()
+    await connection.execute(
+      `DECLARE
+  l_file CHAR(32);
+  l_empty CHAR(32);
+  l_endpoint CHAR(32);
+  l_content BLOB;
+  l_db_count NUMBER;
+  l_db_bytes NUMBER;
+  PROCEDURE expect_usage(p_id VARCHAR2, p_count NUMBER, p_bytes NUMBER) IS
+  l_count NUMBER;
+  l_bytes NUMBER;
+  BEGIN
+  SELECT file_count, total_bytes INTO l_count, l_bytes FROM odb_storage_usage WHERE id = p_id;
+  IF l_count != p_count OR l_bytes != p_bytes THEN
+    RAISE_APPLICATION_ERROR(-20000, 'Incorrect managed storage totals');
+  END IF;
+  END;
+${extractProcedure(sql, 'account_file')}
+BEGIN
+  SELECT file_count, total_bytes INTO l_db_count, l_db_bytes
+  FROM odb_storage_usage WHERE id = 'DB' FOR UPDATE;
+  odb_storage.configure_s3(:name, 'https://storage.example.test', 'eu-stockholm-1',
+  'test-bucket', 'access', 'secret', NULL);
+  SELECT id INTO l_endpoint FROM odb_storage_s3_endpoints WHERE name = :name;
+  expect_usage(l_endpoint, 0, 0);
+  DBMS_LOB.CREATETEMPORARY(l_content, TRUE);
+  DBMS_LOB.WRITEAPPEND(l_content, 3, HEXTORAW('010203'));
+  odb_storage.write('storage-usage-test', 'usage.bin', 'application/octet-stream',
+  l_content, NULL, l_file);
+  DBMS_LOB.FREETEMPORARY(l_content);
+  expect_usage('DB', l_db_count + 1, l_db_bytes + 3);
+  odb_storage.write('storage-usage-test', 'empty.bin', 'application/octet-stream',
+  EMPTY_BLOB(), NULL, l_empty);
+  expect_usage('DB', l_db_count + 2, l_db_bytes + 3);
+  odb_storage.remove('storage-usage-test', l_empty);
+  expect_usage('DB', l_db_count + 1, l_db_bytes + 3);
+  SAVEPOINT before_move;
+  UPDATE odb_storage_files SET status = 'MIGRATING', s3_endpoint_id = l_endpoint,
+  object_key = 'test/' || l_file WHERE id = l_file;
+  expect_usage('DB', l_db_count + 1, l_db_bytes + 3);
+  account_file(l_file, -1);
+  UPDATE odb_storage_files SET backend = 'S3', content = NULL, status = 'ACTIVE' WHERE id = l_file;
+  account_file(l_file, 1);
+  expect_usage('DB', l_db_count, l_db_bytes);
+  expect_usage(l_endpoint, 1, 3);
+  odb_storage.remove('storage-usage-test', l_file);
+  odb_storage.remove('storage-usage-test', l_file);
+  expect_usage(l_endpoint, 1, 3);
+  account_file(l_file, -1);
+  DELETE FROM odb_storage_files WHERE id = l_file;
+  expect_usage(l_endpoint, 0, 0);
+  ROLLBACK TO before_move;
+  expect_usage('DB', l_db_count + 1, l_db_bytes + 3);
+  expect_usage(l_endpoint, 0, 0);
+  SAVEPOINT before_remove;
+  odb_storage.remove('storage-usage-test', l_file);
+  expect_usage('DB', l_db_count, l_db_bytes);
+  ROLLBACK TO before_remove;
+  expect_usage('DB', l_db_count + 1, l_db_bytes + 3);
+END;`,
+      { name: `storage-usage-${suffix}` },
+    )
+  }, 30_000)
+
   it('matches an independently computed SigV4 signature', async () => {
     const sql = odbStoragePackage.toSQLUp({ schema: 'APP' })
     const signatureFunction = sql.match(

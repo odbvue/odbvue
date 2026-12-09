@@ -759,6 +759,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/storage/endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List database and S3 endpoint managed file counts and byte totals */
+        get: operations["admin_list_storage_endpoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/storage/{id}": {
         parameters: {
             query?: never;
@@ -1332,6 +1349,22 @@ export interface components {
         };
         AdminListUserStorageResponse: {
             items: components["schemas"]["AdminListUserStorageItemsItem"][];
+            /** @description Opaque continuation token; absent when pagination is exhausted. */
+            nextCursor?: string;
+        };
+        AdminListStorageEndpointsItemsItem: {
+            name: string;
+            id: string;
+            backend: string;
+            fileCount: number;
+            totalBytes: number;
+            endpoint?: string | null;
+            region?: string | null;
+            bucket?: string | null;
+            prefix?: string | null;
+        };
+        AdminListStorageEndpointsResponse: {
+            items: components["schemas"]["AdminListStorageEndpointsItemsItem"][];
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };
@@ -3857,6 +3890,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminListUserStorageResponse"];
+                };
+            };
+            /** @description Invalid limit, cursor, or cursor query context */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Insufficient authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+        };
+    };
+    admin_list_storage_endpoints: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                search?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminListStorageEndpointsResponse"];
                 };
             };
             /** @description Invalid limit, cursor, or cursor query context */

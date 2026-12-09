@@ -54,6 +54,25 @@ export const storageFiles = odbTable('odb_storage_files', (table) => ({
   .index('odb_storage_files_ix_s3', (columns) => [columns.s3EndpointId])
   .index('odb_storage_files_ix_owner', (columns) => [columns.ownerId, columns.id])
 
+export const storageUsage = odbTable('odb_storage_usage', (table) => ({
+  id: table.string(32).primaryKey(),
+  backend: table.string(3).notNull(),
+  s3EndpointId: table.guid(),
+  fileCount: table.number().precision(19).notNull().default(0),
+  totalBytes: table.number().precision(38).notNull().default(0),
+}))
+  .check(
+    'odb_storage_usage_chk_location',
+    "(backend = 'DB' AND id = 'DB' AND s3_endpoint_id IS NULL) OR (backend = 'S3' AND s3_endpoint_id IS NOT NULL AND id = s3_endpoint_id)",
+  )
+  .check('odb_storage_usage_chk_totals', 'file_count >= 0 AND total_bytes >= 0')
+  .foreignKey(
+    'odb_storage_usage_fk_s3',
+    (columns) => [columns.s3EndpointId],
+    storageS3Endpoints,
+    (columns) => [columns.id],
+  )
+
 export const storageRefs = odbTable('odb_storage_refs', (table) => ({
   idStorage: table.guid().primaryKey(),
   entityType: table.string(64).primaryKey(),

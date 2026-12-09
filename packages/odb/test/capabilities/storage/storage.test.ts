@@ -17,6 +17,47 @@ describe('Storage', () => {
     return sql.slice(start, sql.indexOf(`  END ${name};`, start))
   }
 
+  it('accounts managed file bytes and counts in the file transaction', () => {
+    expect(sql).toContain('CREATE TABLE APP.odb_storage_usage')
+    expect(sql).toContain("INSERT INTO APP.odb_storage_usage (id, backend) VALUES ('DB', 'DB')")
+    const account = procedure('account_file')
+    expect(account).toContain('FROM odb_storage_files WHERE id = p_id FOR UPDATE')
+    expect(account).toContain('file_count = file_count + p_delta')
+    expect(account).toContain('total_bytes = total_bytes + l_file_size * p_delta')
+    expect(account).toContain(
+      "CASE WHEN l_backend = 'DB' THEN 'DB' ELSE TRIM(l_s3_endpoint_id) END",
+    )
+    expect(account).toContain('STORAGE_USAGE_MISSING')
+    expect(account).not.toContain('COMMIT')
+    expect(procedure('configure_s3')).toContain(
+      "INSERT INTO odb_storage_usage (id, backend, s3_endpoint_id) VALUES (l_id, 'S3', l_id)",
+    )
+    expect(procedure('write')).toContain('account_file(p_id, 1)')
+    const remove = procedure('remove')
+    expect(remove).toMatch(/account_file\(p_id, -1\);\s+DELETE FROM odb_storage_files/)
+    expect(remove.indexOf('account_file(p_id, -1)')).toBeGreaterThan(
+      remove.indexOf(
+        "source_backend, target_backend, operation, s3_endpoint_id, object_key) VALUES (p_id, 'DB'",
+      ),
+    )
+    for (const name of ['sync', 'reconcile']) {
+      const move = procedure(name)
+      expect(move).toMatch(
+        /account_file\(l_storage_id, -1\);\s+UPDATE odb_storage_files SET backend = 'S3'[^;]+;\s+account_file\(l_storage_id, 1\);/,
+      )
+      expect(move).not.toMatch(
+        /account_file\(l_storage_id, -1\);\s+UPDATE odb_storage_files SET status = 'MIGRATING'/,
+      )
+    }
+    expect(procedure('sync')).toMatch(
+      /account_file\(l_storage_id, -1\);\s+DELETE FROM odb_storage_files WHERE id = l_storage_id/,
+    )
+    const down = odbStorage.toSQLDown({ schema: 'APP' })
+    expect(down.indexOf('DROP TABLE APP.odb_storage_usage')).toBeLessThan(
+      down.indexOf('DROP TABLE APP.odb_storage_s3_endpoints'),
+    )
+  })
+
   it('installs a BLOB store and a transport-independent package', () => {
     expect(sql).toContain('CREATE TABLE APP.odb_storage_files')
     expect(sql).toContain('content BLOB')

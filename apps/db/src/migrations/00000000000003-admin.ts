@@ -11,6 +11,8 @@ import {
   storageFiles,
   storageRefs,
   storageTransfers,
+  storageUsage,
+  storageS3Endpoints,
   cond,
   defineMigration,
   defineService,
@@ -554,6 +556,77 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       search: listUserStorage.parameters.search,
     },
     response: { items: listUserStorage.parameters.items },
+  })
+
+  const storageEndpoints = odbTable('storage_endpoints', (t) => ({
+    id: t.string(32).primaryKey(),
+    backend: t.string(3).notNull(),
+    fileCount: t.number().notNull(),
+    totalBytes: t.number().notNull(),
+    endpointName: t.string('name', 64).notNull(),
+    endpoint: t.string(2048),
+    region: t.string(128),
+    bucket: t.string(63),
+    prefix: t.string(256),
+  }))
+
+  const listStorageEndpoints = pkg.proc(
+    'list_storage_endpoints',
+    {
+      in: searchPageInputs,
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { after, limit, search, items }, body }) => {
+      const term = odbOracle.lower(odbOracle.trim(search))
+      const usage = storageUsage.as('u')
+      const endpoint = storageS3Endpoints.as('e')
+      const endpoints = odbQuery()
+        .selectFrom(usage)
+        .leftJoin(endpoint, cond.eq(endpoint.id, usage.s3EndpointId))
+        .select([
+          usage.id,
+          usage.backend,
+          usage.fileCount,
+          usage.totalBytes,
+          endpoint.endpoint,
+          endpoint.region,
+          endpoint.bucket,
+          endpoint.prefix,
+        ])
+        .selectAs(
+          odbOracle.nvl(endpoint.endpointName, odbLiteral('DB')),
+          resultField('name', 'string'),
+        )
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFromSubquery(storageEndpoints, endpoints)
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(storageEndpoints.endpointName), term), 0),
+              cond.gt(odbOracle.instr(odbOracle.lower(storageEndpoints.endpoint), term), 0),
+              cond.gt(odbOracle.instr(odbOracle.lower(storageEndpoints.bucket), term), 0),
+            ]),
+          )
+          .orderBy(storageEndpoints.id)
+          .paginate({ cursor: after, limit }),
+      )
+    },
+  )
+  defineService(listStorageEndpoints, {
+    auth: { roles: ['admin'] },
+    module: 'admin',
+    basePath: '/admin',
+    method: 'GET',
+    path: '/storage/endpoints',
+    summary: 'List database and S3 endpoint managed file counts and byte totals',
+    query: {
+      cursor: listStorageEndpoints.parameters.after,
+      limit: listStorageEndpoints.parameters.limit,
+      search: listStorageEndpoints.parameters.search,
+    },
+    response: { items: listStorageEndpoints.parameters.items },
   })
 
   const getStorage = pkg.proc(

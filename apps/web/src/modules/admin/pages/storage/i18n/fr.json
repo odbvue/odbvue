@@ -1,0 +1,6 @@
+{
+  "admin.searchStorage": "Nom de fichier ou identifiant du propriétaire",
+  "admin.searchStorageEndpoints": "Nom du point de terminaison, URL ou compartiment",
+  "admin.storageOwnerId": "Identifiant du propriétaire",
+  "admin.storageEndpointUrl": "URL du point de terminaison"
+}

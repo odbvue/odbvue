@@ -1,0 +1,6 @@
+{
+  "admin.searchStorage": "Filename or owner ID",
+  "admin.searchStorageEndpoints": "Endpoint name, URL or bucket",
+  "admin.storageOwnerId": "Owner ID",
+  "admin.storageEndpointUrl": "Endpoint URL"
+}

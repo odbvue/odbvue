@@ -78,6 +78,7 @@ export type OvFormat = {
   html?: boolean
   /** Locale-aware 'date', 'time', 'datetime', or a legacy date/time mask. */
   tsFormat?: string
+  bytes?: boolean
 }
 
 export type OvAction =
@@ -562,7 +563,23 @@ export const renderViewItem = (
   return () => {
     let displayValue = value
 
-    const format = Array.isArray(item?.format) ? item?.format[0] : item?.format
+    const format = formatValidate(value, item?.format)
+    if (format?.bytes && typeof displayValue === 'number') {
+      if (!Number.isFinite(displayValue) || displayValue < 0) {
+        console.warn('Unable to format invalid byte size', displayValue)
+      } else {
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB']
+        let unit = 0
+        let size = displayValue
+        while (size >= 1000 && unit < units.length - 1) {
+          size /= 1000
+          unit++
+        }
+        displayValue = `${new Intl.NumberFormat(options?.locale, {
+          maximumFractionDigits: 2,
+        }).format(size)} ${units[unit]}`
+      }
+    }
     if (
       format?.tsFormat &&
       (displayValue instanceof Date || (typeof displayValue === 'string' && displayValue !== ''))
@@ -624,7 +641,7 @@ export const renderViewItem = (
     const valueStr = String(displayValue ?? '')
     const valueDsp = valueStr.slice(0, item?.maxLength ?? options?.maxLength ?? 32767)
     const isTrimmed = item?.maxLength === 0 || valueStr.length > valueDsp.length
-    const chipProps = OvFieldFormat(valueStr, item?.format)
+    const chipProps = OvFieldFormat(format.bytes ? value : valueStr, item?.format)
 
     // Apply template replacement to icon if it contains placeholders
     if (chipProps.icon && typeof chipProps.icon === 'string') {

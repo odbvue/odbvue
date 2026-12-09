@@ -31,6 +31,28 @@ const loadUpSql = async () => {
 }
 
 describe('app-owned ORDS migrations', () => {
+  it('exposes admin-only paged usage without credentials or full file scans', async () => {
+    const { adminPackage } = await migrations['00000000000003-admin']()
+    const endpoint = compileApplicationEndpoints(adminPackage.application())
+      .find((item) => item.effectivePattern === 'storage/endpoints')!
+      .toNode()
+    expect(endpoint.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    expect(endpoint.source).toContain("'nextCursor' VALUE")
+    const sql = adminPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE list_storage_endpoints', sql.indexOf('PACKAGE BODY'))
+    const list = sql.slice(start, sql.indexOf('END list_storage_endpoints;', start))
+    expect(list).toContain('FROM odb_storage_usage u')
+    expect(list).toContain('LEFT JOIN odb_storage_s3_endpoints e ON e.id = u.s3_endpoint_id')
+    expect(list).toContain('SELECT u.id, u.backend, u.file_count, u.total_bytes, e.endpoint')
+    expect(list).toContain('INSTR(LOWER(name), LOWER(TRIM(p_search)))')
+    expect(list).toMatch(/ORDER BY [\w.]*id ASC FETCH FIRST NVL\(p_limit, 25\) \+ 1 ROWS ONLY/)
+    expect(list).not.toContain('odb_storage_files')
+    expect(list).not.toContain('access_key')
+    expect(list).not.toContain('secret_key')
+    const doc = generateApplicationOpenApi(adminPackage.application())
+    expect(doc.paths).toHaveProperty('/admin/storage/endpoints')
+  })
+
   it('exposes admin-only paged storage metadata and history without file bytes or worker secrets', async () => {
     const { adminPackage, migration } = await migrations['00000000000003-admin']()
     const endpoints = compileApplicationEndpoints(adminPackage.application()).filter((endpoint) =>
@@ -413,6 +435,7 @@ describe('app-owned ORDS migrations', () => {
       'GET',
       'GET',
       'GET',
+      'GET',
       'PUT',
       'GET',
       'GET',
@@ -431,7 +454,7 @@ describe('app-owned ORDS migrations', () => {
     expect(new Set(endpoints.map((endpoint) => endpoint.toNode().module))).toEqual(
       new Set(['admin']),
     )
-    for (const endpoint of endpoints.slice(6, 9)) {
+    for (const endpoint of endpoints.slice(7, 10)) {
       const node = endpoint.toNode()
       expect(node.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
       const columns = node.params.find((param) => param.resultColumns?.length)?.resultColumns
@@ -470,6 +493,7 @@ describe('app-owned ORDS migrations', () => {
       '/admin/emails/{id}',
       '/admin/storage',
       '/admin/users/{id}/storage',
+      '/admin/storage/endpoints',
       '/admin/storage/{id}',
       '/admin/users',
       '/admin/users/{id}',
@@ -656,7 +680,7 @@ describe('app-owned ORDS migrations', () => {
     const [catalog, grants, available, mutation] = compileApplicationEndpoints(
       adminPackage.application(),
     )
-      .slice(9)
+      .slice(10)
       .map((endpoint) => endpoint.toNode())
     for (const node of [catalog, grants, available, mutation]) {
       expect(node?.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")

@@ -15,6 +15,85 @@ function mountView(options: OvViewOptions, data = {}) {
 }
 
 describe('VOvView', () => {
+  it.each([
+    [0, '0 B'],
+    [999, '999 B'],
+    [1000, '1 KB'],
+    [1536, '1.54 KB'],
+    [1000 ** 2, '1 MB'],
+    [1000 ** 3, '1 GB'],
+    [1000 ** 4, '1 TB'],
+  ])('formats %s bytes without changing the source value', (bytes, expected) => {
+    const data = { size: bytes }
+    const wrapper = mountView(
+      { locale: 'en', items: [{ name: 'size', format: { bytes: true } }] },
+      data,
+    )
+    try {
+      expect(wrapper.text()).toBe(expected)
+      expect(data.size).toBe(bytes)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('uses the selected locale for byte fractions and leaves missing values empty', () => {
+    const wrapper = mountView(
+      {
+        locale: 'de',
+        items: [
+          { name: 'size', format: { bytes: true } },
+          { name: 'missing', format: { bytes: true } },
+        ],
+      },
+      { size: 1250 },
+    )
+    try {
+      expect(wrapper.text()).toBe('1,25 KB')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([-1, Infinity, NaN])('logs invalid byte sizes and keeps %s visible', (size) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mountView({ items: [{ name: 'size', format: { bytes: true } }] }, { size })
+    try {
+      expect(wrapper.text()).toBe(String(size))
+      expect(warn).toHaveBeenCalledWith('Unable to format invalid byte size', size)
+    } finally {
+      wrapper.unmount()
+      warn.mockRestore()
+    }
+  })
+
+  it.each<[number, string]>([
+    [0, '0'],
+    [1500, '1.5 KB'],
+  ])('applies byte formatting only for a matching rule (%s)', (size, expected) => {
+    const wrapper = mountView(
+      {
+        locale: 'en',
+        items: [
+          {
+            name: 'size',
+            format: [
+              { rules: { type: 'greater-than', params: 1000 }, bytes: true, color: 'warning' },
+              {},
+            ],
+          },
+        ],
+      },
+      { size },
+    )
+    try {
+      expect(wrapper.text()).toBe(expected)
+      expect(wrapper.find('.text-warning').exists()).toBe(size > 1000)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('leaves background content visible and gives the open form ownership of save feedback', async () => {
     const wrapper = mountView(
       {

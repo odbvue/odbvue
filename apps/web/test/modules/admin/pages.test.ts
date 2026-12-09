@@ -824,7 +824,7 @@ describe('admin page metadata', () => {
       })
       expect(complete).toHaveBeenCalledExactlyOnceWith(page)
       const options: OvTableOptions = component.props('options')
-      expect(options.search?.placeholder).toBe('Filename or owner ID')
+      expect(options.search?.placeholder).toBe('admin.searchStorage')
       expect(options.columns.map((column) => column.name)).toEqual([
         'ownerId',
         'fileName',
@@ -902,6 +902,77 @@ describe('admin page metadata', () => {
       expect(emit).toHaveBeenCalledWith('details', 'admin.storageOwnerId', user.id)
     })
 
+    it('preserves the storage tab in the URL and forwards endpoint pages unchanged', async () => {
+      const { wrapper, router } = await setup('storage')
+      await router.push({ path: '/admin/storage', query: { keep: 'yes' }, hash: '#usage' })
+      await flushPromises()
+      const endpointsTab = wrapper
+        .findAll('[role="tab"]')
+        .find((tab) => tab.text() === 'Endpoints')!
+      await endpointsTab.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ keep: 'yes', tab: 'endpoints' })
+      expect(router.currentRoute.value.hash).toBe('#usage')
+      expect(wrapper.findComponent(tabs).props('modelValue')).toBe('endpoints')
+      const endpointTable = wrapper.findComponent(table)
+      const options: OvTableOptions = endpointTable.props('options')
+      expect(options.stateKey).toBe('admin.storage.endpoints')
+      expect(options.search?.placeholder).toBe('admin.searchStorageEndpoints')
+      expect(options.columns).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'fileCount' }),
+          expect.objectContaining({ name: 'totalBytes', format: { bytes: true } }),
+        ]),
+      )
+      const page = {
+        items: [{ id: 'DB', backend: 'DB', fileCount: 2, totalBytes: 1500 }],
+        nextCursor: 'opaque-next',
+      }
+      get.mockResolvedValueOnce({ data: page, error: null, status: 200, headers: null })
+      const complete = vi.fn<OvTableFetchRequest['complete']>()
+      const { signal } = new AbortController()
+      endpointTable.vm.$emit('fetch', {
+        cursor: 'opaque',
+        limit: 5,
+        search: ' bucket ',
+        signal,
+        complete,
+      })
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith('/admin/storage/endpoints', {
+        query: { cursor: 'opaque', limit: 5, search: 'bucket' },
+        signal,
+      })
+      expect(complete).toHaveBeenCalledExactlyOnceWith(page)
+      await router.push('/admin/users')
+      await router.push('/admin/storage?tab=endpoints')
+      await flushPromises()
+      expect(wrapper.findComponent(tabs).props('modelValue')).toBe('endpoints')
+      await wrapper
+        .findAll('[role="tab"]')
+        .find((tab) => tab.text() === 'Files')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.findComponent(table).props('options').stateKey).toBe('admin.storage')
+      expect(wrapper.findComponent(table).props('title')).toBeUndefined()
+    })
+
+    it('reports endpoint fetch failures without returning a successful empty page', async () => {
+      const { wrapper, router } = await setup('storage')
+      await router.push('/admin/storage?tab=endpoints')
+      await flushPromises()
+      const complete = vi.fn<OvTableFetchRequest['complete']>()
+      const { signal } = new AbortController()
+      get.mockResolvedValueOnce(failure(500))
+      wrapper.findComponent(table).vm.$emit('fetch', { limit: 5, signal, complete })
+      await flushPromises()
+      expect(complete).toHaveBeenCalledExactlyOnceWith()
+      expect(ui.notification.value).toMatchObject({
+        type: 'error',
+        message: 'admin.loadStorageEndpointsError',
+      })
+    })
+
     it('lists only the selected user’s files from the user storage tab', async () => {
       const { wrapper } = await setup('user-storage')
       expect(wrapper.findComponent(tabs).props('modelValue')).toBe('storage')
@@ -909,6 +980,7 @@ describe('admin page metadata', () => {
       const component = wrapper.findComponent(table)
       const options: OvTableOptions = component.props('options')
       expect(options.stateKey).toBe(`admin.users.${user.id}.storage`)
+      expect(options.search?.placeholder).toBe('admin.searchUserStorage')
       expect(component.props('title')).toBeUndefined()
       expect(options.columns.map((column) => column.name)).toEqual([
         'fileName',

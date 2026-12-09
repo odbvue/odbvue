@@ -6,7 +6,13 @@ import { odbSettings } from '../settings/settings.js'
 import { settingsStore } from '../settings/tables.js'
 import { settingsEncryption } from '../settings/encryption.js'
 import { MAX_FILE_BYTES, PACKAGE_NAME } from './constants.js'
-import { storageFiles, storageRefs, storageS3Endpoints, storageTransfers } from './tables.js'
+import {
+  storageFiles,
+  storageRefs,
+  storageS3Endpoints,
+  storageTransfers,
+  storageUsage,
+} from './tables.js'
 import { storageTypes } from './types.js'
 import { defineStorageS3 } from './s3.js'
 
@@ -16,6 +22,49 @@ const CLAIM_RECOVERY_SECONDS = 21600
 export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
   const s3 = defineStorageS3(pkg)
   const { encrypt, decrypt } = settingsEncryption(pkg, 'odb-storage-s3')
+
+  const accountFile = pkg.privateProc('account_file', (proc) => {
+    const { id, delta } = proc.parameters({
+      in: { id: storageFiles.id, delta: odbType.number() },
+    })
+    proc.body((body) => {
+      const { backend, s3EndpointId, fileSize } = body.variables({
+        backend: storageFiles.backend,
+        s3EndpointId: storageFiles.s3EndpointId,
+        fileSize: storageFiles.fileSize,
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(storageFiles)
+          .select([storageFiles.backend, storageFiles.s3EndpointId, storageFiles.fileSize])
+          .into(backend, s3EndpointId, fileSize)
+          .where(cond.eq(storageFiles.id, id))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(storageUsage)
+          .set({
+            fileCount: plsqlExpr.add(storageUsage.fileCount, delta),
+            totalBytes: plsqlExpr.add(storageUsage.totalBytes, plsqlExpr.multiply(fileSize, delta)),
+          })
+          .where(
+            cond.eq(
+              storageUsage.id,
+              odbOracle.caseWhen(
+                cond.eq(backend, 'DB'),
+                odbLiteral('DB'),
+                odbOracle.trim(s3EndpointId),
+                'VARCHAR2',
+              ),
+            ),
+          ),
+      )
+      body.ifThen(cond.eq(new PlsqlExpression('NUMBER', 'SQL%ROWCOUNT'), 0), (missing) =>
+        missing.raiseApplicationError(-20000, odbLiteral('STORAGE_USAGE_MISSING')),
+      )
+    })
+  })
 
   const retryDelay = (attempts: PlsqlExpression<'number'>) =>
     odbOracle.caseWhen(
@@ -249,7 +298,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       )
       body.ifThen(
         cond.eq(isNew, true),
-        (insert) =>
+        (insert) => {
           insert.insertInto(storageS3Endpoints, {
             id,
             endpointName: params.name,
@@ -259,7 +308,9 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             prefix,
             accessKey: encryptedAccessKey,
             secretKey: encryptedSecretKey,
-          }),
+          })
+          insert.insertInto(storageUsage, { id, backend: 'S3', s3EndpointId: id })
+        },
         (rotate) =>
           rotate.query(
             odbQuery()
@@ -418,6 +469,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         hotUntil,
         meta: odbOracle.nvl(meta, odbLiteral('{}')),
       })
+      body.call(accountFile.invoke(id, odbLiteral(1)))
       body.insertInto(storageTransfers, {
         storageId: id,
         sourceBackend: 'DB',
@@ -1007,6 +1059,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                 remove.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), false), (lost) =>
                   lost.raiseApplicationError(-20006, odbLiteral('STORAGE_TRANSFER_CLAIM_LOST')),
                 )
+                remove.call(accountFile.invoke(storageId, odbLiteral(-1)))
                 remove.query(
                   odbQuery().deleteFrom(storageFiles).where(cond.eq(storageFiles.id, storageId)),
                 )
@@ -1157,6 +1210,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                           odbLiteral('STORAGE_TRANSFER_CLAIM_LOST'),
                         ),
                     )
+                    migrate.call(accountFile.invoke(storageId, odbLiteral(-1)))
                     migrate.query(
                       odbQuery()
                         .updateTable(storageFiles)
@@ -1176,6 +1230,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         })
                         .where(cond.eq(storageFiles.id, storageId)),
                     )
+                    migrate.call(accountFile.invoke(storageId, odbLiteral(1)))
                     migrate.query(
                       odbQuery()
                         .selectFrom(storageFiles)
@@ -1526,7 +1581,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                 })
               })
             },
-            (localOnly) =>
+            (localOnly) => {
+              localOnly.call(accountFile.invoke(id, odbLiteral(-1)))
               localOnly.query(
                 odbQuery()
                   .deleteFrom(storageFiles)
@@ -1536,7 +1592,8 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                       cond.eq(storageFiles.ownerId, ownerId),
                     ]),
                   ),
-              ),
+              )
+            },
           )
         },
       )
@@ -1905,6 +1962,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
         work.ifThen(cond.eq(lockClaim.invoke(transferId, claimToken), false), (lost) =>
           lost.raiseApplicationError(-20006, odbLiteral('STORAGE_TRANSFER_CLAIM_LOST')),
         )
+        work.call(accountFile.invoke(storageId, odbLiteral(-1)))
         work.query(
           odbQuery()
             .updateTable(storageFiles)
@@ -1923,6 +1981,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             })
             .where(cond.eq(storageFiles.id, storageId)),
         )
+        work.call(accountFile.invoke(storageId, odbLiteral(1)))
         work.query(
           odbQuery()
             .selectFrom(storageFiles)

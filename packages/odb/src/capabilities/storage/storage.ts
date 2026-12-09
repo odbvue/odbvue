@@ -4,7 +4,13 @@ import { odbBlock } from '../../schema/package.js'
 import { odbScheduler } from '../scheduler/index.js'
 import { MAX_FILE_BYTES } from './constants.js'
 import { odbStoragePackage } from './package.js'
-import { storageFiles, storageRefs, storageS3Endpoints, storageTransfers } from './tables.js'
+import {
+  storageFiles,
+  storageRefs,
+  storageS3Endpoints,
+  storageTransfers,
+  storageUsage,
+} from './tables.js'
 import { storageTypes } from './types.js'
 
 const seededTransferJob = odbScheduler.seed({
@@ -31,6 +37,8 @@ export const odbStorage = {
   toSQLUp(options: { schema?: string } = {}): string {
     return [
       storageS3Endpoints.toSQLUp(options),
+      storageUsage.toSQLUp(options),
+      `INSERT INTO ${qualify('odb_storage_usage', options.schema?.toUpperCase())} (id, backend) VALUES ('DB', 'DB');`,
       storageFiles.toSQLUp(options),
       storageRefs.toSQLUp(options),
       storageTransfers.toSQLUp(options),
@@ -43,6 +51,7 @@ export const odbStorage = {
       storageTransfers.toSQLDown(options),
       storageRefs.toSQLDown(options),
       storageFiles.toSQLDown(options),
+      storageUsage.toSQLDown(options),
       storageS3Endpoints.toSQLDown(options),
     ].join('\n')
   },

@@ -1,6 +1,6 @@
 # Storage
 
-Storage writes new files to Oracle as BLOBs and can move eligible files to an S3-compatible object store. `odbStorage` installs the S3 endpoint, file, reference, and transfer tables plus the `odb_storage` PL/SQL package. Transfer work runs in Oracle through `odbScheduler`, `UTL_HTTP`, and the existing network ACL capability; no external worker or cloud principal is used.
+Storage writes new files to Oracle as BLOBs and can move eligible files to an S3-compatible object store. `odbStorage` installs the S3 endpoint, usage, file, reference, and transfer tables plus the `odb_storage` PL/SQL package. Transfer work runs in Oracle through `odbScheduler`, `UTL_HTTP`, and the existing network ACL capability; no external worker or cloud principal is used.
 
 The capability does not define ORDS routes, authenticate callers, or emit HTTP headers. An application package owns those responsibilities.
 
@@ -38,6 +38,24 @@ Binary uploads use the native ORDS BLOB body binding; they do not require `odbLo
 | `created_at`      | `TIMESTAMP(6)`             | Database-generated creation timestamp.                                 |
 
 The table has a primary key on `id`, an index on `(owner_id, id)`, and a check limiting file size to 10 MiB. `odb_storage_refs` protects files used by other entities; `odb_storage_transfers` records durable move and delete attempts. The list operation includes `backend` (`DB` or `S3`), does not select file content, and hides files queued for deletion. The sandbox storage page shows this location; a file remains on `DB` until its transfer has been verified.
+
+## Usage accounting
+
+`odb_storage_usage` stores `file_count` and `total_bytes` in one `DB` row and
+one row per S3 endpoint (keyed by its endpoint ID). New endpoints start at zero.
+The storage package updates totals atomically with file writes, confirmed moves,
+reconciliation, and final deletions. Failed or rolled-back work does not change
+totals. Migrating or uncertain files remain counted in DB until a verified move;
+pending deletions remain counted at their current backend until removed.
+
+These are managed file payload bytes, not Oracle allocated space, bucket-wide
+usage, or temporary duplicate copies. Use the storage package for mutations:
+direct SQL changes to files or usage bypass accounting.
+
+Admin Storage has URL-persistent **Files** and **Endpoints** tabs. Endpoints
+includes the database and zero-usage S3 locations, with file counts and byte
+totals. Tables use the shared `format: { bytes: true }` display option (decimal
+KB/MB/GB, up to two locale-aware fractional digits); the API retains raw bytes.
 
 ## S3-compatible configuration
 

@@ -80,7 +80,15 @@ None.
 - `actionAlign`: alignment for the action row.
 - `maxLength`: default truncation limit.
 - `t`: optional translation function used by nested action formatting.
-- `locale`: optional locale override for date/time formatting; defaults to the current i18n locale.
+- `locale`: optional locale override for date/time and byte-size formatting; defaults to the current i18n locale.
+
+### Byte Sizes
+
+Use `{ name: 'fileSize', format: { bytes: true } }` for numeric byte values.
+Views and tables display decimal units (1 KB = 1,000 bytes), automatically
+choosing B, KB, MB, GB and larger units with up to two locale-aware fractional
+digits. API values remain unchanged. Missing values stay empty; negative or
+non-finite numbers are logged and remain visible.
 
 ### Dates and Timestamps
 
