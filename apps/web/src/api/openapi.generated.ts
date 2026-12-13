@@ -1049,6 +1049,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the most recent asynchronously collected statistics */
+        get: operations["admin_read_statistics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1567,6 +1584,31 @@ export interface components {
         };
         AdminRunJobResponse: {
             auditRecorded: number;
+        };
+        AdminReadStatisticsItemsItem: {
+            metric: string;
+            /** Format: date-time */
+            sampledAt: string;
+            minuteCount: number;
+            hourCount: number;
+            dayCount: number;
+            weekCount: number;
+            monthCount: number;
+            yearCount: number;
+            period: string;
+            bucket0: number;
+            bucket1: number;
+            bucket2: number;
+            bucket3: number;
+            bucket4: number;
+            bucket5: number;
+            bucket6: number;
+            bucket7: number;
+            bucket8: number;
+            bucket9: number;
+        };
+        AdminReadStatisticsResponse: {
+            items: components["schemas"]["AdminReadStatisticsItemsItem"][];
         };
     };
     responses: never;
@@ -4926,6 +4968,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminRunJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Insufficient authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+        };
+    };
+    admin_read_statistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminReadStatisticsResponse"];
                 };
             };
             /** @description Authentication required */

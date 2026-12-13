@@ -18,6 +18,7 @@ import {
   defineService,
   odbEnv,
   odbAuth,
+  odbBlock,
   odbDbmsLob,
   odbOracle,
   odbLiteral,
@@ -29,6 +30,7 @@ import {
   odbTable,
   odbType,
   plsqlExpr,
+  plsqlCall,
   PlsqlExpression,
   resultField,
   settingsStore,
@@ -128,7 +130,158 @@ const schedulerRuns = odbTable('user_scheduler_job_run_details', (t) => ({
   output: t.string(4000),
 }))
 
+const adminStatistics = odbTable('app_admin_statistics', (t) => ({
+  metric: t.string(16).primaryKey(),
+  sampledAt: t.timestamp().notNull(),
+  minuteCount: t.number().notNull(),
+  hourCount: t.number().notNull(),
+  dayCount: t.number().notNull(),
+  weekCount: t.number().notNull(),
+  monthCount: t.number().notNull(),
+  yearCount: t.number().notNull(),
+}))
+
+const adminStatisticTrends = odbTable('app_admin_statistic_trends', (t) => ({
+  metric: t.string(16).primaryKey(),
+  period: t.string(16).primaryKey(),
+  bucket0: t.number().notNull(),
+  bucket1: t.number().notNull(),
+  bucket2: t.number().notNull(),
+  bucket3: t.number().notNull(),
+  bucket4: t.number().notNull(),
+  bucket5: t.number().notNull(),
+  bucket6: t.number().notNull(),
+  bucket7: t.number().notNull(),
+  bucket8: t.number().notNull(),
+  bucket9: t.number().notNull(),
+}))
+
 export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin', (pkg) => {
+  pkg.proc('collect_statistics', {}, ({ body }) => {
+    const { sampledAt, minute, hour, day, week, month, year } = body.variables({
+      sampledAt: odbType.timestamp(),
+      minute: odbType.number(),
+      hour: odbType.number(),
+      day: odbType.number(),
+      week: odbType.number(),
+      month: odbType.number(),
+      year: odbType.number(),
+    })
+    const buckets = body.variables({
+      bucket0: odbType.number(),
+      bucket1: odbType.number(),
+      bucket2: odbType.number(),
+      bucket3: odbType.number(),
+      bucket4: odbType.number(),
+      bucket5: odbType.number(),
+      bucket6: odbType.number(),
+      bucket7: odbType.number(),
+      bucket8: odbType.number(),
+      bucket9: odbType.number(),
+    })
+    body.set(sampledAt, odbOracle.utcNow())
+    body.query(odbQuery().deleteFrom(adminStatistics))
+    body.query(odbQuery().deleteFrom(adminStatisticTrends))
+    const sources = [
+      { metric: 'users', table: authUsers, time: authUsers.createdAt, filter: undefined },
+      { metric: 'sessions', table: authSessions, time: authSessions.createdAt, filter: undefined },
+      {
+        metric: 'errors',
+        table: auditLogs,
+        time: auditLogs.eventTimestamp,
+        filter: cond.eq(auditLogs.severityText, 'ERROR'),
+      },
+      { metric: 'emails', table: emails, time: emails.created, filter: undefined },
+      {
+        metric: 'jobs',
+        table: schedulerRuns,
+        time: plsqlExpr.call('TIMESTAMP', 'SYS_EXTRACT_UTC', schedulerRuns.actualStartDate),
+        filter: cond.eq(schedulerRuns.status, 'FAILED'),
+      },
+    ]
+    for (const source of sources) {
+      const time = source.time.toSQL()
+      const counts = [60, 3600, 86400, 604800, 2592000, 31536000].map(
+        (seconds) =>
+          new PlsqlExpression(
+            'NUMBER',
+            `COUNT(CASE WHEN ${time} >= ${sampledAt.toSQL()} - NUMTODSINTERVAL(${seconds}, 'SECOND') THEN 1 END)`,
+          ),
+      )
+      const query = odbQuery()
+        .selectFrom(source.table)
+        .select(counts)
+        .into(minute, hour, day, week, month, year)
+        .where(
+          cond.and([
+            cond.gte(
+              source.time,
+              new PlsqlExpression(
+                'TIMESTAMP',
+                `${sampledAt.toSQL()} - NUMTODSINTERVAL(365, 'DAY')`,
+              ),
+            ),
+            cond.lte(source.time, sampledAt),
+            ...(source.filter ? [source.filter] : []),
+          ]),
+        )
+      body.query(query)
+      body.insertInto(adminStatistics, {
+        metric: odbLiteral(source.metric),
+        sampledAt,
+        minuteCount: minute,
+        hourCount: hour,
+        dayCount: day,
+        weekCount: week,
+        monthCount: month,
+        yearCount: year,
+      })
+      for (const [period, seconds] of [
+        ['quarterHour', 900],
+        ['hour', 3600],
+        ['day', 86400],
+        ['week', 604800],
+        ['month', 2592000],
+        ['quarter', 7776000],
+        ['year', 31536000],
+      ] as const) {
+        const bucketCounts = Array.from({ length: 10 }, (_, index) => {
+          const start = `${sampledAt.toSQL()} - NUMTODSINTERVAL(${seconds * (10 - index)}, 'SECOND')`
+          const end = `${sampledAt.toSQL()} - NUMTODSINTERVAL(${seconds * (9 - index)}, 'SECOND')`
+          return new PlsqlExpression(
+            'NUMBER',
+            `COUNT(CASE WHEN ${time} >= ${start} AND ${time} < ${end} THEN 1 END)`,
+          )
+        })
+        body.query(
+          odbQuery()
+            .selectFrom(source.table)
+            .select(bucketCounts)
+            .into(...Object.values(buckets))
+            .where(
+              cond.and([
+                cond.gte(
+                  source.time,
+                  new PlsqlExpression(
+                    'TIMESTAMP',
+                    `${sampledAt.toSQL()} - NUMTODSINTERVAL(${seconds * 10}, 'SECOND')`,
+                  ),
+                ),
+                cond.lt(source.time, sampledAt),
+                ...(source.filter ? [source.filter] : []),
+              ]),
+            ),
+        )
+        body.insertInto(adminStatisticTrends, {
+          metric: odbLiteral(source.metric),
+          period: odbLiteral(period),
+          ...buckets,
+        })
+      }
+    }
+    body.commit()
+  })
+
   const listEmailParameters = {
     in: {
       ...searchPageInputs,
@@ -1608,9 +1761,75 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       response: { auditRecorded: operation.parameters.auditRecorded },
     })
   }
+  const statistics = pkg.proc(
+    'read_statistics',
+    { out: { items: odbType.resultset() } },
+    ({ params: { items }, body }) => {
+      const summary = adminStatistics.as('s')
+      const trend = adminStatisticTrends.as('t')
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(summary)
+          .join(trend, cond.eq(trend.metric, summary.metric))
+          .selectAs(summary.metric, adminStatistics.metric)
+          .selectAs(summary.sampledAt, adminStatistics.sampledAt)
+          .selectAs(summary.minuteCount, adminStatistics.minuteCount)
+          .selectAs(summary.hourCount, adminStatistics.hourCount)
+          .selectAs(summary.dayCount, adminStatistics.dayCount)
+          .selectAs(summary.weekCount, adminStatistics.weekCount)
+          .selectAs(summary.monthCount, adminStatistics.monthCount)
+          .selectAs(summary.yearCount, adminStatistics.yearCount)
+          .selectAs(trend.period, adminStatisticTrends.period)
+          .selectAs(trend.bucket0, adminStatisticTrends.bucket0)
+          .selectAs(trend.bucket1, adminStatisticTrends.bucket1)
+          .selectAs(trend.bucket2, adminStatisticTrends.bucket2)
+          .selectAs(trend.bucket3, adminStatisticTrends.bucket3)
+          .selectAs(trend.bucket4, adminStatisticTrends.bucket4)
+          .selectAs(trend.bucket5, adminStatisticTrends.bucket5)
+          .selectAs(trend.bucket6, adminStatisticTrends.bucket6)
+          .selectAs(trend.bucket7, adminStatisticTrends.bucket7)
+          .selectAs(trend.bucket8, adminStatisticTrends.bucket8)
+          .selectAs(trend.bucket9, adminStatisticTrends.bucket9)
+          .orderBy(summary.metric)
+          .orderBy(trend.period),
+      )
+    },
+  )
+  defineService(statistics, {
+    auth: { roles: ['admin'] },
+    module: 'admin',
+    basePath: '/admin',
+    method: 'GET',
+    path: '/statistics',
+    summary: 'Read the most recent asynchronously collected statistics',
+    response: { items: statistics.parameters.items },
+  })
+
   return {}
 })
 
 export const migration = defineMigration('00000000000003_admin', {
   schema: odbEnv.schemaUsername,
-}).install(adminPackage)
+})
+  .install(adminStatistics)
+  .install(adminStatisticTrends)
+  .install(adminPackage)
+  .install(
+    odbScheduler.seed({
+      name: 'ADMIN_STATISTICS_JOB',
+      action: 'PCK_ADMIN.COLLECT_STATISTICS',
+      schedule: 'FREQ=MINUTELY;INTERVAL=5',
+      description: 'Collect admin dashboard statistics',
+    }),
+  )
+  .upRaw(
+    odbBlock((body) =>
+      body.call(
+        plsqlCall(
+          `${odbEnv.schemaUsername}.odb_scheduler.enable_job`,
+          odbLiteral('ADMIN_STATISTICS_JOB'),
+        ),
+      ),
+    ),
+  )

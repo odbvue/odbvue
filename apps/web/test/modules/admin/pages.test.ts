@@ -278,7 +278,9 @@ beforeEach(() => {
   vi.stubGlobal('definePage', vi.fn<() => void>())
   get.mockReset()
   post.mockReset()
-  get.mockImplementation(async () => result([{ ...user }]))
+  get.mockImplementation(async (path) =>
+    path === '/admin/statistics' ? result([]) : result([{ ...user }]),
+  )
   put.mockReset()
   putRole.mockReset()
   refetchTable.mockClear()
@@ -496,28 +498,249 @@ describe('admin settings', () => {
 
 describe('admin page metadata', () => {
   it.each([
+    ['en', messages, 'Trend period', '90 days', '15 minutes'],
+    ['de', de, 'Trendzeitraum', '90 Tage', '15 Minuten'],
+    ['fr', fr, 'Période de tendance', '90 jours', '15 minutes'],
+  ] as const)(
+    'translates the trend control in %s',
+    (locale, translations, label, quarter, minutes) => {
+      const localI18n = createI18n({ legacy: false, locale, messages: { [locale]: translations } })
+      expect(localI18n.global.t('admin.statisticsPeriod')).toBe(label)
+      expect(localI18n.global.t('admin.statisticsQuarter')).toBe(quarter)
+      expect(localI18n.global.t('admin.statisticsFifteenMinutes')).toBe(minutes)
+      expect(localI18n.global.t('admin.statisticsMetricLabel')).not.toBe(
+        'admin.statisticsMetricLabel',
+      )
+    },
+  )
+
+  it('switches historical periods and metrics without reloading statistics', async () => {
+    const row = {
+      sampledAt: '2026-01-01T10:00:00Z',
+      minuteCount: 1,
+      hourCount: 2,
+      dayCount: 3,
+      weekCount: 4,
+      monthCount: 5,
+      yearCount: 6,
+      bucket0: 0,
+      bucket1: 1,
+      bucket2: 2,
+      bucket3: 3,
+      bucket4: 4,
+      bucket5: 5,
+      bucket6: 6,
+      bucket7: 7,
+      bucket8: 8,
+      bucket9: 9,
+    }
+    get.mockResolvedValueOnce({
+      ...result([]),
+      data: {
+        items: [
+          { ...row, metric: 'errors', period: 'year' },
+          { ...row, metric: 'errors', period: 'week' },
+          { ...row, metric: 'users', period: 'year', yearCount: 12 },
+          { ...row, metric: 'users', period: 'week', bucket9: 12 },
+          { ...row, metric: 'users', period: 'day', bucket9: 7 },
+          { ...row, metric: 'users', period: 'quarterHour', bucket9: 15 },
+          { ...row, metric: 'users', period: 'quarter', bucket9: 21 },
+          { ...row, metric: 'sessions', period: 'year' },
+          { ...row, metric: 'sessions', period: 'week', bucket9: 8 },
+        ],
+      },
+    })
+    const chart = defineComponent({
+      name: 'VOvChart',
+      props: ['chartData', 'chartOptions'],
+      template: '<div />',
+    })
+    const column = defineComponent({
+      name: 'VCol',
+      props: ['cols', 'lg'],
+      template: '<div><slot /></div>',
+    })
+    const wrapper = mount(Admin, {
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en: messages } })],
+        stubs: {
+          VContainer: container,
+          VRow: container,
+          VCol: column,
+          VCard: {
+            props: ['to', 'title', 'text'],
+            template:
+              '<component :is="to ? \'a\' : \'div\'" :href="to">{{ title }} {{ text }}<slot /></component>',
+          },
+          VCardText: container,
+          VCardActions: container,
+          VCardTitle: container,
+          VCardSubtitle: container,
+          VSpacer: container,
+          VBtnToggle: {
+            props: ['modelValue'],
+            template: '<div><slot /></div>',
+          },
+          VBtn: {
+            props: ['value', 'to', 'disabled'],
+            emits: ['click'],
+            template: `<a v-if="to" :href="to"><slot /></a>
+              <button v-else :disabled="disabled" @click="value ? $parent.$emit('update:modelValue', value) : $emit('click')"><slot /></button>`,
+          },
+          VOvChart: chart,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findComponent(column).props()).toMatchObject({ cols: '12', lg: '6' })
+    expect(get).toHaveBeenCalledWith('/admin/statistics')
+    expect(wrapper.text()).toContain('Audit errors')
+    expect(wrapper.text()).toContain('New users')
+    expect(wrapper.text()).not.toContain('Ten consecutive periods')
+    expect(wrapper.text()).not.toContain('Counts from retained records')
+    expect(wrapper.find('ul').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Trend period"]').exists()).toBe(true)
+    const graph = wrapper.findComponent(chart)
+    expect(graph.props('chartData').datasets[0].data).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(graph.props('chartData').labels[0]).toBe('Oct 23, 2025')
+    expect(graph.props('chartData').labels[9]).toBe('Dec 25, 2025')
+    const metric = wrapper.get('[role="group"][aria-label="Metric"]')
+    const users = metric.findAll('button').find((button) => button.text() === 'New users')!
+    const sessions = metric.findAll('button').find((button) => button.text() === 'New sessions')!
+    await users.trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(12)
+    expect(users.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('a[href="/admin/users"]').text()).not.toContain('New users')
+    expect(wrapper.text()).not.toContain('12 · 365 days')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '15 minutes')!
+      .trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(15)
+    const timeLabel = new Intl.DateTimeFormat('en', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    expect(graph.props('chartData').labels[0]).toBe(
+      timeLabel.format(new Date('2026-01-01T07:30:00Z')),
+    )
+    expect(graph.props('chartData').labels[9]).toBe(
+      timeLabel.format(new Date('2026-01-01T09:45:00Z')),
+    )
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '7 days')!
+      .trigger('click')
+    await sessions.trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(8)
+    expect(users.attributes('aria-pressed')).toBe('false')
+    await users.trigger('click')
+    for (const path of ['users', 'audit', 'jobs', 'emails', 'roles', 'settings', 'storage']) {
+      expect(wrapper.findAll(`a[href="/admin/${path}"]`)).toHaveLength(1)
+    }
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '1 day')!
+      .trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(7)
+    expect(graph.props('chartData').labels[9]).toBe('Dec 31, 2025')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '90 days')!
+      .trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(21)
+    expect(graph.props('chartData').labels[9]).toBe('Oct 3, 2025')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '7 days')!
+      .trigger('click')
+    expect(graph.props('chartData').datasets[0].data[9]).toBe(12)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('distinguishes an empty snapshot from a failed request', async () => {
+    const mountDashboard = () =>
+      mount(Admin, {
+        global: {
+          plugins: [createI18n({ legacy: false, locale: 'en', messages: { en: messages } })],
+          stubs: {
+            VContainer: container,
+            VRow: container,
+            VCol: container,
+            VCard: {
+              props: ['to'],
+              template: '<div><a v-if="to" :href="to" /><slot /></div>',
+            },
+            VCardText: container,
+            VCardActions: container,
+            VCardTitle: container,
+            VCardSubtitle: container,
+            VSpacer: container,
+            VBtnToggle: container,
+            VBtn: {
+              props: ['to', 'disabled'],
+              template:
+                '<a v-if="to" :href="to"><slot /></a><button v-else :disabled="disabled"><slot /></button>',
+            },
+            VOvChart: true,
+          },
+        },
+      })
+    const empty = mountDashboard()
+    wrappers.push(empty)
+    await flushPromises()
+    expect(empty.text()).toContain(messages['admin.statisticsEmpty'])
+    expect(empty.find('[role="group"][aria-label="Metric"]').exists()).toBe(false)
+    for (const path of ['users', 'audit', 'jobs', 'emails', 'roles', 'settings', 'storage']) {
+      expect(empty.findAll(`a[href="/admin/${path}"]`)).toHaveLength(1)
+    }
+
+    get.mockResolvedValueOnce(failure(500))
+    const failed = mountDashboard()
+    wrappers.push(failed)
+    await flushPromises()
+    expect(failed.text()).not.toContain(messages['admin.statisticsEmpty'])
+    expect(failed.find('a[href="/admin/users"]').exists()).toBe(true)
+    expect(ui.notification.value).toMatchObject({
+      type: 'error',
+      message: 'admin.statisticsLoadError',
+    })
+  })
+
+  it.each([
     ['en', messages],
     ['de', de],
     ['fr', fr],
-  ] as const)(
-    'shows a translated Jobs tile linking to the job list in %s',
-    (locale, translations) => {
-      const card = defineComponent({
-        props: ['to', 'title', 'text'],
-        template: '<a :href="to">{{ title }} {{ text }}</a>',
-      })
-      const wrapper = mount(Admin, {
-        global: {
-          plugins: [createI18n({ legacy: false, locale, messages: { [locale]: translations } })],
-          stubs: { VContainer: container, VRow: container, VCol: container, VCard: card },
+  ] as const)('shows a translated Jobs tile with its description in %s', (locale, translations) => {
+    const card = defineComponent({
+      props: ['to', 'title', 'text'],
+      template: '<div><a v-if="to" :href="to">{{ title }} {{ text }}</a><slot /></div>',
+    })
+    const localI18n = createI18n({ legacy: false, locale, messages: { [locale]: translations } })
+    const wrapper = mount(Admin, {
+      global: {
+        plugins: [localI18n],
+        stubs: {
+          VContainer: container,
+          VRow: container,
+          VCol: container,
+          VCard: card,
+          VCardText: container,
+          VCardActions: container,
+          VSpacer: container,
         },
-      })
-      wrappers.push(wrapper)
-      const tile = wrapper.get('a[href="/admin/jobs"]')
-      expect(tile.text()).toContain(translations['admin.jobs'])
-      expect(tile.text()).toContain(translations['admin.jobsDescription'])
-    },
-  )
+      },
+    })
+    wrappers.push(wrapper)
+    const tile = wrapper.get('a[href="/admin/jobs"]')
+    expect(tile.text()).toContain(translations['admin.jobs'])
+    expect(tile.text()).toContain(translations['admin.jobsDescription'])
+  })
 
   it.each([
     ['en', messages],

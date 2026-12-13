@@ -34,7 +34,7 @@ const options = computed<OvTableOptions>(() => ({
   stateKey: 'admin.users',
   itemsPerPage: 5,
   mobileItemsPerPage: 5,
-  search: { placeholder: t('admin.searchUsers') },
+  search: { placeholder: 'admin.searchUsers' },
   columns: [
     { name: 'username', label: 'admin.username' },
     { name: 'displayName', label: 'admin.displayName' },

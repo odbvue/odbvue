@@ -98,3 +98,20 @@ The database must have Scheduler enabled and sufficient job worker capacity.
 Review privileges and log retention for your deployment. Existing installations
 require an appropriate migration; editing bootstrap alone does not update them.
 See [Oracle DBMS_SCHEDULER](https://docs.oracle.com/en/database/oracle/oracle-database/19/arpls/DBMS_SCHEDULER.html).
+
+## Admin dashboard statistics
+
+The admin migration installs and enables `ADMIN_STATISTICS_JOB`, which collects a
+snapshot every five minutes. The admin-only dashboard endpoint reads this snapshot;
+it never runs the collection synchronously. An empty dashboard means no collection
+has succeeded yet. Check the job and its run history if the timestamp becomes stale.
+
+The chart shows ten consecutive, non-overlapping trailing periods ending at the
+last collection. Select a period of 15 minutes, one hour, one day, seven days,
+30 days, 90 days, or 365 days. Labels show each period's start in UTC; periods are fixed
+durations, not calendar months or years. Counts cover new users, new sessions,
+audit errors, created emails, and failed Scheduler runs. They reflect records still
+retained in the source tables and Scheduler history, not lifetime totals; missing
+or purged history cannot be reconstructed. A failed collection leaves the
+previous complete snapshot in place. Redeploying the migration enables the job
+again if an administrator had disabled it.

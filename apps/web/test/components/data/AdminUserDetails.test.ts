@@ -7,6 +7,7 @@ import type { HttpClient, HttpResponse } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import { i18n } from '@/capabilities/i18n'
 import UserDetails from '@/modules/admin/pages/users/[id].vue'
+import Users from '@/modules/admin/pages/users/index.vue'
 import UserAudit from '@/modules/admin/pages/users/[id]/audit.vue'
 import UserDetailsTab from '@/modules/admin/pages/users/[id]/index.vue'
 import UserPermissionsTab from '@/modules/admin/pages/users/[id]/permissions.vue'
@@ -14,6 +15,8 @@ import VOvForm from '@/components/forms/VOvForm.vue'
 import VOvView from '@/components/data/VOvView.vue'
 import VOvTable from '@/components/data/VOvTable.vue'
 import messages from '@/modules/admin/i18n/en.json'
+import de from '@/modules/admin/i18n/de.json'
+import fr from '@/modules/admin/i18n/fr.json'
 import sharedMessages from '@/app/i18n/en.json'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn<HttpClient['get']>() }))
@@ -35,6 +38,38 @@ beforeEach(() => {
 afterEach(() => {
   sessionStorage.clear()
   vi.unstubAllGlobals()
+})
+
+describe('admin users search', () => {
+  it('translates the search placeholder once and updates it when the locale changes', async () => {
+    get.mockReset()
+    get.mockResolvedValue({ data: { items: [] }, error: null, status: 200, headers: null })
+    const missing = vi.fn<(locale: string, key: string) => void>()
+    const localI18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      messages: { en: messages, de, fr },
+      missing,
+    })
+    const wrapper = mount(Users, {
+      global: { plugins: [localI18n], components: { VOvTable }, stubs: { VIcon: true } },
+    })
+    try {
+      for (const [locale, translations] of [
+        ['en', messages],
+        ['de', de],
+        ['fr', fr],
+      ] as const) {
+        localI18n.global.locale.value = locale
+        await flushPromises()
+        const placeholder = translations['admin.searchUsers']
+        expect(wrapper.get('input[placeholder]').attributes('placeholder')).toBe(placeholder)
+        expect(missing.mock.calls.map(([, key]) => key)).not.toContain(placeholder)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 describe('admin user details view', () => {
