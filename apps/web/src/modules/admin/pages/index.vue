@@ -4,10 +4,7 @@
       <v-col cols="12" lg="6">
         <v-card :title="t('admin.statistics')">
           <v-card-text>
-            <p v-if="statistics.length" class="text-caption">
-              {{ t('admin.statisticsSampledAt', { time: sampledAt }) }}
-            </p>
-            <p v-else-if="loaded">{{ t('admin.statisticsEmpty') }}</p>
+            <p v-if="!statistics.length && loaded">{{ t('admin.statisticsEmpty') }}</p>
             <template v-if="statistics.length">
               <v-btn-toggle
                 v-model="metric"
@@ -47,7 +44,14 @@
                   {{ t(item.label) }}
                 </v-btn>
               </v-btn-toggle>
-              <v-ov-chart bar :chart-data="chartData" :chart-options="chartOptions" />
+              <p v-if="metric === 'jobs'" class="text-caption">{{ t('admin.statisticsJobs') }}</p>
+              <v-ov-chart
+                v-if="selected.length"
+                bar
+                :chart-data="chartData"
+                :chart-options="chartOptions"
+              />
+              <p v-if="!hasValues">{{ t('admin.statisticsEmpty') }}</p>
             </template>
           </v-card-text>
         </v-card>
@@ -73,7 +77,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ChartData } from 'chart.js'
+import type { ChartData, ChartOptions } from 'chart.js'
 import type { components } from '@/api/openapi.generated'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
@@ -140,74 +144,60 @@ const navigationDefinitions = [
   },
 ] as const
 const periods = [
-  { value: 'quarterHour', seconds: 900, label: 'admin.statisticsFifteenMinutes' },
-  { value: 'hour', seconds: 3600, label: 'admin.statisticsHour' },
-  { value: 'day', seconds: 86400, label: 'admin.statisticsDay' },
-  { value: 'week', seconds: 604800, label: 'admin.statisticsWeek' },
-  { value: 'month', seconds: 2592000, label: 'admin.statisticsMonth' },
-  { value: 'quarter', seconds: 7776000, label: 'admin.statisticsQuarter' },
-  { value: 'year', seconds: 31536000, label: 'admin.statisticsYear' },
+  { value: 'hour', label: 'admin.statisticsHour' },
+  { value: 'day', label: 'admin.statisticsDay' },
+  { value: 'week', label: 'admin.statisticsWeek' },
+  { value: 'month', label: 'admin.statisticsMonth' },
+  { value: 'quarter', label: 'admin.statisticsQuarter' },
+  { value: 'year', label: 'admin.statisticsYear' },
+  { value: 'all', label: 'admin.statisticsAll' },
 ] as const
 const period = ref<(typeof periods)[number]['value']>('week')
 const metricLabel = (name: string) => t(`admin.statisticsMetric.${name}`)
 const metricOptions = computed(() =>
-  statistics.value
-    .filter((item) => item.period === 'year')
-    .map((item) => ({ title: metricLabel(item.metric), value: item.metric })),
+  Array.from(new Set(statistics.value.map((item) => item.metric)), (value) => ({
+    title: metricLabel(value),
+    value,
+  })),
 )
 const selected = computed(() =>
-  statistics.value.find((item) => item.metric === metric.value && item.period === period.value),
+  statistics.value.filter((item) => item.metric === metric.value && item.period === period.value),
 )
-const sampledAt = computed(() => {
-  const value = statistics.value[0]?.sampledAt
-  if (!value) return ''
-  return new Date(value).toLocaleString(locale.value)
-})
-const bucketValues = computed(() => {
-  const row = selected.value
-  return row
-    ? [
-        row.bucket0,
-        row.bucket1,
-        row.bucket2,
-        row.bucket3,
-        row.bucket4,
-        row.bucket5,
-        row.bucket6,
-        row.bucket7,
-        row.bucket8,
-        row.bucket9,
-      ]
-    : []
-})
+const hasValues = computed(() => selected.value.some((item) => item.total != null))
+const utc = (value: string) => new Date(value).toLocaleString(locale.value, { timeZone: 'UTC' })
 const chartData = computed<ChartData<'bar'>>(() => {
-  const row = selected.value
-  const step = periods.find((item) => item.value === period.value)!.seconds * 1000
-  const end = row ? Date.parse(row.sampledAt) : 0
   const formatter = new Intl.DateTimeFormat(locale.value, {
     timeZone: 'UTC',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-    ...(period.value === 'quarterHour' || period.value === 'hour'
+    ...(period.value === 'day' || period.value === 'hour'
       ? { hour: '2-digit', minute: '2-digit' }
       : {}),
   })
   return {
-    labels: bucketValues.value.map((_, index) =>
-      formatter.format(new Date(end - step * (10 - index))),
-    ),
+    labels: selected.value.map((item) => formatter.format(new Date(item.bucketStart))),
     datasets: [
       {
         label: metricLabel(metric.value),
-        data: bucketValues.value,
+        data: selected.value.map((item) => item.total ?? null),
         backgroundColor: '#3f51b5',
       },
     ],
   }
 })
-const chartOptions = {
-  plugins: { legend: { display: false } },
+const chartOptions: ChartOptions<'bar'> = {
+  plugins: {
+    legend: { display: false },
+    tooltip: {
+      callbacks: {
+        title: ([point]) => {
+          const row = point && selected.value[point.dataIndex]
+          return row ? `${utc(row.bucketStart)} – ${utc(row.bucketEnd)} UTC` : ''
+        },
+      },
+    },
+  },
   scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
 }
 

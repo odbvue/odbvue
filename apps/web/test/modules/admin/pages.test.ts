@@ -498,55 +498,183 @@ describe('admin settings', () => {
 
 describe('admin page metadata', () => {
   it.each([
-    ['en', messages, 'Trend period', '90 days', '15 minutes'],
-    ['de', de, 'Trendzeitraum', '90 Tage', '15 Minuten'],
-    ['fr', fr, 'Période de tendance', '90 jours', '15 minutes'],
+    ['en', messages],
+    ['de', de],
+    ['fr', fr],
+  ] as const)(
+    'shows a partial zero count for a new installation in %s',
+    async (locale, translations) => {
+      get.mockResolvedValueOnce({
+        ...result([]),
+        data: {
+          items: [
+            {
+              metric: 'errors',
+              period: 'week',
+              coverage: 'partial',
+              total: 0,
+              bucketStart: '2026-01-01T10:00:00Z',
+              bucketEnd: '2026-01-02T10:00:00Z',
+            },
+            {
+              metric: 'jobs',
+              period: 'week',
+              coverage: 'unknown',
+              total: null,
+              bucketStart: '2026-01-01T10:00:00Z',
+              bucketEnd: '2026-01-02T10:00:00Z',
+            },
+          ],
+        },
+      })
+      const chart = defineComponent({
+        name: 'VOvChart',
+        props: ['chartData'],
+        template: '<div />',
+      })
+      const wrapper = mount(Admin, {
+        global: {
+          plugins: [createI18n({ legacy: false, locale, messages: { [locale]: translations } })],
+          stubs: {
+            VContainer: container,
+            VRow: container,
+            VCol: container,
+            VCard: container,
+            VCardText: container,
+            VBtnToggle: { props: ['modelValue'], template: '<div><slot /></div>' },
+            VBtn: {
+              props: ['value'],
+              template:
+                '<button @click="$parent.$emit(\'update:modelValue\', value)"><slot /></button>',
+            },
+            VOvChart: chart,
+          },
+        },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([0])
+      expect(wrapper.findComponent(chart).props('chartData').labels[0]).toBe(
+        new Intl.DateTimeFormat(locale, {
+          timeZone: 'UTC',
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        }).format(new Date('2026-01-01T10:00:00Z')),
+      )
+      expect(wrapper.text()).not.toContain(translations['admin.statisticsEmpty'])
+      expect(wrapper.text()).not.toContain('admin.statistics')
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === translations['admin.statisticsMetric.jobs'])!
+        .trigger('click')
+      expect(wrapper.text()).toContain(translations['admin.statisticsJobs'])
+      expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([null])
+      expect(wrapper.findComponent(chart).props('chartData').labels[0]).not.toMatch(/[?*]/)
+      expect(wrapper.text()).not.toMatch(/[?*]/)
+    },
+  )
+
+  it.each([
+    ['en', messages, 'Trend period', '90 days', 'All history'],
+    ['de', de, 'Trendzeitraum', '90 Tage', 'Gesamter Verlauf'],
+    ['fr', fr, 'Période de tendance', '90 jours', 'Tout l’historique'],
   ] as const)(
     'translates the trend control in %s',
-    (locale, translations, label, quarter, minutes) => {
+    async (locale, translations, label, quarter, history) => {
       const localI18n = createI18n({ legacy: false, locale, messages: { [locale]: translations } })
-      expect(localI18n.global.t('admin.statisticsPeriod')).toBe(label)
-      expect(localI18n.global.t('admin.statisticsQuarter')).toBe(quarter)
-      expect(localI18n.global.t('admin.statisticsFifteenMinutes')).toBe(minutes)
-      expect(localI18n.global.t('admin.statisticsMetricLabel')).not.toBe(
-        'admin.statisticsMetricLabel',
-      )
+      get.mockResolvedValueOnce({
+        ...result([]),
+        data: {
+          items: [
+            {
+              metric: 'errors',
+              period: 'week',
+              coverage: 'unknown',
+              total: null,
+              bucketStart: '2025-12-31T10:00:00Z',
+              bucketEnd: '2026-01-01T10:00:00Z',
+            },
+          ],
+        },
+      })
+      const wrapper = mount(Admin, {
+        global: {
+          plugins: [localI18n],
+          stubs: {
+            VContainer: container,
+            VRow: container,
+            VCol: container,
+            VCard: container,
+            VCardText: container,
+            VBtnToggle: container,
+            VBtn: container,
+            VOvChart: true,
+          },
+        },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.get(`[aria-label="${label}"]`).text()).toContain(quarter)
+      expect(wrapper.text()).toContain(history)
+      expect(wrapper.text()).toContain(translations['admin.statisticsEmpty'])
+      expect(wrapper.text()).not.toContain('admin.statistics')
     },
   )
 
   it('switches historical periods and metrics without reloading statistics', async () => {
     const row = {
-      sampledAt: '2026-01-01T10:00:00Z',
-      minuteCount: 1,
-      hourCount: 2,
-      dayCount: 3,
-      weekCount: 4,
-      monthCount: 5,
-      yearCount: 6,
-      bucket0: 0,
-      bucket1: 1,
-      bucket2: 2,
-      bucket3: 3,
-      bucket4: 4,
-      bucket5: 5,
-      bucket6: 6,
-      bucket7: 7,
-      bucket8: 8,
-      bucket9: 9,
+      period: 'week',
+      coverage: 'covered',
+      bucketStart: '2025-12-31T10:00:00Z',
+      bucketEnd: '2026-01-01T10:00:00Z',
     }
     get.mockResolvedValueOnce({
       ...result([]),
       data: {
         items: [
-          { ...row, metric: 'errors', period: 'year' },
-          { ...row, metric: 'errors', period: 'week' },
-          { ...row, metric: 'users', period: 'year', yearCount: 12 },
-          { ...row, metric: 'users', period: 'week', bucket9: 12 },
-          { ...row, metric: 'users', period: 'day', bucket9: 7 },
-          { ...row, metric: 'users', period: 'quarterHour', bucket9: 15 },
-          { ...row, metric: 'users', period: 'quarter', bucket9: 21 },
-          { ...row, metric: 'sessions', period: 'year' },
-          { ...row, metric: 'sessions', period: 'week', bucket9: 8 },
+          {
+            ...row,
+            metric: 'errors',
+            bucketStart: '2025-12-29T10:00:00Z',
+            coverage: 'unknown',
+            total: null,
+          },
+          {
+            ...row,
+            metric: 'errors',
+            bucketStart: '2025-12-30T10:00:00Z',
+            coverage: 'partial',
+            total: 3,
+          },
+          { ...row, metric: 'errors', total: 0 },
+          { ...row, metric: 'users', total: 12 },
+          { ...row, metric: 'users', period: 'day', bucketStart: '2026-01-01T09:00:00Z', total: 7 },
+          {
+            ...row,
+            metric: 'users',
+            period: 'hour',
+            bucketStart: '2026-01-01T09:45:00Z',
+            total: 15,
+          },
+          {
+            ...row,
+            metric: 'users',
+            period: 'all',
+            bucketStart: '2021-01-01T09:45:00Z',
+            total: 21,
+          },
+          { ...row, metric: 'sessions', total: 8 },
+          { ...row, metric: 'jobs', coverage: 'unknown', total: null },
+          { ...row, metric: 'jobs', period: 'day', coverage: 'unknown', total: null },
+          {
+            ...row,
+            metric: 'jobs',
+            period: 'day',
+            bucketStart: '2026-01-01T10:00:00Z',
+            coverage: 'partial',
+            total: 2,
+          },
         ],
       },
     })
@@ -602,22 +730,27 @@ describe('admin page metadata', () => {
     expect(wrapper.find('ul').exists()).toBe(false)
     expect(wrapper.find('[aria-label="Trend period"]').exists()).toBe(true)
     const graph = wrapper.findComponent(chart)
-    expect(graph.props('chartData').datasets[0].data).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
-    expect(graph.props('chartData').labels[0]).toBe('Oct 23, 2025')
-    expect(graph.props('chartData').labels[9]).toBe('Dec 25, 2025')
+    expect(graph.props('chartData').datasets[0].data).toEqual([null, 3, 0])
+    expect(graph.props('chartData').labels).toEqual([
+      'Dec 29, 2025',
+      'Dec 30, 2025',
+      'Dec 31, 2025',
+    ])
+    expect(wrapper.text()).not.toContain('Intervals ending at')
+    expect(wrapper.text()).not.toContain('Unknown interval')
     const metric = wrapper.get('[role="group"][aria-label="Metric"]')
     const users = metric.findAll('button').find((button) => button.text() === 'New users')!
     const sessions = metric.findAll('button').find((button) => button.text() === 'New sessions')!
     await users.trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(12)
+    expect(graph.props('chartData').datasets[0].data).toEqual([12])
     expect(users.attributes('aria-pressed')).toBe('true')
     expect(wrapper.get('a[href="/admin/users"]').text()).not.toContain('New users')
     expect(wrapper.text()).not.toContain('12 · 365 days')
     await wrapper
       .findAll('button')
-      .find((button) => button.text() === '15 minutes')!
+      .find((button) => button.text() === '1 hour')!
       .trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(15)
+    expect(graph.props('chartData').datasets[0].data).toEqual([15])
     const timeLabel = new Intl.DateTimeFormat('en', {
       timeZone: 'UTC',
       year: 'numeric',
@@ -627,9 +760,6 @@ describe('admin page metadata', () => {
       minute: '2-digit',
     })
     expect(graph.props('chartData').labels[0]).toBe(
-      timeLabel.format(new Date('2026-01-01T07:30:00Z')),
-    )
-    expect(graph.props('chartData').labels[9]).toBe(
       timeLabel.format(new Date('2026-01-01T09:45:00Z')),
     )
     await wrapper
@@ -637,7 +767,7 @@ describe('admin page metadata', () => {
       .find((button) => button.text() === '7 days')!
       .trigger('click')
     await sessions.trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(8)
+    expect(graph.props('chartData').datasets[0].data).toEqual([8])
     expect(users.attributes('aria-pressed')).toBe('false')
     await users.trigger('click')
     for (const path of ['users', 'audit', 'jobs', 'emails', 'roles', 'settings', 'storage']) {
@@ -647,23 +777,42 @@ describe('admin page metadata', () => {
       .findAll('button')
       .find((button) => button.text() === '1 day')!
       .trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(7)
-    expect(graph.props('chartData').labels[9]).toBe('Dec 31, 2025')
+    expect(graph.props('chartData').datasets[0].data).toEqual([7])
+    expect(graph.props('chartData').labels[0]).toBe(
+      timeLabel.format(new Date('2026-01-01T09:00:00Z')),
+    )
     await wrapper
       .findAll('button')
-      .find((button) => button.text() === '90 days')!
+      .find((button) => button.text() === 'All history')!
       .trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(21)
-    expect(graph.props('chartData').labels[9]).toBe('Oct 3, 2025')
+    expect(graph.props('chartData').datasets[0].data).toEqual([21])
+    expect(graph.props('chartData').labels[0]).toBe('Jan 1, 2021')
     await wrapper
       .findAll('button')
       .find((button) => button.text() === '7 days')!
       .trigger('click')
-    expect(graph.props('chartData').datasets[0].data[9]).toBe(12)
+    expect(graph.props('chartData').datasets[0].data).toEqual([12])
+    await metric
+      .findAll('button')
+      .find((button) => button.text() === 'Failed jobs')!
+      .trigger('click')
+    expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([null])
+    expect(wrapper.findComponent(chart).props('chartData').labels).toEqual(['Dec 31, 2025'])
+    expect(wrapper.text()).toContain(messages['admin.statisticsJobs'])
+    expect(wrapper.text()).toContain(messages['admin.statisticsEmpty'])
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '1 day')!
+      .trigger('click')
+    expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([null, 2])
+    expect(wrapper.findComponent(chart).props('chartData').labels[1]).toBe(
+      timeLabel.format(new Date('2026-01-01T10:00:00Z')),
+    )
+    expect(wrapper.text()).not.toContain(messages['admin.statisticsEmpty'])
     expect(get).toHaveBeenCalledTimes(1)
   })
 
-  it('distinguishes an empty snapshot from a failed request', async () => {
+  it('distinguishes an empty series from a failed request', async () => {
     const mountDashboard = () =>
       mount(Admin, {
         global: {

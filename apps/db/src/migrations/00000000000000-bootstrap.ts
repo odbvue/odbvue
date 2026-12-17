@@ -12,9 +12,11 @@ import {
   odbSchema,
   odbSettings,
   odbScheduler,
+  odbStatistics,
   odbStorage,
   odbValidation,
 } from '@odbvue/odb'
+import { dashboardMetrics, dashboardTriggers, schedulerFailures } from '../statistics.js'
 
 const schemaName = odbEnv.schemaUsername
 
@@ -52,6 +54,10 @@ export const migration = defineMigration('00000000000000_bootstrap', {
   .install(odbAuth.config())
   .install(odbAcl)
   .install(odbEmails)
+  .install(odbStatistics)
+  .install(schedulerFailures)
+  .install(dashboardTriggers)
+  .install(dashboardMetrics)
   .install(odbEmails.backfillStorageRefs)
   .install(
     odbSettings.seed(

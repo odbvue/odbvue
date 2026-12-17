@@ -31,50 +31,77 @@ const loadUpSql = async () => {
 }
 
 describe('app-owned ORDS migrations', () => {
-  it('collects dashboard statistics asynchronously and serves only the stored snapshot', async () => {
+  it('records insert events transactionally, including the initial administrator', async () => {
+    const sql = (await load('00000000000000-bootstrap')).compile().up().join('\n')
+    for (const [code, source, time] of [
+      ['users', 'odb_auth_users', 'created_at'],
+      ['sessions', 'odb_auth_sessions', 'created_at'],
+      ['errors', 'odb_audit_logs', 'event_timestamp'],
+      ['emails', 'odb_emails_queue', 'created'],
+      ['jobs', 'app_scheduler_failures', 'started_at'],
+    ]) {
+      const start = sql.indexOf(`CREATE OR REPLACE TRIGGER ODBVUE.app_stats_${code}`)
+      const trigger = sql.slice(start, sql.indexOf('END;', start))
+      expect(trigger).toContain(`AFTER INSERT ON ODBVUE.${source}`)
+      expect(trigger).toContain(
+        `odb_statistics.increment('${code}', p_observed_at => :NEW.${time})`,
+      )
+      expect(trigger).not.toMatch(/EXCEPTION|COMMIT|AUTONOMOUS/i)
+      if (code === 'errors') expect(trigger).toContain("WHEN (NEW.severity_text = 'ERROR')")
+      expect(sql.indexOf(`VALUES ('${code}', 'counter'`)).toBeGreaterThan(start)
+    }
+    expect(sql.indexOf("VALUES ('users', 'counter'")).toBeLessThan(
+      sql.indexOf("'owner@example.com'"),
+    )
+  })
+
+  it('replays bounded failed run logs by ID without assuming Scheduler coverage', async () => {
+    const sql = (await load('00000000000003-admin')).compile().up().join('\n')
+    expect(sql).not.toContain('ADMIN_STATISTICS_JOB')
+    expect(sql).toContain("odb_scheduler.enable_job('ADMIN_SCHEDULER_FAILURES_JOB')")
+    expect(sql).toContain('LEFT JOIN app_scheduler_failures f ON f.log_id = r.log_id')
+    expect(sql).toContain('f.log_id IS NULL')
+    expect(sql).toContain('SYS_EXTRACT_UTC(failed_run.actual_start_date)')
+    expect(sql).toContain("r.status = 'FAILED'")
+    expect(sql).toContain('r.actual_start_date IS NOT NULL')
+    expect(sql).toContain("log_date >= SYSTIMESTAMP - INTERVAL '1' DAY")
+    expect(sql).toContain('INSERT INTO app_scheduler_failures (log_id, started_at)')
+  })
+
+  it('serves bounded server-aggregated UTC intervals with explicit coverage to admins only', async () => {
     const { adminPackage, migration } = await migrations['00000000000003-admin']()
     const endpoint = compileApplicationEndpoints(adminPackage.application())
       .find((item) => item.effectivePattern === 'statistics')!
       .toNode()
     expect(endpoint.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
-    expect(endpoint.source).toContain("'sampledAt' VALUE")
-    expect(endpoint.source).toContain("'bucket9' VALUE")
-    expect(endpoint.source).not.toContain("'s.metric' VALUE")
+    expect(endpoint.source).toContain("'bucketStart' VALUE")
+    expect(endpoint.source).toContain("'bucketEnd' VALUE")
+    expect(endpoint.source).toContain("'coverage' VALUE")
     const sql = migration.compile().up().join('\n')
-    expect(sql).toContain('ADMIN_STATISTICS_JOB')
-    expect(sql).toContain('PCK_ADMIN.COLLECT_STATISTICS')
-    expect(sql).toContain('FREQ=MINUTELY;INTERVAL=5')
-    expect(sql).toContain("odb_scheduler.enable_job('ADMIN_STATISTICS_JOB')")
-    const start = sql.indexOf('PROCEDURE collect_statistics', sql.indexOf('PACKAGE BODY'))
-    const collector = sql.slice(start, sql.indexOf('END collect_statistics;', start))
-    for (const seconds of [900, 3600, 86400, 604800, 2592000, 7776000, 31536000]) {
-      expect(collector).toContain(`NUMTODSINTERVAL(${seconds}, 'SECOND')`)
-      for (let index = 0; index < 10; index++) {
-        expect(collector).toContain(
-          `created_at >= l_sampled_at - NUMTODSINTERVAL(${seconds * (10 - index)}, 'SECOND') AND created_at < l_sampled_at - NUMTODSINTERVAL(${seconds * (9 - index)}, 'SECOND')`,
-        )
-      }
-    }
-    expect(collector.match(/INSERT INTO app_admin_statistic_trends/g)).toHaveLength(35)
-    expect(collector.match(/'quarterHour'/g)).toHaveLength(5)
-    expect(collector).not.toContain("'minute'")
-    expect(collector.match(/'quarter'/g)).toHaveLength(5)
-    expect(collector.match(/COMMIT;/g)).toHaveLength(1)
-    for (const source of [
-      'odb_auth_users',
-      'odb_auth_sessions',
-      'odb_audit_logs',
-      'odb_emails_queue',
-      'user_scheduler_job_run_details',
-    ])
-      expect(collector).toContain(`FROM ${source}`)
-    expect(collector).toContain("severity_text = 'ERROR'")
-    expect(collector).toContain("status = 'FAILED'")
-    expect(collector).toContain('COMMIT;')
+    const view = sql.slice(sql.indexOf('CREATE OR REPLACE VIEW'), sql.indexOf('FROM totals;'))
+    expect(view).toContain('SYS_EXTRACT_UTC(SYSTIMESTAMP)')
+    expect(view).toContain("SELECT 'hour', 4, 1")
+    expect(view).toContain("SELECT 'day', 96, 4")
+    expect(view).toContain("SELECT 'week', 672, 96")
+    expect(view).toContain("SELECT 'month', 2880, 672")
+    expect(view).toContain("SELECT 'all', quarters")
+    expect(view).toContain('SUM(v.value)')
+    expect(view).toContain('v.bucket_start >= b.start_at AND v.bucket_start < b.stop_at')
+    expect(view).toContain('(FLOOR(EXTRACT(MINUTE FROM as_of) / 15) + 1) * 15')
+    expect(view).toContain(
+      "metric <> 'jobs' AND started_at <= as_of AND stop_at > started_at THEN NVL(observed, 0)",
+    )
+    expect(view).toContain(
+      "metric <> 'jobs' AND start_at >= started_at AND stop_at <= as_of THEN 'covered'",
+    )
+    expect(view).toContain(
+      "metric <> 'jobs' AND started_at <= as_of AND stop_at > started_at THEN 'partial'",
+    )
+    expect(view).toContain("WHEN observed IS NOT NULL THEN 'partial' ELSE 'unknown'")
+    expect(view).not.toMatch(/user_scheduler|odb_auth|odb_audit|odb_emails/)
     const readStart = sql.indexOf('PROCEDURE read_statistics', sql.indexOf('PACKAGE BODY'))
     const read = sql.slice(readStart, sql.indexOf('END read_statistics;', readStart))
-    expect(read).toContain('FROM app_admin_statistics')
-    expect(read).toContain('JOIN app_admin_statistic_trends')
+    expect(read).toContain('FROM app_dashboard ORDER BY metric ASC, period ASC, bucket_start ASC')
     expect(read).not.toContain('collect_statistics')
     expect(read).not.toContain('odb_audit_logs')
   })
@@ -651,7 +678,7 @@ describe('app-owned ORDS migrations', () => {
     expect(node.source).toContain("'nextCursor' VALUE")
     expect(node.source).toContain(`YYYY-MM-DD"T"HH24:MI:SS.FF6"Z"`)
     const sql = migration.compile().up().join('\n')
-    expect(sql).not.toContain('CREATE OR REPLACE VIEW')
+    expect(sql).not.toMatch(/CREATE OR REPLACE VIEW [^\n]*audit/i)
     expect(sql).toContain('FROM (SELECT logs.id, logs.observed_timestamp')
     expect(sql).toContain('LEFT JOIN odb_auth_users actor ON actor.id = logs.user_id')
     expect(sql).toContain('LEFT JOIN odb_auth_users target ON target.id = logs.target_user_id')
@@ -876,7 +903,7 @@ describe('app-owned ORDS migrations', () => {
     }
     expect(up[1]).not.toContain('CREATE TABLE')
     expect(up[2]).not.toContain('CREATE TABLE')
-    expect(up[3]).toContain('CREATE TABLE ODBVUE.app_admin_statistics')
+    expect(up[3]).toContain('CREATE OR REPLACE VIEW ODBVUE.app_dashboard')
   })
 
   it('rolls back APIs and seeds before their runtime dependencies', async () => {

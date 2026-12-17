@@ -10,6 +10,33 @@ import {
 } from '../../src/schema/table.js'
 
 describe('odbQuery', () => {
+  it('supports serial DML in inline and bound inserts and updates', () => {
+    const values = odbTable('values_table', (t) => ({
+      id: t.number().primaryKey(),
+      value: t.number().notNull(),
+    }))
+    const insert = odbQuery().insertInto(values).serialDml().values({ id: 1, value: 2 })
+    expect(insert.toSQL()).toBe(
+      'INSERT /*+ DISABLE_PARALLEL_DML NOAPPEND */ INTO values_table (id, value) VALUES (1, 2)',
+    )
+    expect(insert.compile()).toEqual({
+      sql: 'INSERT /*+ DISABLE_PARALLEL_DML NOAPPEND */ INTO values_table (id, value) VALUES (:id, :value)',
+      bindings: { id: 1, value: 2 },
+    })
+    const update = odbQuery()
+      .updateTable(values)
+      .serialDml()
+      .set({ value: 3 })
+      .where(values.id, '=', 1)
+    expect(update.toSQL()).toBe(
+      'UPDATE /*+ DISABLE_PARALLEL_DML NO_PARALLEL */ values_table SET value = 3 WHERE id = 1',
+    )
+    expect(update.compile()).toEqual({
+      sql: 'UPDATE /*+ DISABLE_PARALLEL_DML NO_PARALLEL */ values_table SET value = :s_value WHERE id = :w0',
+      bindings: { s_value: 3, w0: 1 },
+    })
+  })
+
   it('marks typed JSON cursor columns without changing SQL queries or response metadata', () => {
     const settings = odbTable('settings', (t) => ({
       id: t.string().primaryKey(),

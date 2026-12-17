@@ -534,6 +534,7 @@ export type SelectQuery<TResult> = SelectQueryBuilder<any, TResult, true>
 export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
   private _values: Record<string, unknown> = {}
   private _schema?: string
+  private _serialDml = false
 
   constructor(private readonly _table: string | NamedRef) {}
 
@@ -558,6 +559,12 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
     return this
   }
 
+  /** Request serial, conventional-path DML even in a parallel-DML session. */
+  serialDml(): this {
+    this._serialDml = true
+    return this
+  }
+
   compile(): CompiledQuery {
     const keys = Object.keys(this._values)
     const bindings: Record<string, unknown> = {}
@@ -573,7 +580,7 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
       .join(', ')
 
     return {
-      sql: `INSERT INTO ${this.tableName()} (${cols}) VALUES (${vals})`,
+      sql: `INSERT${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NOAPPEND */' : ''} INTO ${this.tableName()} (${cols}) VALUES (${vals})`,
       bindings,
     }
   }
@@ -582,7 +589,7 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
     const keys = Object.keys(this._values)
     const cols = keys.map((key) => this.columnName(key)).join(', ')
     const vals = keys.map((k) => inlineValue(this._values[k])).join(', ')
-    return `INSERT INTO ${this.tableName()} (${cols}) VALUES (${vals})`
+    return `INSERT${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NOAPPEND */' : ''} INTO ${this.tableName()} (${cols}) VALUES (${vals})`
   }
 }
 
@@ -590,6 +597,7 @@ export class UpdateQueryBuilder<TTable extends Table<any> = Table<any>> {
   private _set: Record<string, unknown> = {}
   private _where: ExpressionNode[] = []
   private _schema?: string
+  private _serialDml = false
 
   constructor(private readonly _table: string | NamedRef) {}
 
@@ -611,6 +619,12 @@ export class UpdateQueryBuilder<TTable extends Table<any> = Table<any>> {
 
   set(values: Updateable<TTable>): this {
     this._set = { ...values }
+    return this
+  }
+
+  /** Request serial DML even in a parallel-DML session. */
+  serialDml(): this {
+    this._serialDml = true
     return this
   }
 
@@ -652,7 +666,7 @@ export class UpdateQueryBuilder<TTable extends Table<any> = Table<any>> {
       return `${this.columnName(k)} = :${key}`
     })
 
-    let sql = `UPDATE ${this.tableName()} SET ${setClauses.join(', ')}`
+    let sql = `UPDATE${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NO_PARALLEL */' : ''} ${this.tableName()} SET ${setClauses.join(', ')}`
 
     const whereNode = combinePredicates(this._where)
     if (whereNode) {
@@ -668,7 +682,7 @@ export class UpdateQueryBuilder<TTable extends Table<any> = Table<any>> {
     const setClauses = Object.keys(this._set).map(
       (k) => `${this.columnName(k)} = ${inlineValue(this._set[k])}`,
     )
-    let sql = `UPDATE ${this.tableName()} SET ${setClauses.join(', ')}`
+    let sql = `UPDATE${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NO_PARALLEL */' : ''} ${this.tableName()} SET ${setClauses.join(', ')}`
     const whereNode = combinePredicates(this._where)
     if (whereNode) sql += ` WHERE ${renderNode(whereNode)}`
     return sql

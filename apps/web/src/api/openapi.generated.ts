@@ -1056,7 +1056,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read the most recent asynchronously collected statistics */
+        /** Read UTC dashboard intervals with coverage and nullable event counts */
         get: operations["admin_read_statistics"];
         put?: never;
         post?: never;
@@ -1587,25 +1587,11 @@ export interface components {
         };
         AdminReadStatisticsItemsItem: {
             metric: string;
-            /** Format: date-time */
-            sampledAt: string;
-            minuteCount: number;
-            hourCount: number;
-            dayCount: number;
-            weekCount: number;
-            monthCount: number;
-            yearCount: number;
             period: string;
-            bucket0: number;
-            bucket1: number;
-            bucket2: number;
-            bucket3: number;
-            bucket4: number;
-            bucket5: number;
-            bucket6: number;
-            bucket7: number;
-            bucket8: number;
-            bucket9: number;
+            bucketStart: string;
+            bucketEnd: string;
+            total?: number | null;
+            coverage: string;
         };
         AdminReadStatisticsResponse: {
             items: components["schemas"]["AdminReadStatisticsItemsItem"][];

@@ -35,6 +35,10 @@ type NewUser = Insertable<typeof users>
 type UserUpdate = Updateable<typeof users>
 ```
 
+Use `serialDml()` on an insert or update to request serial DML and, for inserts,
+conventional-path insertion via Oracle statement hints. This does not undo
+earlier parallel writes in the transaction. The default query behavior is unchanged.
+
 Application-owned timezone-less `TIMESTAMP` values representing instants are UTC.
 Use `defaultUtcTimestamp()` for column defaults and `odbOracle.utcNow()` for
 writes and comparisons; both extract UTC from the timezone-aware system clock.

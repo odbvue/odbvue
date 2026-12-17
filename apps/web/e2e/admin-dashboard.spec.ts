@@ -33,31 +33,16 @@ for (const viewport of [
       if (!['fetch', 'xhr'].includes(route.request().resourceType())) return route.fallback()
       statisticsRequests++
       const row = {
-        sampledAt: '2026-01-01T10:00:00Z',
-        minuteCount: 0,
-        hourCount: 0,
-        dayCount: 1,
-        weekCount: 2,
-        monthCount: 3,
-        yearCount: 5,
-        bucket0: 0,
-        bucket1: 1,
-        bucket2: 2,
-        bucket3: 3,
-        bucket4: 4,
-        bucket5: 5,
-        bucket6: 6,
-        bucket7: 7,
-        bucket8: 8,
-        bucket9: 9,
+        bucketStart: '2025-12-31T10:00:00Z',
+        bucketEnd: '2026-01-01T10:00:00Z',
       }
       const items = ['emails', 'errors', 'jobs', 'sessions', 'users'].flatMap((metric) =>
-        ['quarterHour', 'hour', 'day', 'week', 'month', 'quarter', 'year'].map((period) => ({
+        ['hour', 'day', 'week', 'month', 'quarter', 'year', 'all'].map((period) => ({
           ...row,
           metric,
           period,
-          yearCount: metric === 'users' ? 12 : 5,
-          bucket9: metric === 'users' ? (period === 'day' ? 7 : period === 'quarter' ? 21 : 12) : 9,
+          total: metric === 'jobs' ? null : 12,
+          coverage: metric === 'jobs' ? 'unknown' : 'covered',
         })),
       )
       return route.fulfill({ json: { items } })
@@ -86,10 +71,14 @@ for (const viewport of [
     await expect(page.getByText('Dec 25, 2025: 12')).toHaveCount(0)
     await expect(page.getByText('Counts from retained records', { exact: false })).toHaveCount(0)
     await expect(page.getByText('Ten consecutive periods', { exact: false })).toHaveCount(0)
-    const fifteenMinutes = page.getByRole('button', { name: '15 minutes', exact: true })
-    await fifteenMinutes.click()
-    await expect(fifteenMinutes).toHaveClass(/v-btn--active/)
-    await expect(fifteenMinutes).toHaveAttribute('aria-pressed', 'true')
+    await metric.getByRole('button', { name: 'Failed jobs' }).click()
+    await expect(page.locator('canvas')).toBeVisible()
+    await expect(page.getByText('No observations available for this range.')).toBeVisible()
+    await users.click()
+    const history = page.getByRole('button', { name: 'All history', exact: true })
+    await history.click()
+    await expect(history).toHaveClass(/v-btn--active/)
+    await expect(history).toHaveAttribute('aria-pressed', 'true')
     const quarter = page.getByRole('button', { name: '90 days', exact: true })
     await quarter.click()
     await expect(quarter).toHaveClass(/v-btn--active/)
