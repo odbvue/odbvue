@@ -14,6 +14,18 @@ export const schedulerFailures = odbTable('app_scheduler_failures', (t) => ({
   startedAt: t.timestamp().notNull(),
 }))
 
+export const schedulerCollection = odbTable('app_scheduler_collection', (t) => ({
+  id: t.number().primaryKey(),
+  watermark: t.timestamp().notNull().defaultUtcTimestamp(),
+  overlapMinutes: t.number().notNull().default(1440),
+  possibleGapSince: t.timestamp(),
+}))
+  .check('app_sched_collect_id_ck', 'id = 1')
+  .check(
+    'app_sched_collect_overlap_ck',
+    'overlap_minutes BETWEEN 1 AND 10080 AND overlap_minutes = TRUNC(overlap_minutes)',
+  )
+
 export const dashboardMetrics = odbStatistics.seed(
   ...sources.map(([code, , , description]) => ({
     code,

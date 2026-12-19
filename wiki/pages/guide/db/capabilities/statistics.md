@@ -60,8 +60,9 @@ included as a partial count. History before recording began is not invented.
 These are fixed durations. The oldest interval is shortened to fit the range.
 The application registers metrics after installing their triggers, so a missing
 transactional count is zero only for the recorded part of an interval.
-Keep those triggers enabled; manual disabling, purging statistics or bypassing
-triggers invalidates that guarantee. API coverage `partial` means an incomplete
+API coverage `covered` assumes uninterrupted instrumentation: manual disabling,
+purging statistics or bypassing triggers can cause missing counts even when an
+interval is marked `covered`. Keep those triggers enabled. `partial` means an incomplete
 interval or a count since recording began; `unknown` returns a null total.
 Scheduler intervals are always partial or
 unknown. Chart labels show UTC starts and tooltips show both boundaries; the

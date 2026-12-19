@@ -2,7 +2,7 @@
   "admin.title": "Administration",
   "admin.statistics": "Statistiques système",
   "admin.statisticsEmpty": "Aucune observation disponible pour cette période.",
-  "admin.statisticsJobs": "Échecs observés uniquement. Les observations manquantes sont inconnues, pas nulles. Les dernières 24 heures des journaux conservés de Scheduler sont vérifiées toutes les cinq minutes. Les interruptions ou purges peuvent laisser des lacunes.",
+  "admin.statisticsJobs": "Échecs observés uniquement. Les observations manquantes sont inconnues, pas nulles. Les journaux Scheduler conservés sont collectés toutes les cinq minutes, y compris après une interruption. Les purges ou journaux tardifs peuvent laisser des lacunes.",
   "admin.statisticsLoadError": "Impossible de charger les statistiques.",
   "admin.statisticsMetricLabel": "Indicateur",
   "admin.statisticsPeriod": "Période de tendance",

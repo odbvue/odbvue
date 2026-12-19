@@ -2,7 +2,7 @@
   "admin.title": "Admin",
   "admin.statistics": "System statistics",
   "admin.statisticsEmpty": "No observations available for this range.",
-  "admin.statisticsJobs": "Observed failures only. Missing observations are unknown, not zero. Every five minutes we check the last 24 hours of retained Scheduler logs. Outages or purges may leave gaps.",
+  "admin.statisticsJobs": "Observed failures only. Missing observations are unknown, not zero. Retained Scheduler logs are collected every five minutes, including backlog after outages. Purges or delayed logs may leave gaps.",
   "admin.statisticsLoadError": "Statistics could not be loaded.",
   "admin.statisticsMetricLabel": "Metric",
   "admin.statisticsPeriod": "Trend period",

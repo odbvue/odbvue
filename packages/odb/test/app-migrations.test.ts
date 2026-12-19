@@ -55,17 +55,39 @@ describe('app-owned ORDS migrations', () => {
     )
   })
 
-  it('replays bounded failed run logs by ID without assuming Scheduler coverage', async () => {
+  it('replays failed run logs from a locked watermark with bounded catch-up', async () => {
     const sql = (await load('00000000000003-admin')).compile().up().join('\n')
     expect(sql).not.toContain('ADMIN_STATISTICS_JOB')
     expect(sql).toContain("odb_scheduler.enable_job('ADMIN_SCHEDULER_FAILURES_JOB')")
+    expect(sql).toContain('INSERT INTO ODBVUE.app_scheduler_collection (id) VALUES (1)')
+    expect(sql).toContain('DEFAULT 1440 NOT NULL')
+    expect(sql).toContain('overlap_minutes BETWEEN 1 AND 10080')
+    const start = sql.indexOf('PROCEDURE collect_scheduler_failures IS')
+    const collector = sql.slice(start, sql.indexOf('END collect_scheduler_failures;', start))
+    expect(collector).toContain(
+      'SELECT watermark, overlap_minutes INTO l_watermark, l_overlap_minutes FROM app_scheduler_collection WHERE id = 1 FOR UPDATE',
+    )
+    expect(collector).toContain(
+      "GREATEST(l_watermark, LEAST(l_as_of, l_watermark + INTERVAL '1' DAY))",
+    )
     expect(sql).toContain('LEFT JOIN app_scheduler_failures f ON f.log_id = r.log_id')
     expect(sql).toContain('f.log_id IS NULL')
     expect(sql).toContain('SYS_EXTRACT_UTC(failed_run.actual_start_date)')
     expect(sql).toContain("r.status = 'FAILED'")
     expect(sql).toContain('r.actual_start_date IS NOT NULL')
-    expect(sql).toContain("log_date >= SYSTIMESTAMP - INTERVAL '1' DAY")
+    expect(collector).toContain(
+      "r.log_date >= FROM_TZ(l_watermark - NUMTODSINTERVAL(l_overlap_minutes, 'MINUTE'), 'UTC')",
+    )
+    expect(collector).toContain("r.log_date < FROM_TZ(l_end_at, 'UTC')")
     expect(sql).toContain('INSERT INTO app_scheduler_failures (log_id, started_at)')
+    expect(collector).toContain(
+      "possible_gap_since IS NULL AND l_watermark < l_as_of - INTERVAL '1' DAY",
+    )
+    expect(collector.indexOf('watermark = l_end_at')).toBeGreaterThan(
+      collector.indexOf('INSERT INTO app_scheduler_failures'),
+    )
+    expect(collector).toContain('SAVEPOINT scheduler_collection_start')
+    expect(collector).toContain('ROLLBACK TO scheduler_collection_start;\n      RAISE;')
   })
 
   it('serves bounded server-aggregated UTC intervals with explicit coverage to admins only', async () => {

@@ -2,7 +2,7 @@
   "admin.title": "Administration",
   "admin.statistics": "Systemstatistik",
   "admin.statisticsEmpty": "Für diesen Zeitraum liegen keine Messwerte vor.",
-  "admin.statisticsJobs": "Nur erfasste Fehlschläge. Fehlende Beobachtungen sind unbekannt, nicht null. Alle fünf Minuten werden die letzten 24 Stunden der verfügbaren Scheduler-Protokolle geprüft. Ausfälle oder Löschungen können zu Lücken führen.",
+  "admin.statisticsJobs": "Nur erfasste Fehlschläge. Fehlende Beobachtungen sind unbekannt, nicht null. Verfügbare Scheduler-Protokolle werden alle fünf Minuten erfasst, nach Ausfällen auch rückwirkend. Löschungen oder verspätete Protokolle können Lücken verursachen.",
   "admin.statisticsLoadError": "Die Statistik konnte nicht geladen werden.",
   "admin.statisticsMetricLabel": "Kennzahl",
   "admin.statisticsPeriod": "Trendzeitraum",

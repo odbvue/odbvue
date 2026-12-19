@@ -102,16 +102,43 @@ See [Oracle DBMS_SCHEDULER](https://docs.oracle.com/en/database/oracle/oracle-da
 ## Admin dashboard statistics
 
 The admin migration enables `ADMIN_SCHEDULER_FAILURES_JOB` every five minutes.
-It looks back 24 hours by `LOG_DATE` in `USER_SCHEDULER_JOB_RUN_DETAILS`,
-retaining only `FAILED` runs with a known `ACTUAL_START_DATE`. A unique `LOG_ID`
-prevents replay from counting a run again. Inserting that ID and incrementing
-the [statistics](./statistics.md) bucket for the **UTC actual start** are one
-transaction. A long run can therefore update a much earlier interval.
+The collector stores a UTC `LOG_DATE` watermark in `app_scheduler_collection`.
+Each run advances it by at most one day, replaying an overlap before the
+watermark. The default overlap is 1,440 minutes (24 hours); an administrator
+can update `overlap_minutes` on the single row to an integer from 1 to 10,080.
+The initial watermark is the installation time, so the first collection
+includes the preceding 24 hours with the default overlap. Backlogs older than
+24 hours are processed over multiple runs; the overlap is scanned again on
+every run.
+
+The collector retains only `FAILED` runs with a known `ACTUAL_START_DATE`.
+The unique `LOG_ID` prevents replay from counting a run again. A row lock
+serializes collectors, and the IDs, [statistics](./statistics.md) increments,
+and watermark commit together. On failure, collection changes are rolled back
+and the error propagates. A long run can update a much earlier interval because
+its count uses the **UTC actual start**, not the log time.
+
+Monitor the collection state along with **Admin → Jobs**:
+
+```sql
+SELECT watermark, overlap_minutes, possible_gap_since,
+       SYS_EXTRACT_UTC(SYSTIMESTAMP) AS now_utc
+FROM app_scheduler_collection WHERE id = 1;
+```
+
+An old watermark indicates collection lag, including while the job is stopped
+or failing. When a successful run finds the watermark more than one day behind,
+it records the old watermark in `possible_gap_since` until an administrator
+clears it. This is a conservative warning, not proof of a purge. Compare it
+with Scheduler retention and operational records, investigate, and reset the
+field to `NULL` after acknowledging the warning. A purge can also occur before
+this threshold, so a null field does not prove completeness.
 
 These are lower bounds, never guaranteed complete counts. Missing logs, early
-purges, logging settings, delayed visibility or a prolonged outage can leave
-permanent gaps. A run without a start cannot be assigned to a bucket. No
-observation means **unknown**, not zero. Monitor the job in **Admin → Jobs**.
+purges, logging settings, or visibility delayed beyond the overlap can leave
+permanent gaps. A watermark cannot recover logs already purged, and the absence
+of logs does not prove they were purged. A run without a start cannot be
+assigned to a bucket. No observation means **unknown**, not zero.
 The chart still shows interval labels when all observations are unknown, but
 does not draw zero-valued bars for them.
 The dashboard does not scan Scheduler history when an administrator opens it.

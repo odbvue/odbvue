@@ -39,7 +39,7 @@ import {
   type ProcedureBody,
   type ProcedureBuildContext,
 } from '@odbvue/odb'
-import { dashboard, dashboardView, schedulerFailures } from '../statistics.js'
+import { dashboard, dashboardView, schedulerCollection, schedulerFailures } from '../statistics.js'
 
 const searchPageInputs = {
   after: odbType.json(),
@@ -134,7 +134,30 @@ const schedulerRuns = odbTable('user_scheduler_job_run_details', (t) => ({
 
 export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin', (pkg) => {
   pkg.proc('collect_scheduler_failures', {}, ({ body }) => {
-    // Replay a bounded completion window; the unique log ID and trigger commit together.
+    const { watermark, overlapMinutes, asOf, endAt } = body.variables({
+      watermark: odbType.timestamp(),
+      overlapMinutes: odbType.number(),
+      asOf: odbType.timestamp(),
+      endAt: odbType.timestamp(),
+    })
+    body.savepoint('scheduler_collection_start')
+    body.query(
+      odbQuery()
+        .selectFrom(schedulerCollection)
+        .select([schedulerCollection.watermark, schedulerCollection.overlapMinutes])
+        .into(watermark, overlapMinutes)
+        .where(cond.eq(schedulerCollection.id, 1))
+        .forUpdate(),
+    )
+    body.set(asOf, odbOracle.utcNow())
+    body.set(
+      endAt,
+      new PlsqlExpression(
+        'TIMESTAMP',
+        `GREATEST(${watermark.toSQL()}, LEAST(${asOf.toSQL()}, ${watermark.toSQL()} + INTERVAL '1' DAY))`,
+      ),
+    )
+
     const runs = schedulerRuns.as('r')
     const seen = schedulerFailures.as('f')
     body.forQuery(
@@ -149,10 +172,18 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         .where(
           cond.gte(
             runs.logDate,
-            new PlsqlExpression('TIMESTAMP', "SYSTIMESTAMP - INTERVAL '1' DAY"),
+            new PlsqlExpression(
+              'TIMESTAMP',
+              `FROM_TZ(${watermark.toSQL()} - NUMTODSINTERVAL(${overlapMinutes.toSQL()}, 'MINUTE'), 'UTC')`,
+            ),
           ),
         )
-        .where(cond.lte(runs.logDate, new PlsqlExpression('TIMESTAMP', 'SYSTIMESTAMP')))
+        .where(
+          cond.lt(
+            runs.logDate,
+            new PlsqlExpression('TIMESTAMP', `FROM_TZ(${endAt.toSQL()}, 'UTC')`),
+          ),
+        )
         .orderBy(runs.logId),
       (run, loop) => {
         loop.insertInto(schedulerFailures, {
@@ -165,7 +196,31 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         })
       },
     )
+    body.query(
+      odbQuery()
+        .updateTable(schedulerCollection)
+        .set({
+          watermark: endAt,
+          possibleGapSince: odbOracle.caseWhen(
+            cond.and([
+              cond.isNull(schedulerCollection.possibleGapSince),
+              cond.lt(
+                watermark,
+                new PlsqlExpression('TIMESTAMP', `${asOf.toSQL()} - INTERVAL '1' DAY`),
+              ),
+            ]),
+            watermark,
+            schedulerCollection.possibleGapSince,
+            'TIMESTAMP',
+          ),
+        })
+        .where(cond.eq(schedulerCollection.id, 1)),
+    )
     body.commit()
+    body.whenOthers((failed) => {
+      failed.rollback('scheduler_collection_start')
+      failed.raise()
+    })
   })
 
   const listEmailParameters = {
@@ -1686,6 +1741,7 @@ export const migration = defineMigration('00000000000003_admin', {
   schema: odbEnv.schemaUsername,
 })
   .install(dashboardView)
+  .install(schedulerCollection)
   .install(adminPackage)
   .install(
     odbScheduler.seed({
@@ -1695,6 +1751,7 @@ export const migration = defineMigration('00000000000003_admin', {
       description: 'Retain observed failed Scheduler runs',
     }),
   )
+  .upRaw(`INSERT INTO ${odbEnv.schemaUsername}.app_scheduler_collection (id) VALUES (1);`)
   .upRaw(
     odbBlock((body) =>
       body.call(
