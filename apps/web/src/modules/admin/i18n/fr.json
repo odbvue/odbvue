@@ -48,7 +48,7 @@
   "admin.emailInvalidInterval": "Saisissez une période valide dont le début précède la fin.",
   "errors.ADMIN_EMAIL_DATE_INVALID": "Saisissez des dates d’e-mail valides.",
   "errors.ADMIN_EMAIL_INTERVAL_INVALID": "Le début doit précéder ou être égal à la fin.",
-  "errors.ADMIN_LAST_ADMIN": "Au moins un administrateur actif avec un rôle sans expiration doit rester.",
+  "errors.ADMIN_LAST_ADMIN": "Un autre administrateur activé avec un rôle actif sans expiration est requis.",
   "admin.emailSubject": "Objet",
   "admin.emailSent": "Envoyé",
   "admin.emailFailed": "Échec",

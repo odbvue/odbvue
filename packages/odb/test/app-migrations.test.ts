@@ -969,8 +969,11 @@ describe('app-owned ORDS migrations', () => {
     expect(guard).toContain('u.enabled = 1')
     expect(guard).toContain('ur.valid_from <= SYS_EXTRACT_UTC(SYSTIMESTAMP)')
     expect(guard).toContain('ur.valid_to > SYS_EXTRACT_UTC(SYSTIMESTAMP)')
-    expect(guard).toContain('u.id = p_id')
+    expect(guard).toContain(
+      'u.id = p_id AND (ur.valid_to IS NULL OR ur.valid_to > SYS_EXTRACT_UTC(SYSTIMESTAMP))',
+    )
     expect(guard).toContain('u.id != p_id AND ur.valid_to IS NULL')
+    expect(guard.match(/ur\.valid_to > SYS_EXTRACT_UTC\(SYSTIMESTAMP\)/g)).toHaveLength(1)
     expect(guard).toContain('ADMIN_LAST_ADMIN')
     const status = procedure('set_user_enabled')
     const role = procedure('set_user_role')

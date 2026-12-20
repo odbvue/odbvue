@@ -48,7 +48,7 @@
   "admin.emailInvalidInterval": "Enter a valid date interval with the start before the end.",
   "errors.ADMIN_EMAIL_DATE_INVALID": "Enter valid email dates.",
   "errors.ADMIN_EMAIL_INTERVAL_INVALID": "The start must be before or equal to the end.",
-  "errors.ADMIN_LAST_ADMIN": "At least one enabled administrator with a non-expiring role must remain.",
+  "errors.ADMIN_LAST_ADMIN": "Another enabled administrator with an active, non-expiring role is required.",
   "admin.emailSubject": "Subject",
   "admin.emailSent": "Sent",
   "admin.emailFailed": "Failed",

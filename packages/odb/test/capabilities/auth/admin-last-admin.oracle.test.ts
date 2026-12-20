@@ -125,8 +125,27 @@ describe.skipIf(!connectString || process.env.ODB_TEST_ADMIN_ISOLATED !== '1')(
           { id: ids[1] },
         )
         await expect(remove(first, ids[0]!)).rejects.toThrow('ADMIN_LAST_ADMIN')
+        await expect(disable(first, ids[0]!)).rejects.toThrow('ADMIN_LAST_ADMIN')
       },
     )
+
+    it('requires another permanent administrator even when the target grant expires', async () => {
+      await first.execute(
+        "UPDATE odb_auth_user_roles SET valid_to = SYS_EXTRACT_UTC(SYSTIMESTAMP) + INTERVAL '1' DAY WHERE user_id = :id AND role = 'admin'",
+        { id: ids[0] },
+      )
+      await first.execute(
+        "UPDATE odb_auth_user_roles SET valid_to = SYS_EXTRACT_UTC(SYSTIMESTAMP) + INTERVAL '1' DAY WHERE user_id = :id AND role = 'admin'",
+        { id: ids[1] },
+      )
+      await expect(remove(first, ids[0]!)).rejects.toThrow('ADMIN_LAST_ADMIN')
+      await expect(disable(first, ids[0]!)).rejects.toThrow('ADMIN_LAST_ADMIN')
+      await first.execute(
+        "UPDATE odb_auth_user_roles SET valid_to = NULL WHERE user_id = :id AND role = 'admin'",
+        { id: ids[1] },
+      )
+      await expect(remove(first, ids[0]!)).resolves.toBeUndefined()
+    })
 
     it('manages role members and evaluates authorization changes and validity immediately', async () => {
       const role = `test.${ids[0]}`

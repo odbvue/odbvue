@@ -1152,7 +1152,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       })
       const users = authUsers.as('u')
       const grants = authUserRoles.as('ur')
-      const activeAdmins = () =>
+      const startedAdmins = () =>
         odbQuery()
           .selectFrom(grants)
           .join(users, cond.eq(users.id, grants.userId))
@@ -1162,7 +1162,6 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
               cond.eq(grants.role, 'admin'),
               cond.eq(users.enabled, true),
               cond.lte(grants.validFrom, odbOracle.utcNow()),
-              cond.or([cond.isNull(grants.validTo), cond.gt(grants.validTo, odbOracle.utcNow())]),
             ]),
           )
 
@@ -1174,10 +1173,17 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
           .where(cond.eq(authRoles.role, 'admin'))
           .forUpdate(),
       )
-      body.query(activeAdmins().into(targetCount).where(cond.eq(users.id, id)))
+      body.query(
+        startedAdmins()
+          .into(targetCount)
+          .where(cond.eq(users.id, id))
+          .where(
+            cond.or([cond.isNull(grants.validTo), cond.gt(grants.validTo, odbOracle.utcNow())]),
+          ),
+      )
       body.ifThen(cond.gt(targetCount, 0), (target) => {
         target.query(
-          activeAdmins()
+          startedAdmins()
             .into(otherCount)
             .where(cond.ne(users.id, id))
             .where(cond.isNull(grants.validTo)),
