@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createVuetify } from 'vuetify'
-import { VBtn, VBtnToggle, VCard, VCardText, VIcon } from 'vuetify/components'
+import { VBtn, VBtnToggle, VCard, VCardActions, VCardText, VIcon } from 'vuetify/components'
 import { mdi } from 'vuetify/iconsets/mdi-svg'
 import SystemHealth from '@/modules/admin/components/SystemHealth.vue'
 import en from '@/modules/admin/i18n/en.json'
@@ -31,6 +31,7 @@ const mountHealth = (locale: 'en' | 'de' | 'fr') =>
       plugins: [createI18n({ legacy: false, locale, messages: { en, de, fr } })],
       stubs: {
         VCard: { props: ['title'], template: '<div><h2>{{ title }}</h2><slot /></div>' },
+        VCardActions: { template: '<div class="v-card-actions"><slot /></div>' },
         VCardText: { template: '<div><slot /></div>' },
         VBtnToggle: {
           props: ['modelValue'],
@@ -38,9 +39,9 @@ const mountHealth = (locale: 'en' | 'de' | 'fr') =>
           template: '<div><slot /></div>',
         },
         VBtn: {
-          props: ['value'],
+          props: ['value', 'loading', 'disabled'],
           template:
-            '<button @click="$parent.$emit(\'update:modelValue\', value)"><slot /></button>',
+            '<button :disabled="disabled" @click="value !== undefined && $parent.$emit(\'update:modelValue\', value)"><slot /></button>',
         },
         VIcon: {
           props: ['icon', 'color'],
@@ -73,7 +74,7 @@ describe('system health', () => {
       expect(wrapper.get('[role="group"]').attributes('aria-label')).toBe(
         messages['admin.health.navigation'],
       )
-      const buttons = wrapper.findAll('button')
+      const buttons = wrapper.get('[role="group"]').findAll('button')
       expect(buttons).toHaveLength(6)
       expect(buttons[0]!.text()).toBe(messages['admin.health.overview'])
       expect(buttons[0]!.attributes('aria-pressed')).toBe('true')
@@ -82,7 +83,12 @@ describe('system health', () => {
         `${messages['admin.health.component.database']}: ${messages['admin.health.status.healthy']}`,
       )
       expect(buttons[1]!.get('[data-icon]').attributes('data-icon')).toBe('$mdiCheckCircle')
-      expect(wrapper.text()).toContain(messages['admin.health.allHealthy'])
+      expect(wrapper.text()).toContain(
+        messages['admin.health.healthyCount'].replace('{healthy}', '5').replace('{total}', '5'),
+      )
+      expect(wrapper.text()).toContain(messages['admin.health.refresh'])
+      expect(wrapper.get('.v-card-actions button').text()).toBe(messages['admin.health.refresh'])
+      expect(wrapper.text()).toContain(messages['admin.health.oldestCheck'])
       expect(wrapper.text()).not.toContain(messages['admin.health.lastRun'])
       expect(wrapper.text()).not.toContain('Check passed.')
       await buttons[1]!.trigger('click')
@@ -94,6 +100,7 @@ describe('system health', () => {
       )
       expect(wrapper.text()).toContain(messages['admin.health.diagnostics'])
       expect(wrapper.text()).toContain('Check passed.')
+      expect(wrapper.text()).not.toContain('—')
       expect(wrapper.findAll('details')).toHaveLength(0)
       expect(get).toHaveBeenCalledWith('/admin/health', { timeout: 5000 })
       expect(get).toHaveBeenCalledWith('/admin/health/database', { timeout: 5000 })
@@ -110,10 +117,11 @@ describe('system health', () => {
         plugins: [
           createI18n({ legacy: false, locale: 'en', messages: { en } }),
           createVuetify({
-            components: { VBtn, VBtnToggle, VCard, VCardText, VIcon },
+            components: { VBtn, VBtnToggle, VCard, VCardActions, VCardText, VIcon },
             icons: { defaultSet: 'mdi', aliases: icons, sets: { mdi } },
           }),
         ],
+        stubs: { VProgressCircular: true },
       },
     })
     await flushPromises()
@@ -163,6 +171,8 @@ describe('system health', () => {
     const wrapper = mountHealth('en')
     await flushPromises()
     expect(wrapper.text()).toContain('4 of 5 components are healthy.')
+    expect(wrapper.get('[role="alert"]').text()).toBe(en['admin.health.loadError'])
+    expect(wrapper.text()).toContain(`${en['admin.health.oldestCheck']}: Unknown`)
     expect(wrapper.find('button[aria-label="Overview: Unknown"]').exists()).toBe(true)
     const storage = wrapper.get('button[aria-label="Storage: Unknown"]')
     expect(storage.get('[data-icon]').attributes('data-icon')).toBe('$mdiMinus')
@@ -227,8 +237,110 @@ describe('system health', () => {
     const wrapper = mountHealth('en')
     await flushPromises()
     expect(wrapper.text()).toContain('5 of 5 components are healthy.')
-    expect(wrapper.text()).not.toContain(en['admin.health.allHealthy'])
     expect(wrapper.find('button[aria-label="Overview: Critical"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('refreshes without overlapping requests and keeps existing data until loading finishes', async () => {
+    const wrapper = mountHealth('en')
+    await flushPromises()
+    const refresh = wrapper.findAll('button').find((button) => button.text() === 'Refresh')!
+    const originalText = wrapper.text()
+    let resolveSummary!: (value: unknown) => void
+    get.mockImplementation((url: string) =>
+      url === '/admin/health'
+        ? new Promise((resolve) => {
+            resolveSummary = resolve
+          })
+        : Promise.resolve(
+            success({ ...check, status: 'warning', lastRun: '2025-01-01T10:00:00Z' }),
+          ),
+    )
+    await refresh.trigger('click')
+    expect(refresh.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toBe(originalText)
+    await refresh.trigger('click')
+    expect(get).toHaveBeenCalledTimes(7)
+    resolveSummary(success({ status: 'warning', components }))
+    await flushPromises()
+    expect(refresh.attributes('disabled')).toBeUndefined()
+    expect(get).toHaveBeenCalledTimes(12)
+    expect(wrapper.text()).toContain('0 of 5 components are healthy.')
+    expect(wrapper.text()).toContain('1/1/2025, 10:00:00 AM UTC')
+    expect(wrapper.find('button[aria-label="Overview: Warning"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('retains the previous data on summary failure, then recovers', async () => {
+    const wrapper = mountHealth('en')
+    await flushPromises()
+    const refresh = wrapper.findAll('button').find((button) => button.text() === 'Refresh')!
+    const originalText = wrapper.text()
+    get.mockResolvedValueOnce(failed)
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe(en['admin.health.loadError'])
+    expect(wrapper.text().replace(en['admin.health.loadError'], '')).toBe(originalText)
+    expect(get).toHaveBeenCalledTimes(7)
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(get).toHaveBeenCalledTimes(13)
+    wrapper.unmount()
+  })
+
+  it('shows the oldest check and reports a check that has never run', async () => {
+    get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url === '/admin/health'
+          ? success({ status: 'healthy', components })
+          : url.endsWith('/storage')
+            ? success({ ...check, lastRun: '2025-01-01T10:00:00Z' })
+            : success(check),
+      ),
+    )
+    const wrapper = mountHealth('en')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Oldest check: 1/1/2025, 10:00:00 AM UTC')
+    get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url === '/admin/health'
+          ? success({ status: 'unknown', components })
+          : url.endsWith('/storage')
+            ? success({ ...check, status: 'unknown', lastRun: null })
+            : success(check),
+      ),
+    )
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Refresh')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(`Oldest check: ${en['admin.health.never']}`)
+    wrapper.unmount()
+  })
+
+  it('clears stale diagnostics when a component refresh fails', async () => {
+    const wrapper = mountHealth('en')
+    await flushPromises()
+    get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url === '/admin/health'
+          ? success({ status: 'healthy', components })
+          : url.endsWith('/storage')
+            ? failed
+            : success(check),
+      ),
+    )
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Refresh')!
+      .trigger('click')
+    await flushPromises()
+    await wrapper.get('button[aria-label="Storage: Unknown"]').trigger('click')
+    expect(wrapper.text()).toContain(en['admin.health.detailUnavailable'])
+    expect(wrapper.text()).not.toContain('Check passed.')
+    expect(wrapper.get('[role="alert"]').text()).toBe(en['admin.health.loadError'])
     wrapper.unmount()
   })
 })

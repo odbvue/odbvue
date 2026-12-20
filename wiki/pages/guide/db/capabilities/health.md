@@ -10,8 +10,10 @@ admin-only endpoints are `GET /admin/health` (overall status and component
 statuses) and `GET /admin/health/:component` (status, `lastRun` in UTC, and
 diagnostic detail). A missing or over-three-minute-old snapshot is `unknown`.
 Overall severity is critical, warning, unknown, then healthy. If the API or
-database is unavailable, the dashboard cannot obtain a fresh snapshot and
-shows unknown.
+database is unavailable, the dashboard cannot obtain fresh data. Use Refresh
+to reload the dashboard. A failed summary request leaves the previous data in
+place. Failed component requests are shown as unknown. The endpoints are read
+separately, so their results are not an atomic snapshot.
 
 | Component     | Check                                                                                                                                                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

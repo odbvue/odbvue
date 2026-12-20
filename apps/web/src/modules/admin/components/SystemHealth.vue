@@ -46,18 +46,24 @@
         </v-btn-toggle>
       </div>
       <template v-if="selected === 'overview'">
-        <p v-if="hasSummary">
+        <p>
+          <strong>{{ t('admin.health.overview') }}</strong
+          >: {{ statusLabel(overall) }}
+        </p>
+        <p>{{ t('admin.health.oldestCheck') }}: {{ oldestCheck }}</p>
+        <p class="mt-3">
           {{
-            healthyCount === names.length && overall === 'healthy'
-              ? t('admin.health.allHealthy')
-              : t('admin.health.healthyCount', { healthy: healthyCount, total: names.length })
+            hasSummary
+              ? t('admin.health.healthyCount', { healthy: healthyCount, total: names.length })
+              : t('admin.health.detailUnavailable')
           }}
         </p>
       </template>
       <template v-else>
         <p>
-          <strong>{{ t(`admin.health.component.${selected}`) }}</strong>
-          — {{ statusLabel(statuses[selected]) }}
+          <strong>{{ t(`admin.health.component.${selected}`) }}</strong
+          >:
+          {{ statusLabel(statuses[selected]) }}
         </p>
         <p>{{ t('admin.health.lastRun') }}: {{ lastRun(selected) }}</p>
         <p class="mt-3">
@@ -66,6 +72,17 @@
         </p>
       </template>
     </v-card-text>
+    <v-card-actions>
+      <v-btn
+        prepend-icon="$mdiRefresh"
+        class="text-none"
+        :loading="loading"
+        :disabled="loading"
+        @click="refresh"
+      >
+        {{ t('admin.health.refresh') }}
+      </v-btn>
+    </v-card-actions>
   </v-card>
 </template>
 
@@ -93,6 +110,7 @@ const statuses = ref<Record<Name, Status>>({
 const checks = ref<Partial<Record<Name, Check>>>({})
 const loadError = ref(false)
 const hasSummary = ref(false)
+const loading = ref(false)
 const status = (value: unknown): Status =>
   value === 'healthy' || value === 'warning' || value === 'critical' ? value : 'unknown'
 const statusLabel = (value: Status) => t(`admin.health.status.${value}`)
@@ -115,41 +133,57 @@ const overall = computed<Status>(() => {
 const healthyCount = computed(
   () => Object.values(statuses.value).filter((s) => s === 'healthy').length,
 )
-const formatDate = (value: string) =>
+const formatDate = (value: string | Date) =>
   new Date(value).toLocaleString(locale.value, { timeZone: 'UTC' }) + ' UTC'
 const lastRun = (name: Name) => {
   const value = checks.value[name]?.lastRun
   return value ? formatDate(value) : t('admin.health.never')
 }
-
-onMounted(async () => {
-  const { data, error } = await http.get<components['schemas']['AdminReadHealthResponse']>(
-    '/admin/health',
-    {
-      timeout: 5000,
-    },
-  )
-  if (error || !data || !data.components || typeof data.components !== 'object') {
-    loadError.value = true
-    return
-  }
-  summaryStatus.value = status(data.status)
-  for (const name of names) {
-    if (name in data.components) {
-      statuses.value[name] = status(Reflect.get(data.components, name))
-    }
-  }
-  hasSummary.value = true
-  await Promise.all(
-    names.map(async (name) => {
-      const result = await http.get<Check>(`/admin/health/${name}`, { timeout: 5000 })
-      if (result.error || !result.data) {
-        statuses.value[name] = 'unknown'
-        return
-      }
-      checks.value[name] = result.data
-      statuses.value[name] = status(result.data.status)
-    }),
-  )
+const oldestCheck = computed(() => {
+  const results = names.map((name) => checks.value[name])
+  if (results.some((result) => !result)) return t('admin.health.status.unknown')
+  if (results.some((result) => !result?.lastRun)) return t('admin.health.never')
+  const times = results.map((result) => Date.parse(result?.lastRun ?? ''))
+  if (times.some((time) => !Number.isFinite(time))) return t('admin.health.status.unknown')
+  return formatDate(new Date(Math.min(...times)))
 })
+
+const refresh = async () => {
+  if (loading.value) return
+  loading.value = true
+  loadError.value = false
+  try {
+    const { data, error } = await http.get<components['schemas']['AdminReadHealthResponse']>(
+      '/admin/health',
+      { timeout: 5000 },
+    )
+    if (error || !data || !data.components || typeof data.components !== 'object') {
+      loadError.value = true
+      return
+    }
+    const results = await Promise.all(
+      names.map((name) => http.get<Check>(`/admin/health/${name}`, { timeout: 5000 })),
+    )
+    const nextChecks: Partial<Record<Name, Check>> = {}
+    const nextStatuses = { ...statuses.value }
+    names.forEach((name, index) => {
+      const result = results[index]!
+      if (result.error || !result.data) {
+        nextStatuses[name] = 'unknown'
+        loadError.value = true
+      } else {
+        nextChecks[name] = result.data
+        nextStatuses[name] = status(result.data.status)
+      }
+    })
+    summaryStatus.value = status(data.status)
+    statuses.value = nextStatuses
+    checks.value = nextChecks
+    hasSummary.value = true
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(refresh)
 </script>
