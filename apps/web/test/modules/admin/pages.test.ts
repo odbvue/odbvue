@@ -16,6 +16,8 @@ import Users from '@/modules/admin/pages/users/index.vue'
 import UserDetails from '@/modules/admin/pages/users/[id].vue'
 import UserDetailsTab from '@/modules/admin/pages/users/[id]/index.vue'
 import UserPermissionsTab from '@/modules/admin/pages/users/[id]/permissions.vue'
+import UserSessionsTab from '@/modules/admin/pages/users/[id]/sessions.vue'
+import UserIdentitiesTab from '@/modules/admin/pages/users/[id]/identities.vue'
 import UserAuditTab from '@/modules/admin/pages/users/[id]/audit.vue'
 import UserEmailsTab from '@/modules/admin/pages/users/[id]/emails.vue'
 import UserStorageTab from '@/modules/admin/pages/users/[id]/storage.vue'
@@ -153,6 +155,12 @@ async function setup(
             path: 'permissions',
             name: '/admin/users/[id]/permissions',
             component: UserPermissionsTab,
+          },
+          { path: 'sessions', name: '/admin/users/[id]/sessions', component: UserSessionsTab },
+          {
+            path: 'identities',
+            name: '/admin/users/[id]/identities',
+            component: UserIdentitiesTab,
           },
           { path: 'audit', name: '/admin/users/[id]/audit', component: UserAuditTab },
           { path: 'emails', name: '/admin/users/[id]/emails', component: UserEmailsTab },
@@ -882,6 +890,8 @@ describe('admin page metadata', () => {
           VCardText: container,
           VCardActions: container,
           VSpacer: container,
+          VBtn: true,
+          VBtnToggle: container,
         },
       },
     })
@@ -905,7 +915,15 @@ describe('admin page metadata', () => {
       const wrapper = mount(Admin, {
         global: {
           plugins: [createI18n({ legacy: false, locale, messages: { [locale]: translations } })],
-          stubs: { VContainer: container, VRow: container, VCol: container, VCard: card },
+          stubs: {
+            VContainer: container,
+            VRow: container,
+            VCol: container,
+            VCard: card,
+            VCardText: container,
+            VBtn: true,
+            VBtnToggle: container,
+          },
         },
       })
       wrappers.push(wrapper)
@@ -916,7 +934,7 @@ describe('admin page metadata', () => {
   )
 
   it('discovers the landing page, users list, user details, roles, audit, and settings', () => {
-    expect(Object.keys(pages)).toHaveLength(15)
+    expect(Object.keys(pages)).toHaveLength(17)
   })
 
   describe('admin emails', () => {
@@ -1474,7 +1492,7 @@ describe('admin page metadata', () => {
   })
 
   it.each(Object.entries(pages))('restricts %s to administrators', (path, source) => {
-    const metadata = source.match(/definePage\(\{\s*meta:\s*\{([\s\S]*?)\n\s*\},?\s*\}\)/)?.[1]
+    const metadata = source.match(/definePage\(\{\s*meta:\s*\{([\s\S]*?)\}\s*,?\s*\}\)/)?.[1]
     expect(metadata).toMatch(/\baccess:\s*\[\s*'admin'\s*\]/)
     expect(metadata).toMatch(
       path.includes('/[id]') || path.includes('/[name]')
@@ -2063,6 +2081,8 @@ describe('admin user details', () => {
     expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
       messages['admin.details'],
       messages['admin.permissions'],
+      messages['admin.sessions'],
+      messages['admin.identities'],
       messages['admin.audit'],
       messages['admin.emails'],
       messages['admin.storage'],

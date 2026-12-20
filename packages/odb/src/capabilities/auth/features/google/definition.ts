@@ -95,7 +95,32 @@ export function defineAuthGoogle(
           handler.insertInto(authIdentities, { issuer, subject, userId })
         })
       })
+      body.query(
+        odbQuery()
+          .selectFrom(authUsers)
+          .select(authUsers.id)
+          .into(userId)
+          .where(cond.and([cond.eq(authUsers.id, userId), cond.eq(authUsers.enabled, true)]))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(authIdentities)
+          .select(authIdentities.userId)
+          .into(userId)
+          .where(
+            cond.and([
+              cond.eq(authIdentities.issuer, issuer),
+              cond.eq(authIdentities.subject, subject),
+              cond.eq(authIdentities.userId, userId),
+            ]),
+          ),
+      )
       body.call(openSession.invoke(userId, accessToken, refreshToken))
+      body.when('NO_DATA_FOUND', (handler) => {
+        handler.rollback('odb_google_login')
+        handler.unauthorized('GOOGLE_IDENTITY_INVALID')
+      })
       body.when('DUP_VAL_ON_INDEX', (handler) => {
         handler.rollback('odb_google_login')
         handler.conflict('GOOGLE_EMAIL_EXISTS')

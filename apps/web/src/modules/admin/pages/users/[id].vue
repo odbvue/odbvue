@@ -6,6 +6,12 @@
       <v-tab value="permissions" :to="tabLocation('permissions')" :disabled="!user" exact>
         {{ t('admin.permissions') }}
       </v-tab>
+      <v-tab value="sessions" :to="tabLocation('sessions')" :disabled="!user" exact>
+        {{ t('admin.sessions') }}
+      </v-tab>
+      <v-tab value="identities" :to="tabLocation('identities')" :disabled="!user" exact>
+        {{ t('admin.identities') }}
+      </v-tab>
       <v-tab value="audit" :to="tabLocation('audit')" :disabled="!user" exact>
         {{ t('admin.audit') }}
       </v-tab>
@@ -57,19 +63,23 @@ const id = computedRouteParam(route, 'id')
 const tabRoutes = {
   details: '/admin/users/[id]/',
   permissions: '/admin/users/[id]/permissions',
+  sessions: '/admin/users/[id]/sessions',
+  identities: '/admin/users/[id]/identities',
   audit: '/admin/users/[id]/audit',
   emails: '/admin/users/[id]/emails',
   storage: '/admin/users/[id]/storage',
 } as const
 const tab = computed(() => {
   if (route.name === tabRoutes.permissions) return 'permissions'
+  if (route.name === tabRoutes.sessions) return 'sessions'
+  if (route.name === tabRoutes.identities) return 'identities'
   if (route.name === tabRoutes.audit) return 'audit'
   if (route.name === tabRoutes.emails) return 'emails'
   if (route.name === tabRoutes.storage) return 'storage'
   return 'details'
 })
 
-function tabLocation(value: 'details' | 'permissions' | 'audit' | 'emails' | 'storage') {
+function tabLocation(value: keyof typeof tabRoutes) {
   return {
     name: tabRoutes[value],
     params: { id: id.value },

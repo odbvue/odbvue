@@ -33,6 +33,13 @@ const passwordForm = defineComponent({
   template: '<div data-testid="password-form" />',
 })
 const container = { template: '<div><slot /></div>' }
+const isMissingRouteWarning = (args: unknown[]) =>
+  args.some(
+    (arg) =>
+      typeof arg === 'string' &&
+      arg.includes('[VUE_ROUTER_R0004]') &&
+      arg.includes('"/missing-route"'),
+  )
 
 async function openGoogle(wrapper: ReturnType<typeof mount>) {
   const action = wrapper.findAll('button').find((item) => item.text() === 'auth.google.connect')
@@ -318,14 +325,27 @@ describe('explicit Google connection in account settings', () => {
   it.each(['https://evil.example', '//evil.example', '/login', '/missing-route'])(
     'never follows unsafe callback destination %s',
     async (redirect) => {
-      const context = await setup({
-        location: `/settings/account?google=linked&redirect=${encodeURIComponent(redirect)}`,
-      })
-      expect(context.router.currentRoute.value.path).toBe('/settings/account')
-      expect(context.wrapper.find('form').exists()).toBe(false)
-      expect(context.wrapper.text()).not.toContain('auth.google.link.skip')
-      expect(assign).not.toHaveBeenCalled()
-      context.wrapper.unmount()
+      const originalWarn = console.warn
+      const warning =
+        redirect === '/missing-route'
+          ? vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+              if (isMissingRouteWarning(args)) return
+              originalWarn(...args)
+            })
+          : undefined
+      try {
+        const context = await setup({
+          location: `/settings/account?google=linked&redirect=${encodeURIComponent(redirect)}`,
+        })
+        expect(context.router.currentRoute.value.path).toBe('/settings/account')
+        expect(context.wrapper.find('form').exists()).toBe(false)
+        expect(context.wrapper.text()).not.toContain('auth.google.link.skip')
+        expect(assign).not.toHaveBeenCalled()
+        if (warning) expect(warning.mock.calls.some(isMissingRouteWarning)).toBe(true)
+        context.wrapper.unmount()
+      } finally {
+        warning?.mockRestore()
+      }
     },
   )
 

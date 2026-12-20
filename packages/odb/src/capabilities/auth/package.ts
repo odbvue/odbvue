@@ -15,7 +15,7 @@ import { defineAuthProfile } from './features/profile/definition.js'
 /** One transport-independent PL/SQL API, composed from typed auth domains. */
 export const odbAuthPackage = odbPackage('odb_auth', (pkg) => {
   const policy = defineAuthPolicy(pkg)
-  const identities = defineAuthIdentities(pkg)
+  const identities = defineAuthIdentities(pkg, policy.featureEnabled)
   const sessions = defineAuthSessions(pkg)
   const dependencies = { ...policy, ...identities, ...sessions }
   const signup = defineAuthSignup(pkg, dependencies)
@@ -36,6 +36,8 @@ export const odbAuthPackage = odbPackage('odb_auth', (pkg) => {
     ...google,
     refresh: sessions.refresh,
     logout: sessions.logout,
+    revokeSessions: sessions.revokeSessions,
+    unlinkIdentity: identities.unlinkIdentity,
     ...users,
     ...profile,
     ...authorization,

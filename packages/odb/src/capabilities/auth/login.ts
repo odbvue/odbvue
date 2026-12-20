@@ -113,6 +113,19 @@ export function defineAuthLogin(
               .forUpdate(),
           )
           found.ifThen(cond.ne(enabled, 1), (denied) => denied.unauthorized('INVALID_CREDENTIALS'))
+          found.query(
+            odbQuery()
+              .selectFrom(authIdentities)
+              .select(authIdentities.userId)
+              .into(userId)
+              .where(
+                cond.and([
+                  cond.eq(authIdentities.issuer, 'ldap'),
+                  cond.eq(authIdentities.subject, ldapSubject),
+                  cond.eq(authIdentities.userId, userId),
+                ]),
+              ),
+          )
           found.call(odbRateLimitApi.success(odbLiteral('AUTH_LOGIN_USERNAME'), loginSubject))
           found.return()
         })

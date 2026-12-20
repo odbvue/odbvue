@@ -454,6 +454,25 @@ migration, and application services are included in the app migration.
 Rebuild and redeploy the database to install them; no
 separate incremental profile migration is supplied.
 
+### Administrative access management
+
+The admin user page lists session metadata and linked password, LDAP, and Google
+identities. The admin-only services are `GET /admin/users/:id/sessions`,
+`DELETE /admin/users/:id/sessions/:sessionId`, `DELETE /admin/users/:id/sessions`,
+`GET /admin/users/:id/identities`, and
+`DELETE /admin/users/:id/identities/:identityId`. Lists use opaque cursor paging;
+neither password hashes nor refresh-token hashes are returned. Session device and
+IP metadata are shown when available.
+
+Unlinking requires another linked provider enabled by the deployment policy.
+It revokes all of the user's sessions and invalidates outstanding authentication
+challenges. Revocation and unlinking serialize against account changes and session
+creation. Disabling an account likewise invalidates access tokens and revokes sessions.
+The trusted `odbAuth.listSessions`, `odbAuth.revokeSessions`, and
+`odbAuth.unlinkIdentity` helpers do not themselves authorize an actor; callers must
+enforce authorization. These schema changes modify the existing bootstrap and admin
+migrations and require a database redeployment.
+
 The app API migration (`apps/db/src/migrations/00000000000001-app.ts`)
 installs `pck_app`, which exposes these endpoints beneath `/auth`. `odbAuth` does
 not register them; the application package does.

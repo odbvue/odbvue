@@ -475,6 +475,32 @@ export const odbAuth = {
     return odbAuthPackage.logout(refreshToken)
   },
 
+  /** Trusted administration: pass NULL as sessionId to revoke every session. */
+  revokeSessions(userId: PlsqlRenderable, sessionId: PlsqlRenderable) {
+    return odbAuthPackage.revokeSessions(userId, sessionId)
+  },
+
+  /** Trusted administration: query session metadata without refresh-token hashes. */
+  listSessions(userId: PlsqlRenderable) {
+    return odbQuery()
+      .selectFrom(authSessions)
+      .select([
+        authSessions.id,
+        authSessions.createdAt,
+        authSessions.lastUsedAt,
+        authSessions.expiresAt,
+        authSessions.revokedAt,
+        authSessions.userAgent,
+        authSessions.ipAddress,
+      ])
+      .where(cond.eq(authSessions.userId, userId))
+  },
+
+  /** Trusted administration: unlink an identity while preserving a usable sign-in method. */
+  unlinkIdentity(userId: PlsqlRenderable, identityId: PlsqlRenderable) {
+    return odbAuthPackage.unlinkIdentity(userId, identityId)
+  },
+
   /** `odb_auth.read_user(<userId>, <username>, <displayName>)` with OUT profile fields. */
   readUser(userId: PlsqlRenderable, username: PlsqlRenderable, displayName: PlsqlRenderable) {
     return odbAuthPackage.readUser(userId, username, displayName)

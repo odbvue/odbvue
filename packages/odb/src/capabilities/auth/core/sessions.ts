@@ -179,5 +179,34 @@ export function defineAuthSessions(pkg: PackageImpl) {
     },
   )
 
-  return { openSession, refresh, logout }
+  const revokeSessions = pkg.proc(
+    'revoke_sessions',
+    { in: { userId: authUsers.id, sessionId: authSessions.id } },
+    ({ params: { userId, sessionId }, body }) => {
+      const { foundId } = body.variables({ foundId: authUsers.id })
+      body.query(
+        odbQuery()
+          .selectFrom(authUsers)
+          .select(authUsers.id)
+          .into(foundId)
+          .where(cond.eq(authUsers.id, userId))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(authSessions)
+          .set({ revokedAt: odbOracle.utcNow() })
+          .where(
+            cond.and([
+              cond.eq(authSessions.userId, userId),
+              cond.isNull(authSessions.revokedAt),
+              cond.or([cond.isNull(sessionId), cond.eq(authSessions.id, sessionId)]),
+            ]),
+          ),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('AUTH_USER_NOT_FOUND'))
+    },
+  )
+
+  return { openSession, refresh, logout, revokeSessions }
 }

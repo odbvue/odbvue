@@ -2,6 +2,7 @@ import { odbTable } from '../../../../schema/table.js'
 import { authUsers } from './users.js'
 
 export const authIdentities = odbTable('odb_auth_identities', (t) => ({
+  id: t.guid().primaryKey().defaultSysGuid(),
   issuer: t.string(128).notNull(),
   subject: t.string(255).notNull(),
   userId: t.guid().notNull(),

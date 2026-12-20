@@ -130,7 +130,9 @@ declare module 'vue-router/auto-routes' {
       | '/admin/users/[id]/'
       | '/admin/users/[id]/audit'
       | '/admin/users/[id]/emails'
+      | '/admin/users/[id]/identities'
       | '/admin/users/[id]/permissions'
+      | '/admin/users/[id]/sessions'
       | '/admin/users/[id]/storage'
     >,
     '/admin/users/[id]/': RouteRecordInfo<
@@ -154,9 +156,23 @@ declare module 'vue-router/auto-routes' {
       { id: ParamValue<false> },
       | never
     >,
+    '/admin/users/[id]/identities': RouteRecordInfo<
+      '/admin/users/[id]/identities',
+      '/admin/users/:id/identities',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
     '/admin/users/[id]/permissions': RouteRecordInfo<
       '/admin/users/[id]/permissions',
       '/admin/users/:id/permissions',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
+    '/admin/users/[id]/sessions': RouteRecordInfo<
+      '/admin/users/[id]/sessions',
+      '/admin/users/:id/sessions',
       { id: ParamValue<true> },
       { id: ParamValue<false> },
       | never
@@ -553,7 +569,9 @@ declare module 'vue-router/auto-routes' {
         | '/admin/users/[id]/'
         | '/admin/users/[id]/audit'
         | '/admin/users/[id]/emails'
+        | '/admin/users/[id]/identities'
         | '/admin/users/[id]/permissions'
+        | '/admin/users/[id]/sessions'
         | '/admin/users/[id]/storage'
       views:
         | 'default'
@@ -584,9 +602,25 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/modules/admin/pages/users/[id]/identities.vue': {
+      routes:
+        | '/admin/users/[id]/identities'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'src/modules/admin/pages/users/[id]/permissions.vue': {
       routes:
         | '/admin/users/[id]/permissions'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/admin/pages/users/[id]/sessions.vue': {
+      routes:
+        | '/admin/users/[id]/sessions'
       views:
         | never
       pathParamNames:

@@ -229,6 +229,8 @@ describe('admin user details view', () => {
               name: '/admin/users/[id]/permissions',
               component: UserPermissionsTab,
             },
+            { path: 'sessions', name: '/admin/users/[id]/sessions', component: {} },
+            { path: 'identities', name: '/admin/users/[id]/identities', component: {} },
             { path: 'audit', name: '/admin/users/[id]/audit', component: UserAudit },
             { path: 'emails', name: '/admin/users/[id]/emails', component: {} },
             { path: 'storage', name: '/admin/users/[id]/storage', component: {} },
@@ -265,6 +267,8 @@ describe('admin user details view', () => {
       expect(tabs.map((tab) => tab.props('value'))).toEqual([
         'details',
         'permissions',
+        'sessions',
+        'identities',
         'audit',
         'emails',
         'storage',
@@ -380,10 +384,10 @@ describe('admin user details view', () => {
           resolve()
         })
       })
-      await tabs[2]!.trigger('click', { button: 0 })
+      await tabs[4]!.trigger('click', { button: 0 })
       await auditNavigation
       await flushPromises()
-      expect(tabs[2]?.attributes('aria-selected')).toBe('true')
+      expect(tabs[4]?.attributes('aria-selected')).toBe('true')
       expect(get).toHaveBeenLastCalledWith(
         `/admin/users/${user.id}/audit`,
         expect.objectContaining({

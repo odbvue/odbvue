@@ -533,6 +533,11 @@ describe('app-owned ORDS migrations', () => {
       'GET',
       'GET',
       'GET',
+      'GET',
+      'DELETE',
+      'DELETE',
+      'GET',
+      'DELETE',
       'PUT',
       'GET',
       'GET',
@@ -552,7 +557,11 @@ describe('app-owned ORDS migrations', () => {
     expect(new Set(endpoints.map((endpoint) => endpoint.toNode().module))).toEqual(
       new Set(['admin']),
     )
-    for (const endpoint of endpoints.slice(7, 10)) {
+    for (const endpoint of endpoints.filter((candidate) =>
+      ['list_users', 'get_user', 'set_user_enabled'].includes(
+        candidate.toNode().procedureName.toLowerCase(),
+      ),
+    )) {
       const node = endpoint.toNode()
       expect(node.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
       const columns = node.params.find((param) => param.resultColumns?.length)?.resultColumns
@@ -595,6 +604,10 @@ describe('app-owned ORDS migrations', () => {
       '/admin/storage/{id}',
       '/admin/users',
       '/admin/users/{id}',
+      '/admin/users/{id}/sessions',
+      '/admin/users/{id}/sessions/{sessionId}',
+      '/admin/users/{id}/identities',
+      '/admin/users/{id}/identities/{identityId}',
       '/admin/users/{id}/status',
       '/admin/roles',
       '/admin/users/{id}/roles',
@@ -776,11 +789,15 @@ describe('app-owned ORDS migrations', () => {
 
   it('gates role services to admins and preserves existing grants on repeated adds', async () => {
     const { adminPackage, migration } = await migrations['00000000000003-admin']()
-    const [catalog, grants, available, mutation] = compileApplicationEndpoints(
-      adminPackage.application(),
+    const nodes = compileApplicationEndpoints(adminPackage.application()).map((endpoint) =>
+      endpoint.toNode(),
     )
-      .slice(10)
-      .map((endpoint) => endpoint.toNode())
+    const [catalog, grants, available, mutation] = [
+      'list_roles',
+      'list_user_roles',
+      'list_available_user_roles',
+      'set_user_role',
+    ].map((name) => nodes.find((node) => node.procedureName.toLowerCase() === name))
     for (const node of [catalog, grants, available, mutation]) {
       expect(node?.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
     }
