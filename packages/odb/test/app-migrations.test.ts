@@ -854,6 +854,32 @@ describe('app-owned ORDS migrations', () => {
     })
   })
 
+  it('serializes admin removal and disable before checking active grants and locking users', async () => {
+    const sql = (await load('00000000000003-admin')).compile().up().join('\n')
+    const procedure = (name: string) => {
+      const start = sql.indexOf(`PROCEDURE ${name}(`)
+      expect(start).toBeGreaterThanOrEqual(0)
+      const bodyStart = sql.indexOf(`PROCEDURE ${name}(`, start + 1)
+      expect(bodyStart).toBeGreaterThan(start)
+      return sql.slice(bodyStart, sql.indexOf(`END ${name};`, bodyStart))
+    }
+    const guard = procedure('protect_last_admin')
+    expect(guard).toContain("FROM odb_auth_roles WHERE role = 'admin' FOR UPDATE")
+    expect(guard).toContain("ur.role = 'admin'")
+    expect(guard).toContain('u.enabled = 1')
+    expect(guard).toContain('ur.valid_from <= SYS_EXTRACT_UTC(SYSTIMESTAMP)')
+    expect(guard).toContain('ur.valid_to > SYS_EXTRACT_UTC(SYSTIMESTAMP)')
+    expect(guard).toContain('u.id = p_id')
+    expect(guard).toContain('u.id != p_id AND ur.valid_to IS NULL')
+    expect(guard).toContain('ADMIN_LAST_ADMIN')
+    const status = procedure('set_user_enabled')
+    const role = procedure('set_user_role')
+    expect(status.indexOf('protect_last_admin(p_id)')).toBeLessThan(status.indexOf('FOR UPDATE'))
+    expect(role.indexOf('protect_last_admin(p_id)')).toBeLessThan(role.indexOf('FOR UPDATE'))
+    expect(status).toContain('protect_last_admin(p_id)')
+    expect(role).toContain('protect_last_admin(p_id)')
+  })
+
   it('serializes every existing typed cursor service using its OpenAPI camelCase row names', async () => {
     const packages = [
       (await migrations['00000000000001-app']()).appPackage,

@@ -931,6 +931,52 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     response: { items: getUser.parameters.items },
   })
 
+  const protectLastAdmin = pkg.proc(
+    'protect_last_admin',
+    { in: { id: odbType.guid() } },
+    ({ params: { id }, body }) => {
+      const { lockedRole, targetCount, otherCount } = body.variables({
+        lockedRole: authRoles.role,
+        targetCount: odbType.integer(),
+        otherCount: odbType.integer(),
+      })
+      const users = authUsers.as('u')
+      const grants = authUserRoles.as('ur')
+      const activeAdmins = () =>
+        odbQuery()
+          .selectFrom(grants)
+          .join(users, cond.eq(users.id, grants.userId))
+          .select('COUNT(*)')
+          .where(
+            cond.and([
+              cond.eq(grants.role, 'admin'),
+              cond.eq(users.enabled, true),
+              cond.lte(grants.validFrom, odbOracle.utcNow()),
+              cond.or([cond.isNull(grants.validTo), cond.gt(grants.validTo, odbOracle.utcNow())]),
+            ]),
+          )
+
+      body.query(
+        odbQuery()
+          .selectFrom(authRoles)
+          .select(authRoles.role)
+          .into(lockedRole)
+          .where(cond.eq(authRoles.role, 'admin'))
+          .forUpdate(),
+      )
+      body.query(activeAdmins().into(targetCount).where(cond.eq(users.id, id)))
+      body.ifThen(cond.gt(targetCount, 0), (target) => {
+        target.query(
+          activeAdmins()
+            .into(otherCount)
+            .where(cond.ne(users.id, id))
+            .where(cond.isNull(grants.validTo)),
+        )
+        target.ifThen(cond.eq(otherCount, 0), (last) => last.conflict('ADMIN_LAST_ADMIN'))
+      })
+    },
+  )
+
   const setUserEnabled = pkg.proc(
     'set_user_enabled',
     {
@@ -946,6 +992,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       body.ifThen(cond.and([cond.eq(id, actorId), cond.eq(enabled, false)]), (forbidden) =>
         forbidden.forbidden('ADMIN_SELF_DISABLE_FORBIDDEN'),
       )
+      body.ifThen(cond.eq(enabled, false), (disable) => disable.call(protectLastAdmin.invoke(id)))
       body.ifThen(
         cond.eq(enabled, true),
         (enable) => enable.set(requestedEnabled, 1),
@@ -1164,6 +1211,9 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       body.ifThen(
         cond.and([cond.eq(id, actorId), cond.eq(role, 'admin'), cond.eq(assigned, false)]),
         (forbidden) => forbidden.forbidden('ADMIN_SELF_ROLE_REMOVAL_FORBIDDEN'),
+      )
+      body.ifThen(cond.and([cond.eq(role, 'admin'), cond.eq(assigned, false)]), (remove) =>
+        remove.call(protectLastAdmin.invoke(id)),
       )
       body.query(findUserId(id).into(foundId).forUpdate())
       body.ifThen(

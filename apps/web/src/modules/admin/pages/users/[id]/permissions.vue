@@ -206,7 +206,10 @@ async function setRole(role: string, assigned: boolean) {
     const result = await ui.action('admin.users.roles.save', async () => {
       const payload: RoleUpdate = { role, assigned }
       const { error } = await http.put(endpoint.value, payload)
-      if (error) throw new Error('admin.updateRoleError')
+      if (error) {
+        if (error.status === 409 && error.problem?.code === 'ADMIN_LAST_ADMIN') throw error
+        throw new Error('admin.updateRoleError')
+      }
     })
     if (assigned) showAvailable.value = false
     if (!result.ok) return

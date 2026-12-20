@@ -30,6 +30,7 @@
   "admin.emailInvalidInterval": "Geben Sie einen gültigen Zeitraum mit Beginn vor dem Ende ein.",
   "errors.ADMIN_EMAIL_DATE_INVALID": "Geben Sie gültige E-Mail-Daten ein.",
   "errors.ADMIN_EMAIL_INTERVAL_INVALID": "Der Beginn muss vor oder gleich dem Ende liegen.",
+  "errors.ADMIN_LAST_ADMIN": "Mindestens ein aktiver Administrator mit einer unbefristeten Rolle muss verbleiben.",
   "admin.emailSubject": "Betreff",
   "admin.emailSent": "Gesendet",
   "admin.emailFailed": "Fehlgeschlagen",

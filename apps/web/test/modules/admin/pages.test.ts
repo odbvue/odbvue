@@ -2244,6 +2244,39 @@ describe('admin user details', () => {
     expect(refetchTable).toHaveBeenCalledExactlyOnceWith('first')
   })
 
+  it.each([
+    ['en', messages],
+    ['de', de],
+    ['fr', fr],
+  ] as const)(
+    'reports the last administrator conflict in %s when removing a role',
+    async (locale, translations) => {
+      const previous = i18n.global.locale.value
+      i18n.global.mergeLocaleMessage(locale, translations)
+      i18n.global.locale.value = locale
+      try {
+        const { wrapper } = await setup('permissions')
+        const admin = { role: 'admin' }
+        putRole.mockResolvedValueOnce({
+          ...failure(409),
+          error: Object.assign(new Error('Conflict'), {
+            status: 409,
+            request: '/admin/users/roles',
+            problem: { code: 'ADMIN_LAST_ADMIN' },
+          }),
+        })
+        wrapper.findComponent(table).vm.$emit('action', 'admin.removeRole', [admin], admin)
+        await flushPromises()
+        await wrapper.get('[role="dialog"] button:last-of-type').trigger('click')
+        await flushPromises()
+        expect(ui.notification.value?.message).toBe(translations['errors.ADMIN_LAST_ADMIN'])
+        expect(refetchTable).not.toHaveBeenCalled()
+      } finally {
+        i18n.global.locale.value = previous
+      }
+    },
+  )
+
   it('closes the confirmation during removal, blocks a second submission, and alerts on failure', async () => {
     const { wrapper } = await setup(true)
     await wrapper.get('button[role="tab"][value="permissions"]').trigger('click')
@@ -2471,6 +2504,25 @@ describe('admin user details', () => {
     await disable.trigger('click')
     expect(put).not.toHaveBeenCalled()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('reports the last administrator conflict without changing account status', async () => {
+    put.mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), {
+        status: 409,
+        request: '/admin/users/status',
+        problem: { code: 'ADMIN_LAST_ADMIN' },
+      }),
+    )
+    const { wrapper } = await setup(true)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === messages['admin.disableUser'])!
+      .trigger('click')
+    await wrapper.get('[role="dialog"]').findAll('button')[1]!.trigger('click')
+    await flushPromises()
+    expect(ui.notification.value?.message).toBe(messages['errors.ADMIN_LAST_ADMIN'])
+    expect(wrapper.findComponent(view).props('data')).toEqual(user)
   })
 
   it.each([403, 404, 500])(

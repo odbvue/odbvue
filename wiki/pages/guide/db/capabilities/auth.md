@@ -855,6 +855,8 @@ body.call(odbAuth.permission.require(userId, odbLiteral('settings.read')))
 
 `role.has` and `permission.has` return typed BOOLEAN expressions. `role.define` upserts role descriptions. `role.grant` accepts optional `validFrom` and `validTo` expressions and replaces an existing assignment's validity window. Grant-management calls do not commit and do not authorize their caller; expose administrative operations only through protected application services. Seeds upsert or add records; omitting a permission from a seed does not revoke it.
 
+The application's admin user-management endpoints reject disabling an active administrator or removing their admin role unless another enabled user has a currently active, non-expiring admin grant (`ADMIN_LAST_ADMIN`). These operations serialize on the admin role row until their transaction ends. Direct `odbAuth.role` calls or database changes bypass this application-level safeguard; trusted administrators must preserve an unexpired administrator grant.
+
 For a procedure that needs the verified caller, declare an ordinary IN string parameter and bind it with `context: { userId: procedure.parameters.userId }`. This binding is available only to protected services and is never exposed as a request parameter. Internal package callers still pass the identity explicitly; framework business capabilities such as settings do not enforce application policy.
 
 `odbAuth.readAuthorization(userId, roles, permissions)` returns JSON arrays through OUT parameters. The sandbox profile uses it for `useAuth().hasRole()` and `.can()`. These browser checks are presentation hints; server enforcement remains authoritative.
