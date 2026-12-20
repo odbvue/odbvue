@@ -128,6 +128,89 @@ describe.skipIf(!connectString || process.env.ODB_TEST_ADMIN_ISOLATED !== '1')(
       },
     )
 
+    it('manages role members and evaluates authorization changes and validity immediately', async () => {
+      const role = `test.${ids[0]}`
+      const permission = `test.permission.${ids[0]}`
+      await first.execute('INSERT INTO odb_auth_roles (role) VALUES (:role)', { role })
+      await first.execute(
+        'INSERT INTO odb_auth_role_permissions (role, permission) VALUES (:role, :permission)',
+        { role, permission },
+      )
+
+      const setRole = async (id: string, assigned: boolean) => {
+        await first.execute(
+          `BEGIN pck_admin.set_user_role(:id, :actor, :role, ${assigned ? 'TRUE' : 'FALSE'}); END;`,
+          { id, actor, role },
+        )
+      }
+      const authorization = async (id: string) => {
+        const result = await first.execute(
+          `BEGIN
+             IF odb_auth.has_role(:id, :role) THEN :has_role := 1; ELSE :has_role := 0; END IF;
+             IF odb_auth.has_permission(:id, :permission) THEN :has_permission := 1; ELSE :has_permission := 0; END IF;
+           END;`,
+          {
+            id,
+            role,
+            permission,
+            has_role: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+            has_permission: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+          },
+        )
+        return result.outBinds as { has_role: number; has_permission: number }
+      }
+      const members = async (available: boolean, search: string) => {
+        const result = await first.execute(
+          `BEGIN pck_admin.${available ? 'list_available_role_users' : 'list_role_users'}(:role, NULL, 5, :search, :items); END;`,
+          { role, search, items: { dir: oracledb.BIND_OUT, type: oracledb.CURSOR } },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        )
+        const cursor = (result.outBinds as { items: oracledb.ResultSet<Record<string, unknown>> })
+          .items
+        try {
+          return await cursor.getRows()
+        } finally {
+          await cursor.close()
+        }
+      }
+
+      expect(await members(true, ids[0]!)).toHaveLength(1)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 0, has_permission: 0 })
+      await setRole(ids[0]!, true)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 1, has_permission: 1 })
+      expect(await members(true, ids[0]!)).toHaveLength(0)
+      expect(await members(false, ids[0]!)).toMatchObject([
+        { id: ids[0], assignmentStatus: 'active' },
+      ])
+      await setRole(ids[0]!, false)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 0, has_permission: 0 })
+      await setRole(ids[0]!, true)
+
+      await first.execute(
+        "UPDATE odb_auth_user_roles SET valid_from = SYS_EXTRACT_UTC(SYSTIMESTAMP) + INTERVAL '1' DAY WHERE user_id = :id AND role = :role",
+        { id: ids[0], role },
+      )
+      await setRole(ids[0]!, true)
+      expect(await members(false, ids[0]!)).toMatchObject([{ assignmentStatus: 'scheduled' }])
+      expect(await members(true, ids[0]!)).toHaveLength(0)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 0, has_permission: 0 })
+
+      await first.execute(
+        "UPDATE odb_auth_user_roles SET valid_from = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '2' DAY, valid_to = SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '1' DAY WHERE user_id = :id AND role = :role",
+        { id: ids[0], role },
+      )
+      expect(await members(false, ids[0]!)).toMatchObject([{ assignmentStatus: 'expired' }])
+      await setRole(ids[0]!, false)
+      expect(await members(false, ids[0]!)).toHaveLength(0)
+      expect(await members(true, ids[0]!)).toHaveLength(1)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 0, has_permission: 0 })
+      await setRole(ids[0]!, true)
+      await first.execute('UPDATE odb_auth_users SET enabled = 0 WHERE id = :id', { id: ids[0] })
+      expect(await members(true, ids[0]!)).toHaveLength(0)
+      expect(await members(false, ids[0]!)).toHaveLength(0)
+      expect(await authorization(ids[0]!)).toEqual({ has_role: 0, has_permission: 0 })
+    })
+
     it.each(['remove', 'disable'] as const)(
       'serializes a concurrent %s against role removal',
       async (operation) => {

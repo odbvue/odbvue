@@ -101,6 +101,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/admin/roles/[role]': RouteRecordInfo<
+      '/admin/roles/[role]',
+      '/admin/roles/:role',
+      { role: ParamValue<true> },
+      { role: ParamValue<false> },
+      | never
+    >,
     '/admin/settings/': RouteRecordInfo<
       '/admin/settings/',
       '/admin/settings',
@@ -538,6 +545,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | never
+    }
+    'src/modules/admin/pages/roles/[role].vue': {
+      routes:
+        | '/admin/roles/[role]'
+      views:
+        | never
+      pathParamNames:
+        | 'role'
     }
     'src/modules/admin/pages/settings/index.vue': {
       routes:

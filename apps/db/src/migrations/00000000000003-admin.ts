@@ -1322,6 +1322,172 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     response: { items: listRoles.parameters.items },
   })
 
+  const getRole = pkg.proc(
+    'get_role',
+    { in: { role: authRoles.role }, out: { items: odbType.resultset() } },
+    ({ params: { role, items }, body }) => {
+      const { foundRole } = body.variables({ foundRole: authRoles.role })
+      body.query(
+        odbQuery()
+          .selectFrom(authRoles)
+          .select(authRoles.role)
+          .into(foundRole)
+          .where(cond.eq(authRoles.role, role)),
+      )
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(authRoles)
+          .select([authRoles.role, authRoles.description])
+          .where(cond.eq(authRoles.role, role)),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_ROLE_NOT_FOUND'))
+    },
+  )
+  defineService(getRole, {
+    auth: { roles: ['admin'] },
+    module: 'admin',
+    basePath: '/admin',
+    method: 'GET',
+    path: '/roles/:role',
+    summary: 'Read a role definition',
+    uri: { role: getRole.parameters.role },
+    response: { items: getRole.parameters.items },
+  })
+
+  const listRoleUsers = pkg.proc(
+    'list_role_users',
+    { in: { role: authRoles.role, ...searchPageInputs }, out: { items: odbType.resultset() } },
+    ({ params: { role, after, limit, search, items }, body }) => {
+      const { foundRole } = body.variables({ foundRole: authRoles.role })
+      body.query(
+        odbQuery()
+          .selectFrom(authRoles)
+          .select(authRoles.role)
+          .into(foundRole)
+          .where(cond.eq(authRoles.role, role)),
+      )
+      const grants = authUserRoles.as('ur')
+      const catalogUser = { toSQL: () => `${authUsers.name}.${authUsers.id.name}` }
+      const grantQuery = () =>
+        odbQuery()
+          .selectFrom(grants)
+          .where(cond.and([cond.eq(grants.userId, catalogUser), cond.eq(grants.role, role)]))
+      const grantValue = (value: PlsqlRenderable) => ({
+        toSQL: () => `(${grantQuery().select(value).toSQL()})`,
+      })
+      const term = odbOracle.lower(odbOracle.trim(search))
+      const status = odbOracle.caseWhen(
+        cond.gt(grants.validFrom, odbOracle.utcNow()),
+        odbLiteral('scheduled'),
+        odbOracle.caseWhen(
+          cond.and([cond.isNotNull(grants.validTo), cond.lte(grants.validTo, odbOracle.utcNow())]),
+          odbLiteral('expired'),
+          odbLiteral('active'),
+          'VARCHAR2',
+        ),
+        'VARCHAR2',
+      )
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(authUsers)
+          .select([authUsers.id, authUsers.username, authUsers.displayName])
+          .selectAs(
+            grantValue(grants.validFrom),
+            resultField('validFrom', 'timestamp', { nullable: false }),
+          )
+          .selectAs(grantValue(grants.validTo), resultField('validTo', 'timestamp'))
+          .selectAs(
+            grantValue(status),
+            resultField('assignmentStatus', 'string', { nullable: false }),
+          )
+          .where(cond.eq(authUsers.enabled, true))
+          .where({ toSQL: () => `EXISTS (${grantQuery().select('1').toSQL()})` })
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(authUsers.username), term), 0),
+              cond.gt(odbOracle.instr(odbOracle.lower(authUsers.displayName), term), 0),
+            ]),
+          )
+          .orderBy(authUsers.id)
+          .paginate({ cursor: after, limit }),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_ROLE_NOT_FOUND'))
+    },
+  )
+  defineService(listRoleUsers, {
+    auth: { roles: ['admin'] },
+    module: 'admin',
+    basePath: '/admin',
+    method: 'GET',
+    path: '/roles/:role/users',
+    summary: 'List enabled users assigned to a role, including inactive assignments',
+    uri: { role: listRoleUsers.parameters.role },
+    query: {
+      cursor: listRoleUsers.parameters.after,
+      limit: listRoleUsers.parameters.limit,
+      search: listRoleUsers.parameters.search,
+    },
+    response: { items: listRoleUsers.parameters.items },
+  })
+
+  const listAvailableRoleUsers = pkg.proc(
+    'list_available_role_users',
+    { in: { role: authRoles.role, ...searchPageInputs }, out: { items: odbType.resultset() } },
+    ({ params: { role, after, limit, search, items }, body }) => {
+      const { foundRole } = body.variables({ foundRole: authRoles.role })
+      body.query(
+        odbQuery()
+          .selectFrom(authRoles)
+          .select(authRoles.role)
+          .into(foundRole)
+          .where(cond.eq(authRoles.role, role)),
+      )
+      const term = odbOracle.lower(odbOracle.trim(search))
+      const grants = authUserRoles.as('ur')
+      const catalogUser = { toSQL: () => `${authUsers.name}.${authUsers.id.name}` }
+      const existing = odbQuery()
+        .selectFrom(grants)
+        .select('1')
+        .where(cond.and([cond.eq(grants.userId, catalogUser), cond.eq(grants.role, role)]))
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(authUsers)
+          .select([authUsers.id, authUsers.username, authUsers.displayName])
+          .where(cond.eq(authUsers.enabled, true))
+          .where({ toSQL: () => `NOT EXISTS (${existing.toSQL()})` })
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(authUsers.username), term), 0),
+              cond.gt(odbOracle.instr(odbOracle.lower(authUsers.displayName), term), 0),
+            ]),
+          )
+          .orderBy(authUsers.id)
+          .paginate({ cursor: after, limit }),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_ROLE_NOT_FOUND'))
+    },
+  )
+  defineService(listAvailableRoleUsers, {
+    auth: { roles: ['admin'] },
+    module: 'admin',
+    basePath: '/admin',
+    method: 'GET',
+    path: '/roles/:role/users/available',
+    summary: 'Search enabled users without an assignment to this role',
+    uri: { role: listAvailableRoleUsers.parameters.role },
+    query: {
+      cursor: listAvailableRoleUsers.parameters.after,
+      limit: listAvailableRoleUsers.parameters.limit,
+      search: listAvailableRoleUsers.parameters.search,
+    },
+    response: { items: listAvailableRoleUsers.parameters.items },
+  })
+
   const listUserRoles = pkg.proc(
     'list_user_roles',
     { in: { id: odbType.guid(), ...searchPageInputs }, out: { items: odbType.resultset() } },

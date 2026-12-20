@@ -23,6 +23,7 @@ import UserEmailsTab from '@/modules/admin/pages/users/[id]/emails.vue'
 import UserStorageTab from '@/modules/admin/pages/users/[id]/storage.vue'
 import Audit from '@/modules/admin/pages/audit/index.vue'
 import Roles from '@/modules/admin/pages/roles/index.vue'
+import RoleDetails from '@/modules/admin/pages/roles/[role].vue'
 import Settings from '@/modules/admin/pages/settings/index.vue'
 import Jobs from '@/modules/admin/pages/jobs/index.vue'
 import JobHistory from '@/modules/admin/pages/jobs/[name].vue'
@@ -134,6 +135,7 @@ async function setup(
   page:
     | boolean
     | 'roles'
+    | 'role-details'
     | 'permissions'
     | 'audit'
     | 'user-emails'
@@ -144,6 +146,7 @@ async function setup(
     | 'job-history'
     | 'emails'
     | 'storage' = false,
+  locale: 'en' | 'de' | 'fr' = 'en',
 ) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -171,6 +174,7 @@ async function setup(
         ],
       },
       { path: '/admin/roles', component: Roles },
+      { path: '/admin/roles/:role', component: RoleDetails },
       { path: '/admin/audit', component: Audit },
       { path: '/admin/settings', component: Settings },
       { path: '/admin/jobs', component: Jobs },
@@ -180,23 +184,25 @@ async function setup(
     ],
   })
   await router.push(
-    page === 'job-history'
-      ? '/admin/jobs/EXAMPLE_JOB'
-      : page === 'global-audit'
-        ? '/admin/audit'
-        : page === 'roles' ||
-            page === 'settings' ||
-            page === 'jobs' ||
-            page === 'emails' ||
-            page === 'storage'
-          ? `/admin/${page}`
-          : page
-            ? `/admin/users/${user.id}${page === 'user-emails' ? '/emails' : page === 'user-storage' ? '/storage' : page === 'permissions' || page === 'audit' ? `/${page}` : ''}`
-            : '/admin/users',
+    page === 'role-details'
+      ? '/admin/roles/editor'
+      : page === 'job-history'
+        ? '/admin/jobs/EXAMPLE_JOB'
+        : page === 'global-audit'
+          ? '/admin/audit'
+          : page === 'roles' ||
+              page === 'settings' ||
+              page === 'jobs' ||
+              page === 'emails' ||
+              page === 'storage'
+            ? `/admin/${page}`
+            : page
+              ? `/admin/users/${user.id}${page === 'user-emails' ? '/emails' : page === 'user-storage' ? '/storage' : page === 'permissions' || page === 'audit' ? `/${page}` : ''}`
+              : '/admin/users',
   )
   const wrapper = mount(App, {
     global: {
-      plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en: messages } })],
+      plugins: [router, createI18n({ legacy: false, locale, messages: { en: messages, de, fr } })],
       stubs: {
         VOvTable: table,
         VOvView: view,
@@ -938,7 +944,7 @@ describe('admin page metadata', () => {
   )
 
   it('discovers the landing page, users list, user details, roles, audit, and settings', () => {
-    expect(Object.keys(pages)).toHaveLength(17)
+    expect(Object.keys(pages)).toHaveLength(18)
   })
 
   describe('admin emails', () => {
@@ -1498,14 +1504,10 @@ describe('admin page metadata', () => {
   it.each(Object.entries(pages))('restricts %s to administrators', (path, source) => {
     const metadata = source.match(/definePage\(\{\s*meta:\s*\{([\s\S]*?)\}\s*,?\s*\}\)/)?.[1]
     expect(metadata).toMatch(/\baccess:\s*\[\s*'admin'\s*\]/)
-    expect(metadata).toMatch(
-      path.includes('/[id]') || path.includes('/[name]')
-        ? /\bnavigation:\s*false/
-        : /\bnavigation:\s*true/,
-    )
+    expect(metadata).toMatch(path.includes('/[') ? /\bnavigation:\s*false/ : /\bnavigation:\s*true/)
     const policy = {
       access: ['admin'] as ['admin'],
-      navigation: !path.includes('/[id]') && !path.includes('/[name]'),
+      navigation: !path.includes('/['),
     }
     const session = (authenticated: boolean, admin: boolean): PageAuth => ({
       authenticated: computed(() => authenticated),
@@ -1947,6 +1949,220 @@ describe('admin roles list', () => {
     expect(complete).toHaveBeenCalledExactlyOnceWith(undefined)
     expect(ui.notification.value?.message).toBe('admin.loadRolesError')
   })
+
+  it('opens role details using an encoded role name', async () => {
+    const { wrapper, router } = await setup('roles')
+    get.mockResolvedValueOnce({
+      ...result(),
+      data: { items: [{ role: 'editor/team', description: null }] },
+    })
+    wrapper
+      .findComponent(table)
+      .vm.$emit('action', 'admin.roleDetails', [], { role: 'editor/team' })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/admin/roles/editor%2Fteam')
+    expect(get).toHaveBeenLastCalledWith('/admin/roles/editor%2Fteam', {
+      signal: expect.any(AbortSignal),
+    })
+  })
+})
+
+describe('admin role members', () => {
+  async function setupRole(locale: 'en' | 'de' | 'fr' = 'en', name = 'editor') {
+    get.mockResolvedValueOnce({
+      ...result(),
+      data: { items: [{ role: name, description: 'Editors' }] },
+    })
+    const page = await setup('role-details', locale)
+    if (name !== 'editor') {
+      get.mockResolvedValueOnce({
+        ...result(),
+        data: { items: [{ role: name, description: null }] },
+      })
+      await page.router.push(`/admin/roles/${encodeURIComponent(name)}`)
+      await flushPromises()
+    }
+    return page
+  }
+
+  it('forwards opaque cursors and search for members and available users', async () => {
+    const { wrapper } = await setupRole()
+    const assigned = wrapper.findComponent(table)
+    const signal = new AbortController().signal
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    const page = {
+      items: [
+        { ...user, validFrom: '2026-01-01T00:00:00Z', validTo: null, assignmentStatus: 'expired' },
+      ],
+      nextCursor: 'opaque-next',
+    }
+    get.mockResolvedValueOnce({ ...result(), data: page })
+    assigned.vm.$emit('fetch', {
+      cursor: 'opaque-cursor',
+      limit: 1,
+      search: 'ada',
+      signal,
+      complete,
+    })
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/admin/roles/editor/users', {
+      query: { cursor: 'opaque-cursor', limit: 1, search: 'ada' },
+      signal,
+    })
+    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
+
+    assigned.vm.$emit('action', 'admin.addUserToRole', [], {})
+    await flushPromises()
+    const available = wrapper.get('[role="dialog"]').findComponent(table)
+    const availablePage = { items: [user], nextCursor: 'other-opaque' }
+    get.mockResolvedValueOnce({ ...result(), data: availablePage })
+    const finish = vi.fn<OvTableFetchRequest['complete']>()
+    available.vm.$emit('fetch', {
+      cursor: 'next',
+      limit: 5,
+      search: 'ada',
+      signal,
+      complete: finish,
+    })
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/admin/roles/editor/users/available', {
+      query: { cursor: 'next', limit: 5, search: 'ada' },
+      signal,
+    })
+    expect(finish).toHaveBeenCalledExactlyOnceWith(availablePage)
+  })
+
+  it('closes the picker before refreshing after a successful assignment and reports failures', async () => {
+    const { wrapper } = await setupRole()
+    const assigned = wrapper.findComponent(table)
+    assigned.vm.$emit('action', 'admin.addUserToRole', [], {})
+    await flushPromises()
+    const saved = Promise.withResolvers<HttpResponse<unknown>>()
+    putRole.mockReturnValueOnce(saved.promise)
+    wrapper
+      .get('[role="dialog"]')
+      .findComponent(table)
+      .vm.$emit('action', 'admin.addUserToRole', [], user)
+    await flushPromises()
+    expect(refetchTable).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    refetchTable.mockImplementationOnce(async () => {
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      return true
+    })
+    saved.resolve({ data: null, error: null, status: 204, headers: null })
+    await flushPromises()
+    expect(putRole).toHaveBeenCalledExactlyOnceWith(`/admin/users/${user.id}/roles`, {
+      role: 'editor',
+      assigned: true,
+    })
+    expect(refetchTable).toHaveBeenCalledExactlyOnceWith('first')
+    expect(ui.notification.value?.message).toBe('admin.userAddedToRole')
+
+    refetchTable.mockClear()
+    assigned.vm.$emit('action', 'admin.addUserToRole', [], {})
+    await flushPromises()
+    putRole.mockResolvedValueOnce(failure(500))
+    wrapper
+      .get('[role="dialog"]')
+      .findComponent(table)
+      .vm.$emit('action', 'admin.addUserToRole', [], user)
+    await flushPromises()
+    expect(refetchTable).not.toHaveBeenCalled()
+    expect(ui.notification.value?.message).toBe('admin.updateRoleError')
+  })
+
+  it('confirms removals and blocks removing the current administrator', async () => {
+    const { wrapper } = await setupRole('en', 'admin')
+    const assigned = wrapper.findComponent(table)
+    const self = { ...user, id: authUser.value.id }
+    assigned.vm.$emit('action', 'admin.removeUserFromRole', [], self)
+    expect(ui.notification.value?.message).toBe('admin.cannotRemoveOwnAdmin')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    assigned.vm.$emit('action', 'admin.removeUserFromRole', [], user)
+    await flushPromises()
+    expect(putRole).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="dialog"]').text()).toContain(
+      `Remove ${user.username} from the admin role`,
+    )
+    putRole.mockResolvedValueOnce({ data: null, error: null, status: 204, headers: null })
+    await wrapper.get('[role="dialog"] button:last-of-type').trigger('click')
+    await flushPromises()
+    expect(putRole).toHaveBeenCalledExactlyOnceWith(`/admin/users/${user.id}/roles`, {
+      role: 'admin',
+      assigned: false,
+    })
+    expect(refetchTable).toHaveBeenCalledExactlyOnceWith('first')
+  })
+
+  it('surfaces the last administrator conflict without refreshing', async () => {
+    const { wrapper } = await setupRole('en', 'admin')
+    putRole.mockResolvedValueOnce({
+      ...failure(409),
+      error: Object.assign(new Error('Conflict'), {
+        status: 409,
+        request: '/admin/users/roles',
+        problem: { code: 'ADMIN_LAST_ADMIN' },
+      }),
+    })
+    wrapper.findComponent(table).vm.$emit('action', 'admin.removeUserFromRole', [], user)
+    await flushPromises()
+    await wrapper.get('[role="dialog"] button:last-of-type').trigger('click')
+    await flushPromises()
+    expect(ui.notification.value?.message).toBe(messages['errors.ADMIN_LAST_ADMIN'])
+    expect(refetchTable).not.toHaveBeenCalled()
+  })
+
+  it('reports member loading errors instead of showing an empty page', async () => {
+    const { wrapper } = await setupRole()
+    get.mockResolvedValueOnce(failure(500))
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    wrapper.findComponent(table).vm.$emit('fetch', {
+      limit: 5,
+      signal: new AbortController().signal,
+      complete,
+    })
+    await flushPromises()
+    expect(complete).toHaveBeenCalledExactlyOnceWith()
+    expect(ui.notification.value?.message).toBe('admin.loadRoleUsersError')
+  })
+
+  it.each([
+    ['en', messages],
+    ['de', de],
+    ['fr', fr],
+  ] as const)(
+    'renders translated assignment states and picker in %s',
+    async (locale, translations) => {
+      const { wrapper } = await setupRole(locale)
+      const assigned = wrapper.findComponent(table)
+      const options: OvTableOptions = assigned.props('options')
+      const column = options.columns.find((item) => item.name === 'assignmentStatus')
+      assigned.vm.$emit('action', 'admin.addUserToRole', [], {})
+      await flushPromises()
+      expect(wrapper.get('[role="dialog"]').text()).toContain(translations['admin.availableUsers'])
+      for (const [status, key] of [
+        ['active', 'admin.assignmentActive'],
+        ['scheduled', 'admin.assignmentScheduled'],
+        ['expired', 'admin.assignmentExpired'],
+      ] as const) {
+        const cell = mount(
+          { render: renderViewItem(status, column) },
+          {
+            global: {
+              stubs: {
+                VChip: { template: '<span><slot /></span>' },
+                VLabel: container,
+                VIcon: true,
+              },
+            },
+          },
+        )
+        wrappers.push(cell)
+        expect(cell.text()).toContain(translations[key])
+      }
+    },
+  )
 })
 
 describe('admin user details', () => {

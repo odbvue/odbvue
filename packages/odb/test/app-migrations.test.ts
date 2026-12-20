@@ -553,6 +553,9 @@ describe('app-owned ORDS migrations', () => {
       'GET',
       'GET',
       'GET',
+      'GET',
+      'GET',
+      'GET',
       'PUT',
       'GET',
       'PUT',
@@ -623,6 +626,9 @@ describe('app-owned ORDS migrations', () => {
       '/admin/users/{id}/identities/{identityId}',
       '/admin/users/{id}/status',
       '/admin/roles',
+      '/admin/roles/{role}',
+      '/admin/roles/{role}/users',
+      '/admin/roles/{role}/users/available',
       '/admin/users/{id}/roles',
       '/admin/users/{id}/roles/available',
       '/admin/settings',
@@ -848,13 +854,16 @@ describe('app-owned ORDS migrations', () => {
     const nodes = compileApplicationEndpoints(adminPackage.application()).map((endpoint) =>
       endpoint.toNode(),
     )
-    const [catalog, grants, available, mutation] = [
+    const [catalog, role, roleUsers, availableUsers, grants, available, mutation] = [
       'list_roles',
+      'get_role',
+      'list_role_users',
+      'list_available_role_users',
       'list_user_roles',
       'list_available_user_roles',
       'set_user_role',
     ].map((name) => nodes.find((node) => node.procedureName.toLowerCase() === name))
-    for (const node of [catalog, grants, available, mutation]) {
+    for (const node of [catalog, role, roleUsers, availableUsers, grants, available, mutation]) {
       expect(node?.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
     }
     expect(catalog?.source).toContain("'description' VALUE")
@@ -863,6 +872,15 @@ describe('app-owned ORDS migrations', () => {
     expect(grants?.source).toContain("'validTo' VALUE")
     expect(grants?.source).toContain("'nextCursor' VALUE")
     expect(available?.source).toContain("'nextCursor' VALUE")
+    for (const node of [roleUsers, availableUsers]) {
+      expect(node?.source).toContain("'nextCursor' VALUE")
+      expect(node?.source).toContain('p_after =>')
+      expect(node?.source).toContain('p_limit =>')
+      expect(node?.source).toContain('p_search =>')
+    }
+    expect(roleUsers?.source).toContain("'assignmentStatus' VALUE")
+    expect(roleUsers?.source).toContain("'validFrom' VALUE")
+    expect(roleUsers?.source).toContain("'validTo' VALUE")
     expect(mutation?.source).toContain('p_actor_id => v_auth_user_id')
     expect(mutation?.source).toContain('p_assigned =>')
     expect(mutation?.source).toContain(':status_code := 204')
@@ -880,6 +898,15 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain(
       'NOT EXISTS (SELECT 1 FROM odb_auth_user_roles ur WHERE (ur.user_id = p_id AND ur.role = odb_auth_roles.role))',
     )
+    expect(sql).toContain(
+      'NOT EXISTS (SELECT 1 FROM odb_auth_user_roles ur WHERE (ur.user_id = odb_auth_users.id AND ur.role = p_role))',
+    )
+    expect(sql).toContain(
+      'EXISTS (SELECT 1 FROM odb_auth_user_roles ur WHERE (ur.user_id = odb_auth_users.id AND ur.role = p_role))',
+    )
+    expect(sql).toContain("ur.valid_from > SYS_EXTRACT_UTC(SYSTIMESTAMP) THEN 'scheduled'")
+    expect(sql).toContain("ur.valid_to <= SYS_EXTRACT_UTC(SYSTIMESTAMP)) THEN 'expired'")
+    expect(sql).toContain('FROM odb_auth_users WHERE enabled = 1')
   })
 
   it('sets an explicit boolean status with trusted actor context and revokes sessions on disable', async () => {
