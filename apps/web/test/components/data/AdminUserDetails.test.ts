@@ -9,6 +9,7 @@ import { i18n } from '@/capabilities/i18n'
 import UserDetails from '@/modules/admin/pages/users/[id].vue'
 import Users from '@/modules/admin/pages/users/index.vue'
 import UserAudit from '@/modules/admin/pages/users/[id]/audit.vue'
+import Audit from '@/modules/admin/pages/audit/index.vue'
 import UserDetailsTab from '@/modules/admin/pages/users/[id]/index.vue'
 import UserPermissionsTab from '@/modules/admin/pages/users/[id]/permissions.vue'
 import VOvForm from '@/components/forms/VOvForm.vue'
@@ -68,6 +69,55 @@ describe('admin users search', () => {
       }
     } finally {
       wrapper.unmount()
+    }
+  })
+})
+
+describe('admin audit filters', () => {
+  it('renders the privileged filters in all supported locales', async () => {
+    get.mockReset()
+    get.mockResolvedValue({ data: { items: [] }, error: null, status: 200, headers: null })
+    const localI18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      messages: {
+        en: { ...sharedMessages, ...messages },
+        de: { ...sharedMessages, ...de },
+        fr: { ...sharedMessages, ...fr },
+      },
+    })
+    const wrapper = mount(Audit, {
+      attachTo: document.body,
+      global: { plugins: [localI18n], stubs: { VIcon: true } },
+    })
+    try {
+      await flushPromises()
+      await wrapper
+        .findAllComponents(VBtn)
+        .find((button) => button.props('icon') === '$mdiFilterPlus')!
+        .trigger('click')
+      await flushPromises()
+      for (const [locale, translations] of [
+        ['en', messages],
+        ['de', de],
+        ['fr', fr],
+      ] as const) {
+        localI18n.global.locale.value = locale
+        await flushPromises()
+        const form = wrapper.getComponent(VOvForm)
+        for (const key of [
+          'admin.auditAction',
+          'admin.auditActor',
+          'admin.auditTargetType',
+          'admin.auditTargetId',
+          'admin.auditOutcome',
+        ] as const) {
+          expect(form.text()).toContain(translations[key])
+        }
+      }
+    } finally {
+      wrapper.unmount()
+      useUi().clear()
     }
   })
 })

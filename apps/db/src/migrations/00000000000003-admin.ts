@@ -19,6 +19,7 @@ import {
   defineService,
   odbEnv,
   odbAuth,
+  odbAudit,
   odbBlock,
   odbDbmsLob,
   odbOracle,
@@ -37,6 +38,7 @@ import {
   settingsStore,
   type Package,
   type PlsqlValue,
+  type PlsqlRenderable,
   type ProcedureBody,
   type ProcedureBuildContext,
 } from '@odbvue/odb'
@@ -99,6 +101,34 @@ function timestampRange(
 
 const findUserId = (id: Parameters<typeof cond.eq>[1]) =>
   odbQuery().selectFrom(authUsers).select(authUsers.id).where(cond.eq(authUsers.id, id))
+
+function requiredAudit(
+  body: ProcedureBody,
+  actorId: PlsqlRenderable,
+  action: string,
+  targetType: string,
+  targetId: PlsqlRenderable,
+  detailType?: string,
+  detailId?: PlsqlRenderable,
+) {
+  body.block((audit) => {
+    audit.call(
+      odbAudit.privileged(
+        actorId,
+        odbLiteral(action),
+        odbLiteral(targetType),
+        targetId,
+        odbLiteral('success'),
+        detailType === undefined ? undefined : odbLiteral(detailType),
+        detailId,
+      ),
+    )
+    audit.whenOthers((failed) => {
+      failed.rollback('admin_mutation')
+      failed.raise()
+    })
+  })
+}
 
 const userQuery = () =>
   odbQuery()
@@ -977,18 +1007,19 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     'revoke_user_session',
     { in: { id: odbType.guid(), sessionId: odbType.guid(), actorId: odbType.guid() } },
     ({ params: { id, sessionId, actorId }, body }) => {
+      body.savepoint('admin_mutation')
       body.ifThen(cond.isNull(sessionId), (invalid) => invalid.invalid('AUTH_SESSION_ID_REQUIRED'))
       body.call(odbAuth.revokeSessions(id, sessionId))
-      body.auditEvent('User sessions revoked', {
-        'user.id': actorId,
-        'target.user.id': id,
-        'event.name': odbLiteral('admin.user.sessions.revoke'),
-        'session.id': sessionId,
-      })
+      requiredAudit(body, actorId, 'admin.user.sessions.revoke', 'user', id, 'session', sessionId)
     },
   )
   defineService(revokeUserSession, {
     auth: { roles: ['admin'] },
+    auditAuthorization: {
+      action: 'admin.user.sessions.revoke',
+      targetType: 'user',
+      targetParameter: 'id',
+    },
     module: 'admin',
     basePath: '/admin',
     method: 'DELETE',
@@ -1002,16 +1033,18 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     'revoke_all_user_sessions',
     { in: { id: odbType.guid(), actorId: odbType.guid() } },
     ({ params: { id, actorId }, body }) => {
+      body.savepoint('admin_mutation')
       body.call(odbAuth.revokeSessions(id, odbOracle.null()))
-      body.auditEvent('All user sessions revoked', {
-        'user.id': actorId,
-        'target.user.id': id,
-        'event.name': odbLiteral('admin.user.sessions.revoke_all'),
-      })
+      requiredAudit(body, actorId, 'admin.user.sessions.revoke_all', 'user', id)
     },
   )
   defineService(revokeAllUserSessions, {
     auth: { roles: ['admin'] },
+    auditAuthorization: {
+      action: 'admin.user.sessions.revoke_all',
+      targetType: 'user',
+      targetParameter: 'id',
+    },
     module: 'admin',
     basePath: '/admin',
     method: 'DELETE',
@@ -1082,17 +1115,18 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     'unlink_user_identity',
     { in: { id: odbType.guid(), identityId: odbType.guid(), actorId: odbType.guid() } },
     ({ params: { id, identityId, actorId }, body }) => {
+      body.savepoint('admin_mutation')
       body.call(odbAuth.unlinkIdentity(id, identityId))
-      body.auditEvent('User identity unlinked', {
-        'user.id': actorId,
-        'target.user.id': id,
-        'event.name': odbLiteral('admin.user.identity.unlink'),
-        'identity.id': identityId,
-      })
+      requiredAudit(body, actorId, 'admin.user.identity.unlink', 'user', id, 'identity', identityId)
     },
   )
   defineService(unlinkUserIdentity, {
     auth: { roles: ['admin'] },
+    auditAuthorization: {
+      action: 'admin.user.identity.unlink',
+      targetType: 'user',
+      targetParameter: 'id',
+    },
     module: 'admin',
     basePath: '/admin',
     method: 'DELETE',
@@ -1163,6 +1197,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         currentEnabled: authUsers.enabled,
         requestedEnabled: odbType.number(),
       })
+      body.savepoint('admin_mutation')
       body.ifThen(cond.isNull(enabled), (invalid) => invalid.invalid('ADMIN_USER_STATUS_INVALID'))
       body.ifThen(cond.and([cond.eq(id, actorId), cond.eq(enabled, false)]), (forbidden) =>
         forbidden.forbidden('ADMIN_SELF_DISABLE_FORBIDDEN'),
@@ -1204,12 +1239,29 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
               ),
           )
         })
-        changed.auditEvent('User account status changed', {
-          'user.id': actorId,
-          'target.user.id': id,
-          'event.name': odbLiteral('admin.user.status'),
-          enabled: requestedEnabled,
-        })
+        changed.ifThen(
+          cond.eq(enabled, true),
+          (enable) =>
+            requiredAudit(
+              enable,
+              actorId,
+              'admin.user.status',
+              'user',
+              id,
+              'status',
+              odbLiteral('enabled'),
+            ),
+          (disable) =>
+            requiredAudit(
+              disable,
+              actorId,
+              'admin.user.status',
+              'user',
+              id,
+              'status',
+              odbLiteral('disabled'),
+            ),
+        )
       })
       body.openFor(items, userQuery().where(cond.eq(authUsers.id, id)))
       body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_USER_NOT_FOUND'))
@@ -1217,6 +1269,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
   )
   defineService(setUserEnabled, {
     auth: { roles: ['admin'] },
+    auditAuthorization: { action: 'admin.user.status', targetType: 'user', targetParameter: 'id' },
     module: 'admin',
     basePath: '/admin',
     method: 'PUT',
@@ -1380,6 +1433,7 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         foundId: authUsers.id,
         roleCount: odbType.integer(),
       })
+      body.savepoint('admin_mutation')
       body.ifThen(cond.or([cond.isNull(odbOracle.trim(role)), cond.isNull(assigned)]), (invalid) =>
         invalid.invalid('ADMIN_USER_ROLE_INVALID'),
       )
@@ -1417,23 +1471,19 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         },
         (remove) => remove.call(odbAuth.role.revoke(id, role)),
       )
-      const attributes = {
-        'user.id': actorId,
-        'target.user.id': id,
-        'event.name': odbLiteral('admin.user.role'),
-        'event.outcome': odbLiteral('success'),
-        role,
-      }
       body.ifThen(
         cond.eq(assigned, true),
-        (added) => added.auditEvent('User role assigned', attributes),
-        (removed) => removed.auditEvent('User role removed', attributes),
+        (added) =>
+          requiredAudit(added, actorId, 'admin.user.role', 'user', id, 'role.assign', role),
+        (removed) =>
+          requiredAudit(removed, actorId, 'admin.user.role', 'user', id, 'role.remove', role),
       )
       body.when('NO_DATA_FOUND', (missing) => missing.notFound('ADMIN_USER_NOT_FOUND'))
     },
   )
   defineService(setUserRole, {
     auth: { roles: ['admin'] },
+    auditAuthorization: { action: 'admin.user.role', targetType: 'user', targetParameter: 'id' },
     module: 'admin',
     basePath: '/admin',
     method: 'PUT',
@@ -1499,16 +1549,18 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     'update_setting',
     { in: { id: odbSettings.types.id, value: odbSettings.types.value, actorId: odbType.guid() } },
     ({ params: { id, value, actorId }, body }) => {
+      body.savepoint('admin_mutation')
       body.call(odbSettings.updateValue(id, value))
-      body.auditEvent('Application setting updated', {
-        'user.id': actorId,
-        'event.name': odbLiteral('admin.setting.update'),
-        'setting.id': id,
-      })
+      requiredAudit(body, actorId, 'admin.setting.update', 'setting', id)
     },
   )
   defineService(updateSetting, {
     auth: { roles: ['admin'] },
+    auditAuthorization: {
+      action: 'admin.setting.update',
+      targetType: 'setting',
+      targetParameter: 'id',
+    },
     module: 'admin',
     basePath: '/admin',
     method: 'PUT',
@@ -1661,6 +1713,9 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     body: t.string(2000).notNull(),
     userId: t.string(255),
     targetUserId: t.string(255),
+    targetType: t.string(255),
+    targetId: t.string(255),
+    eventOutcome: t.string(255),
     attributes: t.json(),
     username: t.string(128),
     displayName: t.string(256),
@@ -1684,6 +1739,9 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         logs.body,
         logs.userId,
         logs.targetUserId,
+        logs.targetType,
+        logs.targetId,
+        logs.eventOutcome,
         logs.attributes,
       ])
       .selectAs(
@@ -1708,11 +1766,29 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         to: odbType.string(24),
         messageType: odbType.string(255),
         userId: odbType.guid(),
+        actorId: odbType.guid(),
+        targetType: odbType.string(255),
+        targetId: odbType.string(255),
+        outcome: odbType.string(30),
       },
       out: { items: odbType.resultset() },
     },
     ({
-      params: { after, limit, userId, severity, from, to, messageType, search, items },
+      params: {
+        after,
+        limit,
+        userId,
+        actorId,
+        targetType,
+        targetId,
+        outcome,
+        severity,
+        from,
+        to,
+        messageType,
+        search,
+        items,
+      },
       body,
     }) => {
       body.ifThen(
@@ -1734,6 +1810,10 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
               cond.eq(auditEvents.userId, userId),
               cond.eq(auditEvents.targetUserId, userId),
             ]),
+            cond.or([cond.isNull(actorId), cond.eq(auditEvents.userId, actorId)]),
+            cond.or([cond.isNull(targetType), cond.eq(auditEvents.targetType, targetType)]),
+            cond.or([cond.isNull(targetId), cond.eq(auditEvents.targetId, targetId)]),
+            cond.or([cond.isNull(outcome), cond.eq(auditEvents.eventOutcome, outcome)]),
             cond.or([
               cond.isNull(severity),
               cond.gt(
@@ -1781,6 +1861,10 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
       to: listAudit.parameters.to,
       messageType: listAudit.parameters.messageType,
       userId: listAudit.parameters.userId,
+      actorId: listAudit.parameters.actorId,
+      targetType: listAudit.parameters.targetType,
+      targetId: listAudit.parameters.targetId,
+      outcome: listAudit.parameters.outcome,
     },
     response: { items: listAudit.parameters.items },
   })
@@ -1903,11 +1987,15 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
         body.call(odbScheduler[action](name))
         body.set(auditRecorded, 1)
         body.block((audit) => {
-          audit.auditEvent('Scheduler job action', {
-            'user.id': actorId,
-            'event.name': odbLiteral(`admin.job.${action}`),
-            'job.name': name,
-          })
+          audit.call(
+            odbAudit.privilegedAttempt(
+              actorId,
+              odbLiteral(`admin.job.${action}`),
+              odbLiteral('job'),
+              name,
+              odbLiteral('success'),
+            ),
+          )
           audit.whenOthers((failed) => {
             failed.set(auditRecorded, 0)
           })
@@ -1917,6 +2005,11 @@ export const adminPackage: Package<Record<never, never>> = odbPackage('pck_admin
     )
     defineService(operation, {
       auth: { roles: ['admin'] },
+      auditAuthorization: {
+        action: `admin.job.${action}`,
+        targetType: 'job',
+        targetParameter: 'name',
+      },
       module: 'admin',
       basePath: '/admin',
       method: 'POST',

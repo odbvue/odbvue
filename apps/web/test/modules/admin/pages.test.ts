@@ -576,7 +576,8 @@ describe('admin page metadata', () => {
         .findAll('button')
         .find((button) => button.text() === translations['admin.statisticsMetric.jobs'])!
         .trigger('click')
-      expect(wrapper.text()).toContain(translations['admin.statisticsJobs'])
+      expect(wrapper.text()).not.toContain(translations['admin.statisticsEmpty'])
+      expect(wrapper.findAll('p')).toHaveLength(0)
       expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([null])
       expect(wrapper.findComponent(chart).props('chartData').labels[0]).not.toMatch(/[?*]/)
       expect(wrapper.text()).not.toMatch(/[?*]/)
@@ -806,8 +807,8 @@ describe('admin page metadata', () => {
       .trigger('click')
     expect(wrapper.findComponent(chart).props('chartData').datasets[0].data).toEqual([null])
     expect(wrapper.findComponent(chart).props('chartData').labels).toEqual(['Dec 31, 2025'])
-    expect(wrapper.text()).toContain(messages['admin.statisticsJobs'])
-    expect(wrapper.text()).toContain(messages['admin.statisticsEmpty'])
+    expect(wrapper.findAll('p')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain(messages['admin.statisticsEmpty'])
     await wrapper
       .findAll('button')
       .find((button) => button.text() === '1 day')!
@@ -1554,7 +1555,15 @@ describe('admin global audit', () => {
     component.vm.$emit('fetch', {
       cursor: 'next',
       limit: 5,
-      filter: { userId: [user.id], severity: ['INFO'], messageType: ['auth.login'] },
+      filter: {
+        userId: [user.id],
+        actorId: [user.id],
+        targetType: ['user'],
+        targetId: ['target-id'],
+        outcome: ['failure'],
+        severity: ['INFO'],
+        messageType: ['auth.login'],
+      },
       signal,
       complete,
     } satisfies OvTableFetchRequest)
@@ -1563,6 +1572,10 @@ describe('admin global audit', () => {
       query: expect.objectContaining({
         cursor: 'next',
         userId: user.id,
+        actorId: user.id,
+        targetType: 'user',
+        targetId: 'target-id',
+        outcome: 'failure',
         severity: 'INFO',
         messageType: 'auth.login',
       }),

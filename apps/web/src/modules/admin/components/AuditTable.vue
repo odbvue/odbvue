@@ -84,7 +84,11 @@ const options = computed<OvTableOptions>(() => ({
         multiple: true,
         clearable: true,
       },
-      { type: 'text', name: 'messageType', label: 'admin.auditMessageType' },
+      {
+        type: 'text',
+        name: 'messageType',
+        label: props.userId === undefined ? 'admin.auditAction' : 'admin.auditMessageType',
+      },
       {
         type: 'datetime',
         name: 'from',
@@ -103,7 +107,27 @@ const options = computed<OvTableOptions>(() => ({
         ],
       },
       ...(props.userId === undefined
-        ? [{ ...userFilter, items: [...userItems.value.values()] }]
+        ? [
+            { ...userFilter, items: [...userItems.value.values()] },
+            {
+              ...userFilter,
+              name: 'actorId',
+              label: 'admin.auditActor',
+              items: [...userItems.value.values()],
+            },
+            { type: 'text' as const, name: 'targetType', label: 'admin.auditTargetType' },
+            { type: 'text' as const, name: 'targetId', label: 'admin.auditTargetId' },
+            {
+              type: 'select' as const,
+              name: 'outcome',
+              label: 'admin.auditOutcome',
+              clearable: true,
+              items: [
+                { title: t('admin.auditSuccess'), value: 'success' },
+                { title: t('admin.auditFailure'), value: 'failure' },
+              ],
+            },
+          ]
         : []),
     ],
     actions: [{ name: 'admin.apply' }, { name: 'admin.cancel', format: { variant: 'outlined' } }],
@@ -140,7 +164,14 @@ async function fetchAudit({ cursor, limit, filter, signal, complete }: OvTableFe
       const { data, error } = await http.get<components['schemas']['AdminListAuditResponse']>(
         '/admin/audit/events',
         {
-          query: { ...query, userId: filter?.userId?.[0] || undefined },
+          query: {
+            ...query,
+            userId: filter?.userId?.[0] || undefined,
+            actorId: filter?.actorId?.[0] || undefined,
+            targetType: filter?.targetType?.[0] || undefined,
+            targetId: filter?.targetId?.[0] || undefined,
+            outcome: filter?.outcome?.[0] || undefined,
+          },
           signal,
         },
       )

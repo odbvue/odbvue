@@ -490,7 +490,9 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('ORDER BY log_id DESC FETCH FIRST NVL(p_limit, 25) + 1 ROWS ONLY')
     expect(sql).toContain('ADMIN_JOB_NAME_INVALID')
     expect(sql).toContain('ADMIN_JOB_NOT_FOUND')
-    expect(sql).toContain("'event.name', 'admin.job.run'")
+    expect(sql).toContain(
+      "odb_audit.privileged_attempt(p_actor_id, 'admin.job.run', 'job', p_name, 'success')",
+    )
   })
 
   it('reports best-effort audit failure without turning a completed scheduler action into a failed write', async () => {
@@ -500,7 +502,7 @@ describe('app-owned ORDS migrations', () => {
       const start = sql.indexOf(`PROCEDURE ${action}_job`, sql.indexOf('PACKAGE BODY'))
       const procedure = sql.slice(start, sql.indexOf(`END ${action}_job;`, start))
       const call = procedure.indexOf(`odb_scheduler.${action}_job(p_name)`)
-      const audit = procedure.indexOf("odb_audit.info('Scheduler job action'")
+      const audit = procedure.indexOf('odb_audit.privileged_attempt(')
       const failed = procedure.indexOf('p_audit_recorded := 0')
       expect(call).toBeGreaterThan(-1)
       expect(audit).toBeGreaterThan(call)
@@ -669,7 +671,9 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(sql).toContain('odb_settings.update_value(p_id, p_value)')
     expect(sql).not.toContain('APP_SETTINGS_MASTER_KEY_URI')
-    expect(sql).toMatch(/'event.name', 'admin.setting.update', 'setting.id', p_id/)
+    expect(sql).toContain(
+      "odb_audit.privileged(p_actor_id, 'admin.setting.update', 'setting', p_id, 'success')",
+    )
     expect(sql).not.toMatch(/odb_settings.read|odb_settings.decrypt/)
   })
 
@@ -696,10 +700,12 @@ describe('app-owned ORDS migrations', () => {
     expect(procedure).toContain('ORDER BY observed_timestamp DESC, id DESC')
     expect(procedure).toContain('FETCH FIRST NVL(p_limit, 25) + 1 ROWS ONLY')
     expect(procedure.indexOf('user_id = p_id')).toBeLessThan(procedure.indexOf('FETCH FIRST'))
-    expect(sql).toContain("'target.user.id', p_id")
-    expect(sql).toContain("'user.id', p_actor_id")
-    expect(sql).toContain("'event.name', 'admin.user.role'")
-    expect(sql).toContain("'event.name', 'admin.user.status'")
+    expect(sql).toContain(
+      "odb_audit.privileged(p_actor_id, 'admin.user.role', 'user', p_id, 'success'",
+    )
+    expect(sql).toContain(
+      "odb_audit.privileged(p_actor_id, 'admin.user.status', 'user', p_id, 'success'",
+    )
   })
 
   it('keeps global audit admin-only and paginates after filtering either user role', async () => {
@@ -723,9 +729,39 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toMatch(
       /p_user_id IS NULL OR user_id = p_user_id OR target_user_id = p_user_id[\s\S]*ORDER BY observed_timestamp DESC, id DESC FETCH FIRST/,
     )
+    for (const predicate of [
+      'user_id = p_actor_id',
+      'target_type = p_target_type',
+      'target_id = p_target_id',
+      'event_outcome = p_outcome',
+    ]) {
+      expect(sql).toContain(predicate)
+      expect(sql.indexOf(predicate)).toBeLessThan(sql.indexOf('END list_audit;'))
+    }
   })
 
-  it('automatically audits only exceptions mapped to 5xx on both reads and mutations', async () => {
+  it('rolls back required admin mutations when their audit write fails', async () => {
+    const sql = (await load('00000000000003-admin')).compile().up().join('\n')
+    for (const name of [
+      'revoke_user_session',
+      'revoke_all_user_sessions',
+      'unlink_user_identity',
+      'set_user_enabled',
+      'set_user_role',
+      'update_setting',
+    ]) {
+      const start = sql.indexOf(`PROCEDURE ${name}`, sql.indexOf('PACKAGE BODY'))
+      const procedure = sql.slice(start, sql.indexOf(`END ${name};`, start))
+      expect(procedure).toContain('SAVEPOINT admin_mutation')
+      expect(procedure).toContain('odb_audit.privileged(')
+      expect(procedure).toMatch(/WHEN OTHERS THEN\s+ROLLBACK TO admin_mutation;\s+RAISE;/)
+    }
+    const settingStart = sql.indexOf('PROCEDURE update_setting', sql.indexOf('PACKAGE BODY'))
+    const setting = sql.slice(settingStart, sql.indexOf('END update_setting;', settingStart))
+    expect(setting.match(/odb_audit\.privileged\([^;]+/g)?.join('')).not.toContain('p_value')
+  })
+
+  it('audits server errors and privileged authorization failures without request bodies', async () => {
     const failureMessages = new Map([
       ['auth.refresh', 'Refresh failed'],
       ['auth.change_password', 'Change password failed'],
@@ -740,6 +776,13 @@ describe('app-owned ORDS migrations', () => {
           const normalPath = `${split[0]};`
           const exceptionBody = split.slice(1).join('; EXCEPTION WHEN OTHERS THEN ')
           expect(normalPath).not.toContain('odb_audit.log(')
+          if (exceptionBody.includes('odb_audit.privileged_attempt(')) {
+            expect(exceptionBody).toContain(':status_code IN (401, 403)')
+            expect(exceptionBody).toContain(':status_code BETWEEN 500 AND 599')
+            expect(exceptionBody).not.toMatch(/USING[^;]*(v_body|:body|p_password|p_value)/i)
+            expect(exceptionBody).not.toContain('odb_audit.log(')
+            continue
+          }
           expect(exceptionBody.match(/odb_audit\.log\(/g)).toHaveLength(1)
           const [audit] =
             exceptionBody.match(/IF :status_code BETWEEN 500 AND 599 THEN[\s\S]*?END IF;/) ?? []

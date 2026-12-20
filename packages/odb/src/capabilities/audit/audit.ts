@@ -25,6 +25,38 @@ export const odbAudit = {
     return odbAuditPackage.list(after, limit, items)
   },
 
+  /** Write a privileged event in the caller's transaction. */
+  privileged(
+    actorId: PlsqlRenderable,
+    action: PlsqlRenderable,
+    targetType: PlsqlRenderable,
+    targetId: PlsqlRenderable,
+    outcome: PlsqlRenderable,
+    detailType?: PlsqlRenderable,
+    detailId?: PlsqlRenderable,
+  ): PlsqlStatement {
+    const args = [actorId, action, targetType, targetId, outcome]
+    if (detailType !== undefined || detailId !== undefined) args.push(detailType ?? 'NULL')
+    if (detailId !== undefined) args.push(detailId)
+    return odbAuditPackage.privileged(...args)
+  },
+
+  /** Write a privileged attempt in a separate autonomous transaction. */
+  privilegedAttempt(
+    actorId: PlsqlRenderable,
+    action: PlsqlRenderable,
+    targetType: PlsqlRenderable,
+    targetId: PlsqlRenderable,
+    outcome: PlsqlRenderable,
+    detailType?: PlsqlRenderable,
+    detailId?: PlsqlRenderable,
+  ): PlsqlStatement {
+    const args = [actorId, action, targetType, targetId, outcome]
+    if (detailType !== undefined || detailId !== undefined) args.push(detailType ?? 'NULL')
+    if (detailId !== undefined) args.push(detailId)
+    return odbAuditPackage.privilegedAttempt(...args)
+  },
+
   /** `odb_audit.log(<severity>, <body>[, <attributes>[, <event_timestamp>]])` */
   log(
     severity: PlsqlRenderable,

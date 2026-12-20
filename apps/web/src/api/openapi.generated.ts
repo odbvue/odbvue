@@ -1643,6 +1643,9 @@ export interface components {
             body: string;
             userId?: string | null;
             targetUserId?: string | null;
+            targetType?: string | null;
+            targetId?: string | null;
+            eventOutcome?: string | null;
             attributes?: unknown;
             username?: string | null;
             displayName?: string | null;
@@ -5040,6 +5043,10 @@ export interface operations {
                 to?: string;
                 messageType?: string;
                 userId?: string;
+                actorId?: string;
+                targetType?: string;
+                targetId?: string;
+                outcome?: string;
             };
             header?: never;
             path?: never;

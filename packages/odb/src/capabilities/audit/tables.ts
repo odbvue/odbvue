@@ -23,6 +23,9 @@ export const auditLogs = odbTable('odb_audit_logs', (t) => ({
   userId: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('user.id')),
   targetUserId: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('target.user.id')),
   eventName: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('event.name')),
+  targetType: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('target.type')),
+  targetId: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('target.id')),
+  eventOutcome: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('event.outcome')),
   serviceName: t.string(SERVICE_ATTRIBUTE_LENGTH).generatedAs(serviceAttribute('service.name')),
   serviceVersion: t
     .string(SERVICE_ATTRIBUTE_LENGTH)

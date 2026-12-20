@@ -125,6 +125,54 @@ export const odbAuditPackage = odbPackage('odb_audit', (pkg) => {
     })
   })
 
+  const privilegedInputs = {
+    actorId: odbType.string(255),
+    action: odbType.string(255),
+    targetType: odbType.string(255),
+    targetId: odbType.string(255),
+    outcome: odbType.string(30),
+    detailType: withDefault(odbType.string(255), 'NULL'),
+    detailId: withDefault(odbType.string(255), 'NULL'),
+  }
+  const privileged = pkg.proc('privileged', { in: privilegedInputs }, ({ params, body }) => {
+    const { parsed } = body.variables({ parsed: odbType.custom(JSON_OBJECT) })
+    body.set(parsed, plsqlExpr.call(JSON_OBJECT, 'json_object_t'))
+    body.call(jsonPut(parsed, odbLiteral('user.id'), params.actorId))
+    body.call(jsonPut(parsed, odbLiteral('event.name'), params.action))
+    body.call(jsonPut(parsed, odbLiteral('target.type'), params.targetType))
+    body.call(jsonPut(parsed, odbLiteral('target.id'), params.targetId))
+    body.call(jsonPut(parsed, odbLiteral('event.outcome'), params.outcome))
+    body.ifThen(cond.eq(params.targetType, 'user'), (user) =>
+      user.call(jsonPut(parsed, odbLiteral('target.user.id'), params.targetId)),
+    )
+    putWhenPresent(body, parsed, odbLiteral('detail.type'), params.detailType)
+    putWhenPresent(body, parsed, odbLiteral('detail.id'), params.detailId)
+    body.insertInto(auditLogs, {
+      severityText: odbLiteral('INFO'),
+      severityNumber: odbLiteral(SEVERITY_NUMBERS.INFO),
+      body: params.action,
+      attributes: jsonToClob(parsed),
+      eventTimestamp: odbOracle.utcNow(),
+    })
+  })
+
+  const privilegedAttempt = pkg
+    .proc('privileged_attempt', { in: privilegedInputs }, ({ params, body }) => {
+      body.call(
+        privileged.invoke(
+          params.actorId,
+          params.action,
+          params.targetType,
+          params.targetId,
+          params.outcome,
+          params.detailType,
+          params.detailId,
+        ),
+      )
+      body.commit()
+    })
+    .autonomous()
+
   const log = pkg
     .proc(
       'log',
@@ -313,6 +361,8 @@ export const odbAuditPackage = odbPackage('odb_audit', (pkg) => {
     list,
     severityNumber,
     attributes,
+    privileged,
+    privilegedAttempt,
     log,
     debug,
     info,

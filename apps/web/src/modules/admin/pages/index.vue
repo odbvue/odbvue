@@ -44,14 +44,13 @@
                   {{ t(item.label) }}
                 </v-btn>
               </v-btn-toggle>
-              <p v-if="metric === 'jobs'" class="text-caption">{{ t('admin.statisticsJobs') }}</p>
               <v-ov-chart
                 v-if="selected.length"
                 bar
                 :chart-data="chartData"
                 :chart-options="chartOptions"
               />
-              <p v-if="!hasValues">{{ t('admin.statisticsEmpty') }}</p>
+              <p v-if="!hasValues && metric !== 'jobs'">{{ t('admin.statisticsEmpty') }}</p>
             </template>
           </v-card-text>
         </v-card>

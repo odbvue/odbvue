@@ -84,6 +84,31 @@ describe('odbAudit (framework package odb_audit)', () => {
       expect(sql).toContain('NVL(rec.event_timestamp, SYS_EXTRACT_UTC(SYSTIMESTAMP))')
     })
 
+    it('keeps required privileged events transactional and failed attempts autonomous', () => {
+      const sql = odbAudit.toSQLUp()
+      const start = sql.indexOf('PROCEDURE privileged(', sql.indexOf('PACKAGE BODY'))
+      const required = sql.slice(start, sql.indexOf('END privileged;', start))
+      const attemptStart = sql.indexOf('PROCEDURE privileged_attempt(', start)
+      const attempt = sql.slice(attemptStart, sql.indexOf('END privileged_attempt;', attemptStart))
+      expect(required).toContain('INSERT INTO odb_audit_logs')
+      expect(required).not.toMatch(/COMMIT|AUTONOMOUS_TRANSACTION/)
+      for (const key of [
+        'user.id',
+        'event.name',
+        'target.type',
+        'target.id',
+        'event.outcome',
+        'detail.type',
+        'detail.id',
+      ]) {
+        expect(required).toContain(`'${key}'`)
+      }
+      expect(required).not.toMatch(/SQLERRM|BACKTRACE|PASSWORD|TOKEN/i)
+      expect(attempt).toContain('PRAGMA AUTONOMOUS_TRANSACTION')
+      expect(attempt).toContain('privileged(')
+      expect(attempt).toContain('COMMIT;')
+    })
+
     it('toSQLUp({ schema }) qualifies the table and package names', () => {
       const sql = odbAudit.toSQLUp({ schema: 'APP_USER' })
       expect(sql).toContain('CREATE TABLE APP_USER.odb_audit_logs (')

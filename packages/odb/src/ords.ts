@@ -202,6 +202,7 @@ export class OrdsEndpoint {
   private _responseMediaType?: string
   private _responseStatus?: number
   private _contextUserId?: string
+  private _auditAuthorization?: { action: string; targetType: string; targetParameter: string }
   private _cursorPage?: Required<CursorPageOptions> & CursorQueryMetadata
 
   cursorPage(options: CursorPageOptions, metadata: CursorQueryMetadata): this {
@@ -249,6 +250,15 @@ export class OrdsEndpoint {
 
   contextUserId(parameter: string): this {
     this._contextUserId = parameter.toUpperCase()
+    return this
+  }
+
+  auditAuthorization(config: {
+    action: string
+    targetType: string
+    targetParameter: string
+  }): this {
+    this._auditAuthorization = config
     return this
   }
 
@@ -560,7 +570,20 @@ export class OrdsEndpoint {
     const auditEvent = `${this.module}.${this.procedureName.toLowerCase()}`
     const operation = toKebabCase(this.procedureName).replace(/-/g, ' ')
     const failureMessage = `${operation.charAt(0).toUpperCase()}${operation.slice(1)} failed`
-    const auditServerError = `IF :status_code BETWEEN 500 AND 599 THEN v_trace_id := LOWER(RAWTOHEX(SYS_GUID())); BEGIN EXECUTE IMMEDIATE 'BEGIN odb_audit.log(''ERROR'', :1, odb_audit.attributes(''user.id'', :2, ''event.name'', :3, ''event.outcome'', ''failure'', ''http.request.method'', :4, ''http.response.status_code'', TO_CHAR(:5), ''trace.id'', :6, ''exception.code'', TO_CHAR(:7), ''exception.stack'', :8, ''exception.stacktrace'', :9)); END;' USING ${sqlStr(failureMessage)}, v_auth_user_id, ${sqlStr(auditEvent)}, ${sqlStr(this.effectiveMethod)}, :status_code, v_trace_id, v_sqlcode, v_error_stack, v_error_backtrace; EXCEPTION WHEN OTHERS THEN NULL; END; END IF; `
+    const auditConfig = this._auditAuthorization
+    const target = auditConfig && this._params.find((p) => p.name === auditConfig.targetParameter)
+    if (auditConfig && !target) throw new Error('Authorization audit target parameter is missing.')
+    const targetPattern =
+      auditConfig?.targetType === 'user'
+        ? '^[[:xdigit:]]{32}$'
+        : '^[A-Za-z][A-Za-z0-9._$#-]{0,254}$'
+    const safeTarget = target
+      ? `CASE WHEN REGEXP_LIKE(:${target.bindVariable}, ${sqlStr(targetPattern)}) THEN :${target.bindVariable} ELSE NULL END`
+      : 'NULL'
+    const auditServerError =
+      auditConfig && target
+        ? `IF :status_code BETWEEN 500 AND 599 THEN v_trace_id := LOWER(RAWTOHEX(SYS_GUID())); END IF; IF :status_code IN (401, 403) OR :status_code BETWEEN 500 AND 599 THEN BEGIN EXECUTE IMMEDIATE 'BEGIN odb_audit.privileged_attempt(:1, :2, :3, :4, ''failure'', :5, :6); END;' USING v_auth_user_id, ${sqlStr(auditConfig.action)}, ${sqlStr(auditConfig.targetType)}, ${safeTarget}, CASE WHEN v_trace_id IS NOT NULL THEN 'trace' ELSE NULL END, v_trace_id; EXCEPTION WHEN OTHERS THEN NULL; END; END IF; `
+        : `IF :status_code BETWEEN 500 AND 599 THEN v_trace_id := LOWER(RAWTOHEX(SYS_GUID())); BEGIN EXECUTE IMMEDIATE 'BEGIN odb_audit.log(''ERROR'', :1, odb_audit.attributes(''user.id'', :2, ''event.name'', :3, ''event.outcome'', ''failure'', ''http.request.method'', :4, ''http.response.status_code'', TO_CHAR(:5), ''trace.id'', :6, ''exception.code'', TO_CHAR(:7), ''exception.stack'', :8, ''exception.stacktrace'', :9)); END;' USING ${sqlStr(failureMessage)}, v_auth_user_id, ${sqlStr(auditEvent)}, ${sqlStr(this.effectiveMethod)}, :status_code, v_trace_id, v_sqlcode, v_error_stack, v_error_backtrace; EXCEPTION WHEN OTHERS THEN NULL; END; END IF; `
     const parseJsonBody = this._params.some(
       (param) =>
         this.paramSourceType(param) === 'BODY' &&

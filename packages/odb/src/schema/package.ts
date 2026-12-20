@@ -344,6 +344,7 @@ export type ProcedureBodyNode = {
 
 export type ServiceNode = {
   auth: ServiceAuthorization
+  auditAuthorization?: { action: string; targetType: string; targetParameter: string }
   method?: OrdsHttpMethod
   path?: string
   summary?: string
@@ -1161,6 +1162,8 @@ function normalizeBasePath(path: string): string {
 /** Explicit public ORDS contract for a package procedure. */
 export type OrdsServiceDefinition = {
   auth: ServiceAuthorization
+  /** Best-effort audit of rejected authorization for a privileged mutation. */
+  auditAuthorization?: { action: string; targetType: string; targetParameter: string }
   /** HTTP method exposed by ORDS. */
   method: OrdsHttpMethod
   /** Route within the module, written as an application-style path such as `/users/:id`. */
@@ -1333,6 +1336,7 @@ function buildOrdsEndpoint(
   const module = service.module ?? deriveOrdsModule(packageName)
   const endpoint = new OrdsEndpoint(module, packageName, procedure.name)
   endpoint.auth(service.auth)
+  if (service.auditAuthorization) endpoint.auditAuthorization(service.auditAuthorization)
   if (service.basePath !== undefined) endpoint.basePath(service.basePath)
   if (service.method) endpoint.method(service.method)
   if (service.path !== undefined) endpoint.pattern(service.path)
@@ -1481,6 +1485,14 @@ export class Procedure {
       Array.from(definition.path.matchAll(/:([A-Za-z][A-Za-z0-9_]*)/g), (match) => match[1]),
     )
     const mappedRouteParameters = new Set<string>()
+    if (
+      definition.auditAuthorization &&
+      (!routeParameters.has(definition.auditAuthorization.targetParameter) ||
+        definition.auth === 'anonymous' ||
+        definition.method === 'GET')
+    ) {
+      throw new Error(`ORDS service ${this.name}: invalid authorization audit configuration.`)
+    }
     const bodyParameters = Object.values(definition.params?.body ?? {}) as Param[]
     if (bodyParameters.some((parameter) => odbTypeFromPlsql(parameter.toNode().type) === 'blob')) {
       if (bodyParameters.length !== 1 || !['POST', 'PUT'].includes(definition.method)) {

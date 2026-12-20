@@ -86,12 +86,75 @@ describe.skipIf(
 
   afterAll(async () => {
     if (first) {
+      await first.execute('DELETE FROM odb_audit_logs WHERE user_id = :actor', { actor })
       await first.execute('DELETE FROM odb_auth_sessions WHERE user_id = :id', { id })
       await first.execute('DELETE FROM odb_auth_users WHERE id = :id', { id })
       await first.commit()
       await first.close()
     }
     await second?.close()
+  })
+
+  it('commits required success records with the mutation and removes both on rollback', async () => {
+    const count = async () => {
+      const result = await second.execute<{ CNT: number }>(
+        "SELECT COUNT(*) AS cnt FROM odb_audit_logs WHERE user_id = :actor AND target_id = :id AND event_name = 'admin.user.sessions.revoke'",
+        { actor, id },
+      )
+      return result.rows?.[0]?.CNT
+    }
+    const revoke = () =>
+      first.execute('BEGIN pck_admin.revoke_user_session(:id, :sid, :actor); END;', {
+        id,
+        sid: sessions[0],
+        actor,
+      })
+    await revoke()
+    expect(await count()).toBe(0)
+    await first.rollback()
+    expect(await count()).toBe(0)
+    await revoke()
+    await first.commit()
+    expect(await count()).toBe(1)
+  })
+
+  it('preserves failed attempts independently of the caller rollback', async () => {
+    await first.execute(
+      "BEGIN odb_audit.privileged_attempt(:actor, 'admin.user.status', 'user', :id, 'failure'); END;",
+      { actor, id },
+    )
+    await first.rollback()
+    const result = await second.execute<{ CNT: number }>(
+      "SELECT COUNT(*) AS cnt FROM odb_audit_logs WHERE user_id = :actor AND target_id = :id AND event_outcome = 'failure'",
+      { actor, id },
+    )
+    expect(result.rows?.[0]?.CNT).toBe(1)
+  })
+
+  it('rolls back the mutation even when a caller catches an audit write failure', async () => {
+    const trigger = `odb_test_aud_${id.slice(0, 12)}`
+    await first.execute(`
+      CREATE TRIGGER ${trigger} BEFORE INSERT ON odb_audit_logs FOR EACH ROW
+      DECLARE v_actor VARCHAR2(255);
+      BEGIN
+        SELECT JSON_VALUE(:NEW.attributes, '$."user.id"' RETURNING VARCHAR2(255) NULL ON ERROR)
+          INTO v_actor FROM dual;
+        IF v_actor = '${actor}' THEN RAISE_APPLICATION_ERROR(-20999, 'test audit failure'); END IF;
+      END;`)
+    try {
+      await first.execute(
+        'BEGIN BEGIN pck_admin.revoke_user_session(:id, :sid, :actor); EXCEPTION WHEN OTHERS THEN NULL; END; END;',
+        { id, sid: sessions[0], actor },
+      )
+      const result = await first.execute<{ CNT: number }>(
+        'SELECT COUNT(*) AS cnt FROM odb_auth_sessions WHERE id = :sid AND revoked_at IS NULL',
+        { sid: sessions[0] },
+      )
+      expect(result.rows?.[0]?.CNT).toBe(1)
+    } finally {
+      await first.rollback()
+      await first.execute(`DROP TRIGGER ${trigger}`)
+    }
   })
 
   it('revokes an individual session without revoking another, then revokes all', async () => {

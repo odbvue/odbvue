@@ -78,7 +78,8 @@ The `log` procedure enriches `attributes` with OTel semantic-convention keys whe
 ## User Activity
 
 Generated `defineService` handlers automatically audit exceptions that result in
-HTTP 5xx responses, for reads as well as mutations. The final exception handler
+HTTP 5xx responses, for reads as well as mutations. Except for privileged
+services configured as described below, the final exception handler
 records an ERROR with a readable procedure name (for example, `Refresh failed`),
 the event type (`auth.refresh`), HTTP method and status, and the Oracle backtrace
 in `exception.stacktrace`. Records include the server-verified `user.id` when
@@ -123,9 +124,34 @@ resolved. Events without a matching account are still listed. The user autocompl
 searches by username or display name; selecting a user filters for both actions
 they performed and actions that affected them.
 
-Service outcome records and domain events describe different layers. As with all
-audit calls, they survive a later caller rollback; a successful procedure call is
-not proof that an enclosing transaction was eventually committed.
+## Privileged Operations
+
+Privileged events use `odbAudit.privileged` with the authenticated actor ID,
+action, target type and ID, outcome, and optional detail type and ID. The
+corresponding JSON keys are `user.id`, `event.name`, `target.type`, `target.id`,
+`event.outcome`, `detail.type`, and `detail.id`. User targets also populate
+`target.user.id`. Only explicitly selected identifiers are recorded: never pass
+passwords, tokens, setting values, request bodies, or exception messages.
+
+User status, role, session and identity changes and setting updates require an
+audit record in the caller's transaction. An audit failure rolls the mutation
+back to its savepoint and propagates the error. A later caller rollback removes
+both the mutation and its success event. Scheduler operations are best-effort:
+they can commit independently and return `auditRecorded` when the action
+finishes. Do not retry an action just because its audit write failed.
+
+`odbAudit.privilegedAttempt` commits independently, so rejected authorization
+and server-error attempts can survive a caller rollback. Generated handlers
+record these attempts on a best-effort basis for services configured with
+`auditAuthorization`; an unavailable audit store must not replace the original
+denial. An anonymous or invalid session has no verified actor. These records
+omit request bodies and exception details. Server-error events carry the
+response trace ID as their optional detail.
+
+The global Audit page filters action, actor, target type and ID, and outcome in
+the database before pagination. Action matches the existing message-type
+substring filter. Actor and target filters match exact identifiers; older events
+may lack a target type, target ID or outcome.
 
 ## Expression Helpers
 
@@ -143,6 +169,7 @@ not proof that an enclosing transaction was eventually committed.
 
 ## Notes
 
-- Logging runs in an autonomous transaction — records persist even if the calling transaction rolls back.
+- Ordinary severity logging and privileged attempts use autonomous transactions;
+  required privileged success events use the caller's transaction.
 - `severity_text` is constrained to the six OTel-style names; `severity_number` is derived automatically.
 - No spans or traces yet. When they are added, `trace_id` / `span_id` columns can be introduced alongside the existing schema.
