@@ -177,6 +177,43 @@ describe.skipIf(
     await expect(requireUser(two!)).rejects.toThrow()
   })
 
+  it('treats missing, already revoked, and other users sessions as no-ops', async () => {
+    const otherUser = randomBytes(16).toString('hex')
+    const otherSession = randomBytes(16).toString('hex')
+    await first.execute('INSERT INTO odb_auth_users (id, username) VALUES (:id, :username)', {
+      id: otherUser,
+      username: `${otherUser}@example.test`,
+    })
+    await first.execute(
+      "INSERT INTO odb_auth_sessions (id, user_id, refresh_token_hash, expires_at) VALUES (:sid, :id, odb_auth_crypto.hash_token(:token), SYS_EXTRACT_UTC(SYSTIMESTAMP) + INTERVAL '1' DAY)",
+      { sid: otherSession, id: otherUser, token: randomBytes(64).toString('hex') },
+    )
+    const revoke = (sid: string) =>
+      first.execute('BEGIN odb_auth.revoke_sessions(:id, :sid); END;', { id, sid })
+
+    await revoke(sessions[0]!)
+    await revoke(sessions[0]!)
+    await revoke(randomBytes(16).toString('hex'))
+    await revoke(otherSession)
+
+    const result = await first.execute<{ ID: string; REVOKED: number }>(
+      'SELECT id, CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END AS revoked FROM odb_auth_sessions WHERE id IN (:one, :two, :other)',
+      { one: sessions[0], two: sessions[1], other: otherSession },
+    )
+    expect(result.rows).toHaveLength(3)
+    expect(Object.fromEntries(result.rows!.map((row) => [row.ID, row.REVOKED]))).toEqual({
+      [sessions[0]!]: 1,
+      [sessions[1]!]: 0,
+      [otherSession]: 0,
+    })
+    await expect(
+      first.execute('BEGIN odb_auth.revoke_sessions(:id, :sid); END;', {
+        id: randomBytes(16).toString('hex'),
+        sid: sessions[1],
+      }),
+    ).rejects.toThrow('AUTH_USER_NOT_FOUND')
+  })
+
   it('serializes overlapping session revocations', async () => {
     await first.execute('BEGIN odb_auth.revoke_sessions(:id, :sid); END;', { id, sid: sessions[0] })
     const pending = second.execute('BEGIN odb_auth.revoke_sessions(:id, NULL); END;', { id })
@@ -217,6 +254,57 @@ describe.skipIf(
     )
     expect(result.rows?.[0]?.CNT).toBe(0)
   })
+
+  it.each([
+    { google: 'N', ldap: 'N', addLdap: false, allowed: false },
+    { google: 'Y', ldap: 'N', addLdap: false, allowed: true },
+    { google: 'N', ldap: 'N', addLdap: true, allowed: false },
+    { google: 'N', ldap: 'Y', addLdap: true, allowed: true },
+  ])(
+    'checks remaining identities against enabled providers (google=$google, ldap=$ldap, linked LDAP=$addLdap)',
+    async ({ google, ldap, addLdap, allowed }) => {
+      for (const [setting, value] of [
+        ['AUTH_PASSWORD_ENABLED', 'Y'],
+        ['AUTH_GOOGLE_ENABLED', google],
+        ['AUTH_LDAP_ENABLED', ldap],
+      ]) {
+        const result = await first.execute(
+          'UPDATE odb_settings_store SET value = :value WHERE id = :setting',
+          { value, setting },
+        )
+        expect(result.rowsAffected).toBe(1)
+      }
+      if (addLdap) {
+        await first.execute(
+          "INSERT INTO odb_auth_identities (id, user_id, issuer, subject) VALUES (:identity, :id, 'ldap', :subject)",
+          { identity: randomBytes(16).toString('hex'), id, subject: `ldap-${id}` },
+        )
+      }
+
+      const unlink = first.execute('BEGIN odb_auth.unlink_identity(:id, :identity); END;', {
+        id,
+        identity: identities[0],
+      })
+      if (allowed) await expect(unlink).resolves.toBeDefined()
+      else await expect(unlink).rejects.toThrow('AUTH_LAST_IDENTITY')
+
+      const identity = await first.execute<{ CNT: number }>(
+        'SELECT COUNT(*) AS cnt FROM odb_auth_identities WHERE user_id = :id AND id = :identity',
+        { id, identity: identities[0] },
+      )
+      const user = await first.execute<{ TOKEN_VERSION: number }>(
+        'SELECT token_version FROM odb_auth_users WHERE id = :id',
+        { id },
+      )
+      const activeSessions = await first.execute<{ CNT: number }>(
+        'SELECT COUNT(*) AS cnt FROM odb_auth_sessions WHERE user_id = :id AND revoked_at IS NULL',
+        { id },
+      )
+      expect(identity.rows?.[0]?.CNT).toBe(allowed ? 0 : 1)
+      expect(user.rows?.[0]?.TOKEN_VERSION).toBe(allowed ? 1 : 0)
+      expect(activeSessions.rows?.[0]?.CNT).toBe(allowed ? 0 : 2)
+    },
+  )
 
   it('serializes concurrent unlinks and rejects removal of the final usable identity', async () => {
     await first.execute('BEGIN odb_auth.unlink_identity(:id, :identity); END;', {
