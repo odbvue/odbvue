@@ -55,6 +55,9 @@ vi.mock('@/capabilities/http', async (importOriginal) => ({
 }))
 vi.mock('@/capabilities/client', () => ({ http: { get } }))
 vi.mock('@/capabilities/auth', () => ({ useAuth: () => ({ user: authUser }) }))
+vi.mock('@/modules/admin/components/SystemHealth.vue', () => ({
+  default: { template: '<div />' },
+}))
 vi.mock('@/app/layouts/DefaultLayout.vue', () => ({
   default: { template: '<main><slot /></main>' },
 }))

@@ -445,7 +445,7 @@ describe('Storage', () => {
     expect(sql).toContain('odb_storage_transfers_ix_queue')
     expect(sql).toContain("SET status = 'DELETING'")
     expect(sql).toContain("operation = 'DELETE'")
-    expect(sql).toContain("'DELETE', NULL, l_verified_content")
+    expect(sql).toContain("'DELETE', NULL, FALSE, l_verified_content")
     expect(
       sql.indexOf('FROM odb_storage_files WHERE (id = p_id AND owner_id = p_owner_id)'),
     ).toBeLessThan(sql.indexOf('FROM odb_storage_refs WHERE id_storage = p_id'))

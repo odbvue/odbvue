@@ -289,6 +289,12 @@ export const plsqlExpr = {
     )
     return new PlsqlExpression(type, `JSON_OBJECT(${entries.join(', ')} RETURNING ${type})`)
   },
+  jsonObjectAgg(key: PlsqlExpressionValue, value: PlsqlExpressionValue): PlsqlExpression<'CLOB'> {
+    return new PlsqlExpression(
+      'CLOB',
+      `JSON_OBJECTAGG(KEY ${renderExpressionValue(key)} VALUE ${renderExpressionValue(value)} RETURNING CLOB)`,
+    )
+  },
   interval(value: PlsqlExpressionValue, unit: string): PlsqlExpression<'INTERVAL DAY TO SECOND'> {
     return new PlsqlExpression(
       'INTERVAL DAY TO SECOND',

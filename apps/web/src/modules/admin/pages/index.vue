@@ -70,6 +70,11 @@
         </v-row>
       </v-col>
     </v-row>
+    <v-row>
+      <v-col cols="12">
+        <SystemHealth />
+      </v-col>
+    </v-row>
   </v-container>
 </template>
 
@@ -80,6 +85,7 @@ import type { ChartData, ChartOptions } from 'chart.js'
 import type { components } from '@/api/openapi.generated'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
+import SystemHealth from '../components/SystemHealth.vue'
 
 definePage({
   meta: {

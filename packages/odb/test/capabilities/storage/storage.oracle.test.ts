@@ -35,6 +35,62 @@ describe.skipIf(!connectString)('storage S3 signing on Oracle', () => {
     await connection?.close()
   })
 
+  it.each([
+    ['ok', 'PUT,GET,DELETE,', 0],
+    ['timeout', 'PUT,', -20001],
+    ['denied', 'PUT,', -20001],
+    ['corrupt', 'PUT,GET,', -20003],
+    ['cleanup', 'DELETE,', 0],
+  ])('runs the bounded health probe in %s mode', async (mode, calls, code) => {
+    const sql = odbStoragePackage.toSQLUp()
+    const result = await connection.execute<{ calls: string; code: number }>(
+      `DECLARE
+  l_calls VARCHAR2(100);
+  PROCEDURE load_s3_config(p_id IN VARCHAR2, p_endpoint OUT VARCHAR2, p_region OUT VARCHAR2,
+    p_bucket OUT VARCHAR2, p_access_key OUT VARCHAR2, p_secret_key OUT VARCHAR2, p_prefix OUT VARCHAR2) IS
+  BEGIN
+    p_endpoint := 'test'; p_region := 'test'; p_bucket := 'test';
+    p_access_key := 'test'; p_secret_key := 'test'; p_prefix := 'prefix';
+  END;
+  PROCEDURE s3_request(p_endpoint IN VARCHAR2, p_region IN VARCHAR2, p_bucket IN VARCHAR2,
+    p_access_key IN VARCHAR2, p_secret_key IN VARCHAR2, p_object_key IN VARCHAR2,
+    p_method IN VARCHAR2, p_content_in IN BLOB, p_probe IN BOOLEAN, p_content_out OUT BLOB) IS
+  BEGIN
+    IF NOT p_probe OR p_object_key != 'prefix/.odbvue-health/0123456789abcdef0123456789abcdef' THEN
+      RAISE_APPLICATION_ERROR(-20002, 'Incorrect probe request');
+    END IF;
+    l_calls := l_calls || p_method || ',';
+    IF :mode IN ('timeout', 'denied') AND p_method = 'PUT' THEN
+      RAISE_APPLICATION_ERROR(-20001, 'simulated failure');
+    END IF;
+    IF p_method = 'GET' THEN
+      DBMS_LOB.CREATETEMPORARY(p_content_out, TRUE, DBMS_LOB.CALL);
+      IF :mode = 'corrupt' THEN
+        DBMS_LOB.WRITEAPPEND(p_content_out, 1, HEXTORAW('02'));
+      ELSE
+        DBMS_LOB.WRITEAPPEND(p_content_out, 1, HEXTORAW('01'));
+      END IF;
+    END IF;
+  END;
+${extractProcedure(sql, 'health_s3')}
+BEGIN
+  :code := 0;
+  BEGIN
+    health_s3('endpoint', '0123456789abcdef0123456789abcdef', :mode = 'cleanup');
+  EXCEPTION WHEN OTHERS THEN
+    :code := SQLCODE;
+  END;
+  :calls := l_calls;
+END;`,
+      {
+        mode,
+        code: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+        calls: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 100 },
+      },
+    )
+    expect(result.outBinds).toMatchObject({ calls, code })
+  })
+
   it('updates usage with writes, confirmed moves and deletes, and rolls it back with file changes', async () => {
     const suffix = randomBytes(8).toString('hex')
     const sql = odbStoragePackage.toSQLUp()
@@ -760,7 +816,7 @@ ${extractFunction(sql, 'lock_transfer_claim')}
   PROCEDURE s3_request(
     p_endpoint IN VARCHAR2, p_region IN VARCHAR2, p_bucket IN VARCHAR2,
     p_access_key IN VARCHAR2, p_secret_key IN VARCHAR2, p_object_key IN VARCHAR2,
-    p_method IN VARCHAR2, p_content_in IN BLOB, p_content_out OUT BLOB
+    p_method IN VARCHAR2, p_content_in IN BLOB, p_probe IN BOOLEAN, p_content_out OUT BLOB
   ) IS
     PRAGMA AUTONOMOUS_TRANSACTION;
     l_data RAW(100);

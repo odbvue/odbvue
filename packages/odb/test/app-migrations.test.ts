@@ -128,6 +128,15 @@ describe('app-owned ORDS migrations', () => {
     expect(read).not.toContain('odb_audit_logs')
   })
 
+  it('protects health summary and component endpoints with the admin role', async () => {
+    const { adminPackage } = await migrations['00000000000003-admin']()
+    const endpoints = compileApplicationEndpoints(adminPackage.application())
+    for (const path of ['health', 'health/:component']) {
+      const endpoint = endpoints.find((item) => item.effectivePattern === path)
+      expect(endpoint?.toNode().source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    }
+  })
+
   it('exposes admin-only paged usage without credentials or full file scans', async () => {
     const { adminPackage } = await migrations['00000000000003-admin']()
     const endpoint = compileApplicationEndpoints(adminPackage.application())
@@ -555,6 +564,8 @@ describe('app-owned ORDS migrations', () => {
       'POST',
       'POST',
       'GET',
+      'GET',
+      'GET',
     ])
     expect(new Set(endpoints.map((endpoint) => endpoint.toNode().module))).toEqual(
       new Set(['admin']),
@@ -623,6 +634,8 @@ describe('app-owned ORDS migrations', () => {
       '/admin/jobs/{name}/enable',
       '/admin/jobs/{name}/disable',
       '/admin/jobs/{name}/run',
+      '/admin/health',
+      '/admin/health/{component}',
       '/admin/statistics',
     ])
     expect(document.paths['/admin/users']?.get?.parameters.map((param) => param.name)).toEqual([

@@ -18,6 +18,8 @@ import { defineStorageS3 } from './s3.js'
 
 const MAX_TRANSFER_ATTEMPTS = 10
 const CLAIM_RECOVERY_SECONDS = 21600
+const probeRequest = new PlsqlExpression('BOOLEAN', 'TRUE')
+const normalRequest = new PlsqlExpression('BOOLEAN', 'FALSE')
 
 export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
   const s3 = defineStorageS3(pkg)
@@ -187,6 +189,95 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
       body.when('NO_DATA_FOUND', (missing) => missing.invalid('STORAGE_S3_CONFIG_INVALID'))
     })
   })
+
+  const healthS3 = pkg.proc(
+    'health_s3',
+    { in: { id: storageS3Endpoints.id, token: odbType.guid(), cleanupOnly: odbType.boolean() } },
+    ({ params, body }) => {
+      const { endpoint, region, bucket, accessKey, secretKey, prefix, key, content, received } =
+        body.variables({
+          endpoint: odbType.string(2048),
+          region: odbType.string(128),
+          bucket: odbType.string(63),
+          accessKey: odbType.string(128),
+          secretKey: odbType.string(256),
+          prefix: odbType.string(256),
+          key: odbType.string(1024),
+          content: odbType.blob(),
+          received: odbType.blob(),
+        })
+      body.ifThen(
+        cond.or([
+          cond.isNull(params.token),
+          cond.not(cond.regexpLike(params.token, '^[0-9a-f]{32}$', 'c')),
+        ]),
+        (invalid) => invalid.invalid('STORAGE_HEALTH_TOKEN_INVALID'),
+      )
+      body.call(
+        loadS3Config.invoke(params.id, endpoint, region, bucket, accessKey, secretKey, prefix),
+      )
+      body.set(
+        key,
+        plsqlExpr.concat(
+          prefix,
+          odbOracle.caseWhen(cond.isNull(prefix), odbLiteral(''), odbLiteral('/'), 'VARCHAR2'),
+          '.odbvue-health/',
+          params.token,
+        ),
+      )
+      body.ifThen(cond.eq(params.cleanupOnly, false), (probe) => {
+        probe.call(odbDbmsLob.createTemporary(content, true, odbDbmsLob.CALL))
+        probe.call(odbDbmsLob.writeAppend(content, 1, odbOracle.hexToRaw(odbLiteral('01'))))
+        probe.call(
+          s3.request.invoke(
+            endpoint,
+            region,
+            bucket,
+            accessKey,
+            secretKey,
+            key,
+            odbLiteral('PUT'),
+            content,
+            probeRequest,
+            received,
+          ),
+        )
+        probe.call(
+          s3.request.invoke(
+            endpoint,
+            region,
+            bucket,
+            accessKey,
+            secretKey,
+            key,
+            odbLiteral('GET'),
+            odbOracle.null(),
+            probeRequest,
+            received,
+          ),
+        )
+        probe.ifThen(cond.ne(odbDbmsLob.compare(content, received), 0), (mismatch) =>
+          mismatch.raiseApplicationError(-20003, odbLiteral('STORAGE_HEALTH_CONTENT_MISMATCH')),
+        )
+        probe.call(odbDbmsLob.freeTemporary(content))
+        probe.call(odbDbmsLob.freeTemporary(received))
+      })
+      body.call(
+        s3.request.invoke(
+          endpoint,
+          region,
+          bucket,
+          accessKey,
+          secretKey,
+          key,
+          odbLiteral('DELETE'),
+          odbOracle.null(),
+          probeRequest,
+          received,
+        ),
+      )
+    },
+  )
 
   const configureS3 = pkg.proc(
     'configure_s3',
@@ -580,6 +671,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
               objectKey,
               odbLiteral('GET'),
               odbOracle.null(),
+              normalRequest,
               content,
             ),
           )
@@ -1050,6 +1142,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                     transferObjectKey,
                     odbLiteral('DELETE'),
                     odbOracle.null(),
+                    normalRequest,
                     verifiedContent,
                   ),
                 )
@@ -1163,6 +1256,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         objectKey,
                         odbLiteral('PUT'),
                         fileContent,
+                        normalRequest,
                         verifiedContent,
                       ),
                     )
@@ -1177,6 +1271,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
                         objectKey,
                         odbLiteral('GET'),
                         odbOracle.null(),
+                        normalRequest,
                         verifiedContent,
                       ),
                     )
@@ -1934,6 +2029,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
             objectKey,
             odbLiteral('GET'),
             odbOracle.null(),
+            normalRequest,
             verifiedContent,
           ),
         )
@@ -2282,6 +2378,7 @@ export const odbStoragePackage = odbPackage(PACKAGE_NAME, (pkg) => {
   )
   return {
     configureS3,
+    healthS3,
     useS3,
     list,
     write,

@@ -476,6 +476,12 @@ describe('ProcedureBody control flow and exceptions', () => {
     )
   })
 
+  it('renders JSON object aggregation with expressions and escaped values', () => {
+    const aggregate = expr.jsonObjectAgg(new Param('p_key', 'VARCHAR2'), "O'Brien")
+    expectTypeOf(aggregate).toEqualTypeOf<PlsqlExpression<'CLOB'>>()
+    expect(aggregate.toSQL()).toBe("JSON_OBJECTAGG(KEY p_key VALUE 'O''Brien' RETURNING CLOB)")
+  })
+
   it('emits an IF/ELSE block with nested statements', () => {
     const sql = bodyLines((proc) => {
       const { result } = proc.parameters({ out: { result: odbType.string() } })

@@ -186,6 +186,7 @@ export function defineStorageS3(pkg: PackageImpl) {
       method,
       contentIn,
       contentOut,
+      probe,
     } = proc.parameters({
       in: {
         endpoint: odbType.string(2048),
@@ -196,6 +197,7 @@ export function defineStorageS3(pkg: PackageImpl) {
         objectKey: odbType.string(1024),
         method: odbType.string(8),
         contentIn: odbType.blob(),
+        probe: { ...odbType.boolean(), default: false },
       },
       out: { contentOut: odbType.blob() },
     })
@@ -272,7 +274,11 @@ export function defineStorageS3(pkg: PackageImpl) {
       body.set(context, odbUtlHttp.createRequestContext(false))
       body.call(odbUtlHttp.getTransferTimeout(priorTimeout))
       body.set(timeoutChanged, true)
-      body.call(odbUtlHttp.setTransferTimeout(odbLiteral(60)))
+      body.ifThen(
+        cond.eq(probe, true),
+        (health) => health.call(odbUtlHttp.setTransferTimeout(odbLiteral(5))),
+        (normal) => normal.call(odbUtlHttp.setTransferTimeout(odbLiteral(60))),
+      )
       body.set(httpRequest, odbUtlHttp.beginRequest(url, method, odbLiteral('HTTP/1.1'), context))
       body.call(odbUtlHttp.setFollowRedirect(httpRequest, odbLiteral(0)))
       body.call(odbUtlHttp.setHeader(httpRequest, odbLiteral('x-amz-content-sha256'), payloadHash))

@@ -7,6 +7,7 @@ import {
   odbEnv,
   odbGoogle,
   odbHttp,
+  odbHealth,
   odbLob,
   odbRateLimit,
   odbSchema,
@@ -55,6 +56,7 @@ export const migration = defineMigration('00000000000000_bootstrap', {
   .install(odbAcl)
   .install(odbEmails)
   .install(odbStatistics)
+  .install(odbHealth)
   .install(schedulerFailures)
   .install(dashboardTriggers)
   .install(dashboardMetrics)

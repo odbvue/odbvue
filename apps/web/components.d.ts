@@ -18,6 +18,7 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     StorageEndpoints: typeof import('./src/modules/admin/components/StorageEndpoints.vue')['default']
     StorageTable: typeof import('./src/modules/admin/components/StorageTable.vue')['default']
+    SystemHealth: typeof import('./src/modules/admin/components/SystemHealth.vue')['default']
     UserAccessTable: typeof import('./src/modules/admin/components/UserAccessTable.vue')['default']
     VOvChart: typeof import('./src/components/data/VOvChart.vue')['default']
     VOvDialog: typeof import('./src/components/overlays/VOvDialog.vue')['default']

@@ -69,6 +69,7 @@ export default defineConfig({
                 { text: 'Authentication', link: '/guide/db/capabilities/auth' },
                 { text: 'Lob', link: '/guide/db/capabilities/lob' },
                 { text: 'Audit', link: '/guide/db/capabilities/audit' },
+                { text: 'System health', link: '/guide/db/capabilities/health' },
                 { text: 'Validation', link: '/guide/db/capabilities/validation' },
                 { text: 'Settings', link: '/guide/db/capabilities/settings' },
                 { text: 'Storage', link: '/guide/db/capabilities/storage' },
