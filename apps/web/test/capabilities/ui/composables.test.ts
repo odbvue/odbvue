@@ -14,6 +14,7 @@ function setup(initialMessage?: string) {
     legacy: false,
     locale: 'fr',
     fallbackLocale: 'en',
+    fallbackWarn: false,
     missing,
     messages: {
       en: { 'auth.failed': 'Unable to sign in.', 'auth.fallback': 'Try again later.' },

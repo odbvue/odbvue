@@ -1,7 +1,13 @@
 import { authConfig } from '../../auth-state'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
-import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
+import {
+  createMemoryHistory,
+  createRouter,
+  routeLocationKey,
+  routerKey,
+  type RouteRecordRaw,
+} from 'vue-router'
 import {
   createPageManifest,
   createAuthGuard,
@@ -47,7 +53,7 @@ function json(data: unknown, status = 200) {
   })
 }
 
-function setup(config: AppConfig = {}, pageRoutes = routes) {
+function setup(config: AppConfig = {}, pageRoutes = routes, installRouter = true) {
   const app = createApp({})
   const router = createRouter({ history: createMemoryHistory(), routes: pageRoutes })
   const fetch = vi.fn<typeof globalThis.fetch>()
@@ -62,7 +68,11 @@ function setup(config: AppConfig = {}, pageRoutes = routes) {
   const removeTitle = router.afterEach((to, _from, failure) => {
     if (!failure) updatePageTitle(to.meta)
   })
-  app.use(router)
+  if (installRouter) app.use(router)
+  else {
+    app.provide(routerKey, router)
+    app.provide(routeLocationKey, router.currentRoute.value)
+  }
   const routing = app.runWithContext(() => useRouting(auth))
   const dispose = () => {
     removeGuard()
@@ -138,7 +148,7 @@ describe('application router guards', () => {
   })
 
   it('can navigate to login after logging out of a failed avatar restoration', async () => {
-    const context = setup()
+    const context = setup({}, routes, false)
     context.fetch.mockReset()
     context.fetch
       .mockResolvedValueOnce(json(authConfig()))

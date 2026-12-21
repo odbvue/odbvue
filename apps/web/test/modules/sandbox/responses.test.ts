@@ -76,35 +76,38 @@ describe('sandbox camelCase service responses', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('renders audit timestamps, severity and attributes from the service response', async () => {
+  it('forwards opaque audit pages to the shared table', async () => {
     const timestamp = '2026-11-11T02:20:28.268282Z'
+    const page = {
+      nextCursor: 'opaque-audit-next',
+      items: [
+        {
+          id: 'audit-id',
+          observedTimestamp: timestamp,
+          eventTimestamp: timestamp,
+          severityText: 'WARN',
+          body: 'Sandbox audit sample',
+          attributes: '{"service.name":"myatp"}',
+        },
+      ],
+    }
     get.mockResolvedValue({
-      data: {
-        items: [
-          {
-            id: 'audit-id',
-            observedTimestamp: timestamp,
-            eventTimestamp: timestamp,
-            severityText: 'WARN',
-            body: 'Sandbox audit sample',
-            attributes: '{"service.name":"myatp"}',
-          },
-        ],
-      },
+      data: page,
       error: null,
     })
-    const wrapper = mount(Audit, { global: { stubs } })
-    await wrapper
-      .findAll('button')
-      .find((candidate) => candidate.text() === 'Load')!
-      .trigger('click')
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, de, fr } })
+    const wrapper = mount(Audit, { global: { stubs, plugins: [i18n] } })
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    const { signal } = new AbortController()
+    wrapper
+      .findComponent(table)
+      .vm.$emit('fetch', { cursor: 'opaque-cursor', limit: 5, signal, complete })
     await flushPromises()
-    expect(get).toHaveBeenCalledWith('/sandbox/audit?limit=50')
-    const cells = wrapper.get('tbody tr').findAll('td')
-    expect(cells[0]!.text()).toBe(new Date(timestamp).toLocaleString())
-    expect(cells[1]!.text()).toBe('WARN')
-    expect(cells[2]!.text()).toBe('Sandbox audit sample')
-    expect(cells[3]!.text()).toContain('"service.name": "myatp"')
+    expect(get).toHaveBeenCalledWith('/sandbox/audit', {
+      query: { cursor: 'opaque-cursor', limit: 5 },
+      signal,
+    })
+    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
     wrapper.unmount()
   })
 

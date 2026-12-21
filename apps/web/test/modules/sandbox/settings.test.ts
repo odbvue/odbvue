@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import Settings from '@/modules/sandbox/pages/capabilities/settings.vue'
+import type { OvTableFetchRequest } from '@/components/api'
+import en from '@/modules/sandbox/i18n/en.json'
 
 const authenticated = ref(true)
 type Response = { data: unknown; error: Error | null }
@@ -23,9 +26,11 @@ const button = defineComponent({
   template: '<button :disabled="disabled"><slot /></button>',
 })
 const slot = { template: '<div><slot /></div>' }
+const table = defineComponent({ emits: ['fetch', 'action'], template: '<div />' })
 const setup = () =>
   mount(Settings, {
     global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: {
         VContainer: slot,
         VRow: slot,
@@ -35,6 +40,7 @@ const setup = () =>
         VCardActions: slot,
         VChip: slot,
         VTable: { template: '<table><slot /></table>' },
+        VOvTable: table,
         VTextField: field,
         VBtn: button,
         VAlert: { props: ['text'], template: '<div role="alert">{{ text }}</div>' },
@@ -101,10 +107,19 @@ describe('sandbox Settings secrets', () => {
       error: null,
     })
     const wrapper = setup()
-    await findButton(wrapper, 'Load').trigger('click')
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    const { signal } = new AbortController()
+    wrapper.getComponent(table).vm.$emit('fetch', { cursor: 'opaque', limit: 5, signal, complete })
     await flushPromises()
-    expect(wrapper.text()).toContain('********')
-    await wrapper.get('tbody tr').trigger('click')
+    expect(get).toHaveBeenCalledWith('/sandbox/settings', {
+      query: { cursor: 'opaque', limit: 5 },
+      signal,
+    })
+    expect(complete).toHaveBeenCalledWith({
+      items: [{ id: 'API_TOKEN', value: '********', meta: { secret: 'Y' }, readonly: 'N' }],
+    })
+    wrapper.getComponent(table).vm.$emit('action', 'select', [], { id: 'API_TOKEN' })
+    await flushPromises()
     expect(wrapper.get<HTMLInputElement>('[aria-label="New secret value"]').element.value).toBe('')
     expect(findButton(wrapper, 'Write').attributes('disabled')).toBeDefined()
     wrapper.unmount()

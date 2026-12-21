@@ -9,6 +9,7 @@
         {{ t(auth.authenticated.value ? 'sandbox.storageMyFiles' : 'sandbox.storageAuthRequired') }}
       </v-chip>
     </div>
+    <v-alert type="warning" variant="tonal" class="mb-4">{{ t('sandbox.liveWarning') }}</v-alert>
 
     <v-alert
       v-if="message"

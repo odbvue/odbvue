@@ -1,5 +1,8 @@
 <template>
   <v-container fluid>
+    <v-alert v-if="eventKey" :type="mediaError ? 'error' : 'info'" class="mb-3" aria-live="polite">
+      {{ t(eventKey) }}<template v-if="mediaError">: {{ mediaError }}</template>
+    </v-alert>
     <v-defaults-provider :defaults="{ VCol: { class: 'pa-6' } }">
       <v-row>
         <v-col cols="12" md="6" lg="4">
@@ -120,39 +123,51 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+
 definePage({
   meta: {
+    title: 'sandbox.component.media',
     access: ['admin'],
     navigation: true,
   },
 })
 
+const { t } = useI18n()
+const eventKey = ref('')
+const mediaError = ref('')
+function event(key: string) {
+  eventKey.value = `sandbox.media.${key}`
+  mediaError.value = ''
+}
+
 function cameraLoading(loading: boolean) {
-  console.log('camera loading', loading)
+  event(loading ? 'loading' : 'ready')
 }
 
-async function cameraDevice(deviceInfo: unknown) {
-  console.log('Camera change of device', deviceInfo)
+function cameraDevice() {
+  event('device')
 }
 
-function cameraStarted(deviceInfo: unknown) {
-  console.log('camera started', deviceInfo)
+function cameraStarted() {
+  event('started')
 }
 
 function cameraPaused() {
-  console.log('camera paused')
+  event('paused')
 }
 
 function cameraResumed() {
-  console.log('camera resumed')
+  event('resumed')
 }
 
 function cameraStopped() {
-  console.log('camera stopped')
+  event('stopped')
 }
 
-async function cameraSnapped(snap: Blob) {
-  console.log('Camera sanp', snap)
+function cameraSnapped(snap: Blob) {
+  event('snapshot')
   const url = URL.createObjectURL(snap)
   const a = document.createElement('a')
   a.href = url
@@ -161,21 +176,22 @@ async function cameraSnapped(snap: Blob) {
   URL.revokeObjectURL(url)
 }
 
-async function cameraRecorded(video: string | Blob) {
+function cameraRecorded(video: string | Blob) {
+  event('recorded')
   if (typeof video === 'string') {
-    console.log('Camera recorded base64', video)
+    return
   } else {
-    console.log('Camera recorded blob', video)
     const url = URL.createObjectURL(video)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'recording.webm' // You can download the video as a WebM file
+    a.download = 'recording.webm'
     a.click()
     URL.revokeObjectURL(url)
   }
 }
 
 function cameraError(error: Error) {
-  console.log('camera error', error)
+  event('error')
+  mediaError.value = error.message
 }
 </script>

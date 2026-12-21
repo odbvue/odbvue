@@ -50,6 +50,13 @@ module. Share UI through `src/components` and app services through focused
 composables such as `useAuth()`, `useHttp()`, and `useUi()`. Application
 infrastructure must not depend on sandbox.
 
+The admin-only sandbox catalog is a searchable description of the source code,
+not a live installation or configuration registry. Its details identify known
+database tables, packages, dependencies, demos and administration links; missing
+metadata does not imply that a dependency is absent. Module cards are derived
+from discovered routes. Sandbox demos marked as live can change the connected
+environment; the rate-limit and HTTP laboratories are simulations.
+
 `src/main.ts` explicitly installs the libraries and mounts the shell immediately.
 Services are ordinary application-scoped ES module instances; there are no dynamic
 contracts, service containers, generic startup hooks, capability ordering, or

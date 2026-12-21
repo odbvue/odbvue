@@ -1,5 +1,8 @@
 <template>
   <v-row>
+    <v-col v-if="clicked" cols="12">
+      <v-alert type="info" aria-live="polite">{{ t('sandbox.chartSelection', clicked) }}</v-alert>
+    </v-col>
     <v-col cols="12" md="6" lg="4">
       <v-ov-chart
         bar
@@ -20,15 +23,18 @@
 
 <script setup lang="ts">
 import type { ChartData } from 'chart.js'
+import { useI18n } from 'vue-i18n'
 
 definePage({
   meta: {
+    title: 'sandbox.component.chart',
     access: ['admin'],
     navigation: true,
   },
 })
 
-// BAR
+const { t } = useI18n()
+const clicked = ref<{ order: number; index: number; value: number }>()
 
 const chartDataBar = ref<ChartData<'bar' | 'line'>>({
   datasets: [
@@ -60,11 +66,8 @@ const chartOptionsBar = ref({
 })
 
 function chartClick(order: number, index: number, value: number) {
-  console.log('Clicked data: ', order, index, value)
-  // Do something with the clicked data
+  clicked.value = { order, index, value }
 }
-
-// PIE
 
 const chartDataPie = ref<ChartData<'pie' | 'doughnut'>>({
   labels: ['A', 'B', 'C', 'D'],
@@ -73,14 +76,12 @@ const chartDataPie = ref<ChartData<'pie' | 'doughnut'>>({
       label: 'Pie data',
       type: 'doughnut' as const,
       data: [10, 20, 30, 40],
-      backgroundColor: ['#0123456', '#234567', '#345678', '#456789'],
+      backgroundColor: ['#123456', '#234567', '#345678', '#456789'],
     },
   ],
 })
 
 const chartOptionsPie = ref({})
-
-// RADAR
 
 const chartDataRadar = ref<ChartData<'radar'>>({
   labels: ['A', 'B', 'C', 'D', 'E', 'F'],

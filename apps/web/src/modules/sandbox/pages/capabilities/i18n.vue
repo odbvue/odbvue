@@ -47,7 +47,7 @@ import inventory from 'virtual:odbvue-i18n-inventory'
 
 definePage({
   meta: {
-    title: 'Internationalization',
+    title: 'sandbox.capability.i18n.title',
     access: ['admin'],
     navigation: true,
   },

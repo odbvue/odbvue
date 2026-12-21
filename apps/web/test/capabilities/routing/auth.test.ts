@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { computed } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { canAccessPage, canShowPage, resolveAuthRedirect } from '@/capabilities/routing'
@@ -20,6 +20,11 @@ const auth = {
   can: (permission: string) => permission === 'settings.read',
 }
 const anonymous = { ...auth, authenticated: computed(() => false) }
+const isMissingRouteWarning = (args: unknown[]) =>
+  args.some(
+    (arg) =>
+      typeof arg === 'string' && arg.includes('[VUE_ROUTER_R0004]') && arg.includes('"/missing"'),
+  )
 
 describe('auth route policy', () => {
   it('allows public pages and unrestricted structural records for any session', () => {
@@ -133,7 +138,19 @@ describe('auth route policy', () => {
     '/login?redirect=/sandbox',
     '/missing',
   ])('rejects unsafe or unusable redirects (%s)', (redirect) => {
-    expect(resolveAuthRedirect(router, redirect)).toBe('/')
+    const originalWarn = console.warn
+    const warning =
+      redirect === '/missing'
+        ? vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+            if (!isMissingRouteWarning(args)) originalWarn(...args)
+          })
+        : undefined
+    try {
+      expect(resolveAuthRedirect(router, redirect)).toBe('/')
+      if (warning) expect(warning.mock.calls.some(isMissingRouteWarning)).toBe(true)
+    } finally {
+      warning?.mockRestore()
+    }
   })
 
   it('uses application-configured login and fallback routes', () => {

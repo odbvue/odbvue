@@ -35,6 +35,5 @@
   "Number is required": "Number is required",
   "Text 2 must be a valid JSON": "Text 2 must be a valid JSON",
   "Text 3 must contain \"custom\"": "Text 3 must contain \"custom\"",
-  "Number must be at least 10": "Number must be at least 10",
   "Server-side validation failed for datetime": "Server-side validation failed for datetime"
 }

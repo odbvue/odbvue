@@ -50,7 +50,7 @@ import { computed } from 'vue'
 
 definePage({
   meta: {
-    title: 'State',
+    title: 'sandbox.capability.state.title',
     access: ['admin'],
     navigation: true,
   },

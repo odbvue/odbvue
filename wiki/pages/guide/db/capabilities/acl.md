@@ -88,7 +88,8 @@ not embedded Oracle ACL administration SQL.
 The sandbox Network ACL page lists grants and adds/removes exact-port HTTP, SMTP
 or LDAP grants through admin-only `/sandbox/acl` services. The LDAP selection maps
 to the dictionary's `connect` privilege; pre-existing connect grants are not
-necessarily LDAP-specific.
+necessarily LDAP-specific. Removing a grant requires confirmation in the page;
+these operations affect the connected database rather than a simulated ACL.
 
 Bootstrap provisions the direct prerequisite privileges through `definition.grant`
 and installs `odbAcl`; the existing `pck_sandbox` package exposes its

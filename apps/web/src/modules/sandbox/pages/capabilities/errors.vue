@@ -74,7 +74,7 @@ import { computed, ref } from 'vue'
 
 definePage({
   meta: {
-    title: 'Error handling',
+    title: 'sandbox.capability.errors.title',
     access: ['admin'],
     navigation: true,
   },

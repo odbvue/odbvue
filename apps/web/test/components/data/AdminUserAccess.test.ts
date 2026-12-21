@@ -10,6 +10,8 @@ import en from '@/modules/admin/i18n/en.json'
 import de from '@/modules/admin/i18n/de.json'
 import fr from '@/modules/admin/i18n/fr.json'
 import shared from '@/app/i18n/en.json'
+import sharedDe from '@/app/i18n/de.json'
+import sharedFr from '@/app/i18n/fr.json'
 
 const { get, remove } = vi.hoisted(() => ({
   get: vi.fn<HttpClient['get']>(),
@@ -46,7 +48,16 @@ describe('admin authentication access', () => {
       headers: null,
     })
     const missing = vi.fn<(locale: string, key: string) => void>()
-    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, de, fr }, missing })
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      messages: {
+        en: { ...shared, ...en },
+        de: { ...sharedDe, ...de },
+        fr: { ...sharedFr, ...fr },
+      },
+      missing,
+    })
     const wrapper = mount(UserAccessTable, {
       props: { userId: 'user', kind: 'identities' },
       global: { plugins: [i18n], components: { VOvTable, VOvDialog }, stubs: { VIcon: true } },

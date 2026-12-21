@@ -11,12 +11,46 @@
                 class="mb-4 pa-2"
                 draggable="true"
                 @dragstart="start(card, column.key, index, $event)"
-                @dragend="dnd.end()"
+                @dragend="endDrag"
                 @dragover.prevent
                 @drop="drop(column.key, index)"
               >
                 <div class="text-subtitle-2">{{ card.title }}</div>
                 <div class="text-body-2 text-medium-emphasis">{{ card.text }}</div>
+                <div class="d-flex flex-wrap">
+                  <v-btn
+                    icon="$mdiArrowUp"
+                    size="small"
+                    variant="text"
+                    :disabled="index === 0"
+                    :aria-label="t('sandbox.moveUp', { title: card.title })"
+                    @click="move(column.key, index, column.key, index - 1)"
+                  />
+                  <v-btn
+                    icon="$mdiArrowDown"
+                    size="small"
+                    variant="text"
+                    :disabled="index === column.cards.length - 1"
+                    :aria-label="t('sandbox.moveDown', { title: card.title })"
+                    @click="move(column.key, index, column.key, index + 2)"
+                  />
+                  <v-btn
+                    icon="$mdiArrowLeft"
+                    size="small"
+                    variant="text"
+                    :disabled="column.key === 'todo'"
+                    :aria-label="t('sandbox.movePrevious', { title: card.title })"
+                    @click="moveColumn(column.key, index, -1)"
+                  />
+                  <v-btn
+                    icon="$mdiArrowRight"
+                    size="small"
+                    variant="text"
+                    :disabled="column.key === 'done'"
+                    :aria-label="t('sandbox.moveNext', { title: card.title })"
+                    @click="moveColumn(column.key, index, 1)"
+                  />
+                </div>
               </v-card>
             </div>
           </v-card-text>
@@ -28,6 +62,7 @@
 
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useHtml5DragDrop } from '@/capabilities/dnd'
 
 type ColumnKey = 'todo' | 'doing' | 'done'
@@ -36,8 +71,8 @@ type DragState = { card: Card; from: ColumnKey; index: number }
 
 definePage({
   meta: {
-    title: 'Drag and drop sandbox',
-    description: 'A compact card drag and drop demo',
+    title: 'sandbox.capability.dnd.title',
+    description: 'sandbox.capability.dnd.description',
     icon: '$mdiDrag',
     color: '#E8F0FE',
     access: ['admin'],
@@ -46,6 +81,7 @@ definePage({
 })
 
 const dnd = useHtml5DragDrop<Card>()
+const { t } = useI18n()
 const dragState = ref<DragState | null>(null)
 
 const columns = reactive<
@@ -91,19 +127,31 @@ function start(card: Card, from: ColumnKey, index: number, event: DragEvent) {
 function drop(target: ColumnKey, index: number) {
   const state = dragState.value
   if (!state) return
+  move(state.from, state.index, target, index)
+  endDrag()
+}
 
-  const source = columns[state.from].cards
+function move(from: ColumnKey, sourceIndex: number, target: ColumnKey, index: number) {
+  const source = columns[from].cards
   const targetCards = columns[target].cards
-  const [card] = source.splice(state.index, 1)
+  const [card] = source.splice(sourceIndex, 1)
   if (!card) return
 
-  if (state.from === target) {
-    const adjusted = state.index < index ? index - 1 : index
+  if (from === target) {
+    const adjusted = sourceIndex < index ? index - 1 : index
     targetCards.splice(adjusted, 0, card)
   } else {
     targetCards.splice(index, 0, card)
   }
+}
 
+function moveColumn(from: ColumnKey, index: number, direction: -1 | 1) {
+  const keys: ColumnKey[] = ['todo', 'doing', 'done']
+  const target = keys[keys.indexOf(from) + direction]
+  if (target) move(from, index, target, columns[target].cards.length)
+}
+
+function endDrag() {
   dragState.value = null
   dnd.end()
 }

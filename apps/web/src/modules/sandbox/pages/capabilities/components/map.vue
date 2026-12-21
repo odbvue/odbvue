@@ -38,6 +38,7 @@ import type { OvGeoJson, OvMapOptions } from '@/components'
 
 definePage({
   meta: {
+    title: 'sandbox.component.map',
     access: ['admin'],
     navigation: true,
   },

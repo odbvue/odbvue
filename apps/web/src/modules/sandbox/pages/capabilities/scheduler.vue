@@ -2,6 +2,7 @@
   <v-container>
     <h3>{{ t('sandbox.scheduler') }}</h3>
     <p>{{ t('sandbox.schedulerDescription') }}</p>
+    <v-alert type="warning" variant="tonal" class="mt-3">{{ t('sandbox.liveWarning') }}</v-alert>
     <v-chip class="mt-4" :color="status?.enabled === 'TRUE' ? 'success' : 'warning'">
       {{
         t(

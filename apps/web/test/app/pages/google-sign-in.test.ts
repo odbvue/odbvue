@@ -21,6 +21,13 @@ const button = defineComponent({
   emits: ['click'],
   template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
 })
+const isMissingRouteWarning = (args: unknown[]) =>
+  args.some(
+    (arg) =>
+      typeof arg === 'string' &&
+      arg.includes('[VUE_ROUTER_R0004]') &&
+      arg.includes('"/missing-route"'),
+  )
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -110,19 +117,31 @@ describe('shared Google sign-in button', () => {
     ['/login', '/'],
     ['/missing-route', '/'],
   ])('sanitizes %s before starting and navigates only to Google', async (redirect, expected) => {
-    const { wrapper, fetch, auth } = await setup(true, redirect)
-    const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=server'
-    fetch.mockResolvedValueOnce(json({ authorizationUrl }))
-    await wrapper.find('button').trigger('click')
-    await flushPromises()
-    expect(fetch).toHaveBeenCalledTimes(1)
-    const [, options] = fetch.mock.calls[0]!
-    expect(options?.credentials).toBe('include')
-    expect(JSON.parse(String(options?.body))).toEqual({ redirect: expected })
-    expect(assign).toHaveBeenCalledWith(authorizationUrl)
-    expect(auth.accessToken.value).toBeNull()
-    expect(wrapper.find('button').attributes('disabled')).toBeDefined()
-    wrapper.unmount()
+    const originalWarn = console.warn
+    const warning =
+      redirect === '/missing-route'
+        ? vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+            if (!isMissingRouteWarning(args)) originalWarn(...args)
+          })
+        : undefined
+    try {
+      const { wrapper, fetch, auth } = await setup(true, redirect)
+      const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=server'
+      fetch.mockResolvedValueOnce(json({ authorizationUrl }))
+      await wrapper.find('button').trigger('click')
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const [, options] = fetch.mock.calls[0]!
+      expect(options?.credentials).toBe('include')
+      expect(JSON.parse(String(options?.body))).toEqual({ redirect: expected })
+      expect(assign).toHaveBeenCalledWith(authorizationUrl)
+      expect(auth.accessToken.value).toBeNull()
+      expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+      if (warning) expect(warning.mock.calls.some(isMissingRouteWarning)).toBe(true)
+      wrapper.unmount()
+    } finally {
+      warning?.mockRestore()
+    }
   })
 
   it('blocks duplicate starts while the backend request is pending', async () => {

@@ -2,20 +2,21 @@
   <v-container>
     <v-row align="center">
       <v-col cols="12" md>
-        <h3>Settings</h3>
-        <p class="text-medium-emphasis">
-          Write and read settings through pck_sandbox → odb_settings.
-        </p>
+        <h3>{{ t('sandbox.capability.settings.title') }}</h3>
+        <p class="text-medium-emphasis">{{ t('sandbox.settingsDescription') }}</p>
       </v-col>
       <v-col cols="12" md="auto">
         <v-chip
           :color="auth.authenticated.value ? 'success' : 'warning'"
           prepend-icon="$mdiShieldLock"
         >
-          {{ auth.authenticated.value ? 'Authenticated' : 'Authentication required' }}
+          {{
+            t(auth.authenticated.value ? 'sandbox.authenticated' : 'sandbox.authenticationRequired')
+          }}
         </v-chip>
       </v-col>
     </v-row>
+    <v-alert type="warning" variant="tonal" class="mt-3">{{ t('sandbox.liveWarning') }}</v-alert>
 
     <v-alert
       v-if="message"
@@ -28,7 +29,7 @@
 
     <v-row class="mt-2">
       <v-col cols="12" md="5">
-        <v-card title="Setting" prepend-icon="$mdiCog">
+        <v-card :title="t('sandbox.setting')" prepend-icon="$mdiCog">
           <v-card-text>
             <v-text-field
               v-model="id"
@@ -39,15 +40,15 @@
             />
             <v-text-field
               v-model="value"
-              :label="secret ? 'New secret value' : 'Value'"
+              :label="t(secret ? 'sandbox.settingNewSecret' : 'sandbox.settingValue')"
               :type="secret ? 'password' : 'text'"
-              :placeholder="secret ? 'Stored value is hidden' : undefined"
+              :placeholder="secret ? t('sandbox.settingHidden') : undefined"
               :readonly="!editable"
               :hint="
                 trustedSetup
-                  ? 'Managed through trusted setup.'
+                  ? t('sandbox.settingTrustedSetup')
                   : secret
-                    ? 'Enter a replacement; the stored secret cannot be read.'
+                    ? t('sandbox.settingSecretHint')
                     : undefined
               "
               :persistent-hint="secret || trustedSetup"
@@ -62,54 +63,28 @@
               :disabled="!editable || !auth.authenticated.value || !!busy || (secret && !value)"
               :loading="busy === 'write'"
               @click="write"
-              >Write</v-btn
+              >{{ t('sandbox.settingWrite') }}</v-btn
             >
             <v-btn
               prepend-icon="$mdiDatabaseSearch"
               :disabled="!id || !auth.authenticated.value || !!busy"
               :loading="busy === 'read'"
               @click="read"
-              >Read</v-btn
+              >{{ t('sandbox.settingRead') }}</v-btn
             >
           </v-card-actions>
         </v-card>
       </v-col>
 
       <v-col cols="12" md="7">
-        <v-card title="All settings" prepend-icon="$mdiDatabaseSearch">
-          <v-table density="compact">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in items" :key="item.id" class="cursor-pointer" @click="pick(item)">
-                <td>{{ item.id }}</td>
-                <td>{{ item.value }}</td>
-              </tr>
-              <tr v-if="!items.length">
-                <td colspan="2" class="text-medium-emphasis">Nothing loaded.</td>
-              </tr>
-            </tbody>
-          </v-table>
-          <v-card-actions>
-            <v-btn
-              prepend-icon="$mdiRefresh"
-              :disabled="!auth.authenticated.value || !!busy"
-              :loading="busy === 'list'"
-              @click="list()"
-              >Load</v-btn
-            >
-            <v-btn
-              v-if="nextCursor"
-              prepend-icon="$mdiChevronRight"
-              :disabled="!auth.authenticated.value || !!busy"
-              @click="list(nextCursor)"
-              >Next</v-btn
-            >
-          </v-card-actions>
+        <v-card :title="t('sandbox.settingsAll')" prepend-icon="$mdiDatabaseSearch">
+          <v-ov-table
+            v-if="auth.authenticated.value"
+            :options="options"
+            :loading="!!busy"
+            @fetch="fetchSettings"
+            @action="onTableAction"
+          />
         </v-card>
       </v-col>
     </v-row>
@@ -120,11 +95,13 @@
 import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { components } from '@/api/openapi.generated'
+import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
 definePage({
   meta: {
-    title: 'Settings',
+    title: 'sandbox.capability.settings.title',
     icon: '$mdiCog',
     access: ['admin'],
     navigation: true,
@@ -132,10 +109,10 @@ definePage({
 })
 
 type Item = components['schemas']['SandboxListSettingsItemsItem']
-type Action = 'read' | 'write' | 'list'
+type Action = 'read' | 'write'
 
-const pageSize = 50
 const auth = useAuth()
+const { t } = useI18n()
 const http = useHttp()
 const id = ref('SANDBOX_DEMO')
 const value = ref('')
@@ -149,9 +126,20 @@ const current = computed(() =>
 const secret = computed(() => secretMeta(current.value?.meta))
 const trustedSetup = computed(() => current.value?.readonly === 'Y')
 const editable = computed(() => current.value?.readonly === 'N')
-const nextCursor = ref<string>()
 const busy = ref<Action>()
 const message = ref<{ type: 'success' | 'error'; text: string }>()
+const options: OvTableOptions = {
+  key: 'id',
+  columns: [
+    { name: 'id', label: 'sandbox.settingId' },
+    { name: 'value', label: 'sandbox.settingValue' },
+    {
+      name: 'actions',
+      label: 'sandbox.storageActions',
+      actions: [{ name: 'select', title: 'sandbox.selectSetting', format: { icon: '$mdiPencil' } }],
+    },
+  ],
+}
 
 const url = () => `/sandbox/settings/${encodeURIComponent(id.value)}`
 
@@ -178,14 +166,14 @@ async function run(action: Action, success: string, failure: string, call: () =>
 }
 
 const write = () =>
-  run('write', 'Setting saved.', 'Setting could not be saved.', async () => {
+  run('write', t('sandbox.settingSaved'), t('sandbox.settingSaveError'), async () => {
     const response = await http.put(url(), { value: value.value })
     if (response.error) throw response.error
     if (secret.value) value.value = ''
   })
 
 const read = () =>
-  run('read', 'Setting loaded.', 'Setting could not be loaded.', async () => {
+  run('read', t('sandbox.settingLoaded'), t('sandbox.settingReadError'), async () => {
     const requested = id.value
     const response = await http.get<components['schemas']['SandboxReadSettingResponse']>(url())
     if (response.error || !response.data) throw response.error ?? new Error('Not found')
@@ -194,17 +182,32 @@ const read = () =>
     value.value = secret.value ? '' : (response.data.value ?? '')
   })
 
-const list = (cursor?: string) =>
-  run('list', 'Settings loaded.', 'Settings could not be loaded.', async () => {
-    const query = new URLSearchParams({ limit: String(pageSize) })
-    if (cursor) query.set('cursor', cursor)
+async function fetchSettings({ cursor, limit, signal, complete }: OvTableFetchRequest) {
+  try {
     const response = await http.get<components['schemas']['SandboxListSettingsResponse']>(
-      `/sandbox/settings?${query}`,
+      '/sandbox/settings',
+      { query: { cursor, limit }, signal },
     )
+    if (signal.aborted) return complete()
     if (response.error || !response.data) throw response.error ?? new Error('No data')
     items.value = response.data.items
-    nextCursor.value = response.data.nextCursor
-  })
+    complete(response.data)
+  } catch {
+    if (!signal.aborted) message.value = { type: 'error', text: t('sandbox.settingsLoadError') }
+    complete()
+  }
+}
+
+function onTableAction(action: string, _rows: unknown, row?: unknown) {
+  if (action !== 'select') return
+  if (!row || typeof row !== 'object' || !('id' in row)) {
+    message.value = { type: 'error', text: t('sandbox.settingsLoadError') }
+    return
+  }
+  const item = items.value.find((candidate) => candidate.id === row.id)
+  if (item) pick(item)
+  else message.value = { type: 'error', text: t('sandbox.settingsLoadError') }
+}
 
 function pick(item: Item) {
   id.value = item.id

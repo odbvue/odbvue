@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import Acl from '@/modules/sandbox/pages/capabilities/acl.vue'
+import en from '@/modules/sandbox/i18n/en.json'
 
 const authenticated = ref(true)
 const admin = ref(true)
@@ -40,6 +42,7 @@ const slot = { template: '<div><slot /></div>' }
 const setup = () =>
   mount(Acl, {
     global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: {
         VContainer: slot,
         VRow: slot,
@@ -52,6 +55,7 @@ const setup = () =>
         VSelect: select,
         VBtn: button,
         VAlert: alert,
+        VDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /></div>' },
       },
     },
   })
@@ -91,6 +95,12 @@ describe('sandbox Network ACL page', () => {
     await wrapper.get('[aria-label="Host (no URL or wildcard)"]').setValue('mail.example.com')
     await wrapper.get('[aria-label="Port (optional)"]').setValue('465')
     await findButton(wrapper, 'Remove').trigger('click')
+    expect(remove).not.toHaveBeenCalled()
+    await wrapper
+      .findAll('button')
+      .filter((candidate) => candidate.text() === 'Remove')
+      .at(-1)!
+      .trigger('click')
     await flushPromises()
     expect(remove).toHaveBeenCalledWith('/sandbox/acl/smtp/mail.example.com?port=465')
     wrapper.unmount()
@@ -202,8 +212,14 @@ describe('sandbox Network ACL page', () => {
     expect(wrapper.getComponent(field).props('modelValue')).toBe('')
     await rows[1]!.trigger('click')
     expect(wrapper.getComponent(field).props('modelValue')).toBe('')
-    await rows[2]!.trigger('click')
+    expect(rows[2]!.attributes('tabindex')).toBe('0')
+    await rows[2]!.trigger('keydown.enter')
     await findButton(wrapper, 'Remove').trigger('click')
+    await wrapper
+      .findAll('button')
+      .filter((candidate) => candidate.text() === 'Remove')
+      .at(-1)!
+      .trigger('click')
     await flushPromises()
     expect(remove).toHaveBeenCalledWith('/sandbox/acl/smtp/mail.example.com?port=465')
     wrapper.unmount()

@@ -26,6 +26,7 @@
 <script setup lang="ts">
 definePage({
   meta: {
+    title: 'sandbox.component.editor',
     access: ['admin'],
     navigation: true,
   },

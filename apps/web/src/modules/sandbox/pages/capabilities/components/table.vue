@@ -1,6 +1,9 @@
 <template>
   <v-ov-table :options :loading @fetch="fetch" @action="action" />
-  <v-checkbox v-model="loading" label="Loading" class="ma-1" />
+  <v-alert v-if="lastAction" :type="actionError ? 'error' : 'info'" aria-live="polite">{{
+    t(actionError ? 'sandbox.demoActionError' : 'sandbox.demoAction', { name: lastAction })
+  }}</v-alert>
+  <v-checkbox v-model="loading" :label="t('sandbox.demoLoading')" class="ma-1" />
 </template>
 
 <script setup lang="ts">
@@ -10,15 +13,20 @@ import type {
   OvTableOptions,
   OvTableFetchRequest,
 } from '@/components'
+import { useI18n } from 'vue-i18n'
 
 definePage({
   meta: {
+    title: 'sandbox.component.table',
     access: ['admin'],
     navigation: true,
   },
 })
 
 const loading = ref(false)
+const { t } = useI18n()
+const lastAction = ref('')
+const actionError = ref(false)
 
 import jsonData from './table.json'
 
@@ -31,14 +39,15 @@ function action(
   const rows = (Array.isArray(actionData) ? actionData : []) as OvTableData[]
   const rowValue = value as OvTableData | undefined
 
-  console.log('action', actionName, rows, rowValue)
+  lastAction.value = actionName
+  actionError.value = false
   if (actionName == 'custom' && rowValue && 'phone' in rowValue)
     rowValue.phone = Math.ceil(Math.random() * 100)
   if (actionName == 'delete' && rowValue && 'status' in rowValue) rowValue.status = 'blocked'
   if (actionName === 'status-all') {
     const newStatus = rowValue?.status
     if (!newStatus) {
-      console.error('Missing status for bulk status action')
+      actionError.value = true
       return complete?.({ status: 'error' })
     }
     rows.forEach((item) => {
@@ -135,6 +144,7 @@ const options = ref<OvTableOptions>({
       actions: [
         {
           name: 'edit',
+          title: 'sandbox.demoEdit',
           format: { icon: '$mdiPencil' },
           form: {
             fields: [
@@ -169,6 +179,7 @@ const options = ref<OvTableOptions>({
         },
         {
           name: 'delete',
+          title: 'sandbox.demoDelete',
           key: 'status',
           format: [
             {
@@ -183,9 +194,10 @@ const options = ref<OvTableOptions>({
     },
   ],
   actions: [
-    { name: 'add', format: { icon: '$mdiPlus' } },
+    { name: 'add', title: 'sandbox.demoAdd', format: { icon: '$mdiPlus' } },
     {
       name: 'status-all',
+      title: 'sandbox.demoBulkStatus',
       format: { icon: '$mdiListStatus' },
       form: {
         fields: [

@@ -1,5 +1,8 @@
 <template>
   <v-container fluid>
+    <v-alert v-if="lastEvent" type="info" class="mb-3" aria-live="polite">{{
+      t('sandbox.demoAction', { name: t(lastEvent) })
+    }}</v-alert>
     <v-row>
       <v-col cols="12">
         <v-btn>
@@ -10,7 +13,7 @@
             content="Content for Simple Dialog"
             actions="close"
             actionCancel="close"
-            @action="console.log('closed')"
+            @action="showEvent('action')"
           />
         </v-btn>
       </v-col>
@@ -33,9 +36,9 @@
             :actionFormat="{ variant: 'outlined' }"
             actionSubmit="agree"
             actionCancel="disagree"
-            @action="(action: OvAction) => console.log('action', action)"
-            @submit="(action: OvAction) => console.log('submitted', action)"
-            @cancel="() => console.log('cancelled')"
+            @action="showEvent('action')"
+            @submit="showEvent('submit')"
+            @cancel="showEvent('cancel')"
           />
         </v-btn>
       </v-col>
@@ -47,8 +50,8 @@
               <v-ov-form
                 :options="formOptions"
                 @submit="
-                  (data: OvFormData) => {
-                    submitForm(data as OvFormData)
+                  () => {
+                    showEvent('submit')
                     onClose()
                   }
                 "
@@ -67,7 +70,7 @@
             content="Content for Fullscreen Dialog"
             actions="close"
             actionCancel="close"
-            @action="console.log('closed')"
+            @action="showEvent('action')"
             fullscreen
           />
         </v-btn>
@@ -81,7 +84,7 @@
             :content="'Content for Scrollable Dialog. '.repeat(250)"
             actions="close"
             actionCancel="close"
-            @action="console.log('closed')"
+            @action="showEvent('action')"
             scrollable
           />
         </v-btn>
@@ -93,12 +96,20 @@
 <script setup lang="ts">
 definePage({
   meta: {
+    title: 'sandbox.component.dialog',
     access: ['admin'],
     navigation: true,
   },
 })
-import { type OvAction, type OvFormOptions, type OvFormData } from '@/components'
+import type { OvFormOptions } from '@/components'
 import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
+const lastEvent = ref('')
+function showEvent(name: 'action' | 'submit' | 'cancel') {
+  lastEvent.value = `sandbox.event.${name}`
+}
 
 const formOptions = ref<OvFormOptions>({
   cols: 2,
@@ -115,8 +126,4 @@ const formOptions = ref<OvFormOptions>({
   actionSubmit: 'submit',
   actionCancel: 'cancel',
 })
-
-function submitForm(formData: OvFormData) {
-  console.log('form submitted', formData)
-}
 </script>

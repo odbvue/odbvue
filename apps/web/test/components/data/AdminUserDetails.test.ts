@@ -19,6 +19,8 @@ import messages from '@/modules/admin/i18n/en.json'
 import de from '@/modules/admin/i18n/de.json'
 import fr from '@/modules/admin/i18n/fr.json'
 import sharedMessages from '@/app/i18n/en.json'
+import sharedDe from '@/app/i18n/de.json'
+import sharedFr from '@/app/i18n/fr.json'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn<HttpClient['get']>() }))
 vi.mock('@/capabilities/client', () => ({ http: { get } }))
@@ -49,22 +51,28 @@ describe('admin users search', () => {
     const localI18n = createI18n({
       legacy: false,
       locale: 'en',
-      messages: { en: messages, de, fr },
+      messages: {
+        en: { ...sharedMessages, ...messages },
+        de: { ...sharedDe, ...de },
+        fr: { ...sharedFr, ...fr },
+      },
       missing,
     })
     const wrapper = mount(Users, {
       global: { plugins: [localI18n], components: { VOvTable }, stubs: { VIcon: true } },
     })
     try {
-      for (const [locale, translations] of [
-        ['en', messages],
-        ['de', de],
-        ['fr', fr],
+      for (const [locale, translations, shared] of [
+        ['en', messages, sharedMessages],
+        ['de', de, sharedDe],
+        ['fr', fr, sharedFr],
       ] as const) {
         localI18n.global.locale.value = locale
         await flushPromises()
         const placeholder = translations['admin.searchUsers']
         expect(wrapper.get('input[placeholder]').attributes('placeholder')).toBe(placeholder)
+        expect(wrapper.text()).toContain(shared.search)
+        expect(wrapper.find(`[title="${shared.refresh}"]`).exists()).toBe(true)
         expect(missing.mock.calls.map(([, key]) => key)).not.toContain(placeholder)
       }
     } finally {
@@ -82,8 +90,8 @@ describe('admin audit filters', () => {
       locale: 'en',
       messages: {
         en: { ...sharedMessages, ...messages },
-        de: { ...sharedMessages, ...de },
-        fr: { ...sharedMessages, ...fr },
+        de: { ...sharedDe, ...de },
+        fr: { ...sharedFr, ...fr },
       },
     })
     const wrapper = mount(Audit, {

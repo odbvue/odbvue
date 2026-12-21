@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, onMounted, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import Emails from '@/modules/sandbox/pages/capabilities/emails.vue'
+import en from '@/modules/sandbox/i18n/en.json'
+import { OvFieldFormat, type OvTableFetchRequest, type OvTableOptions } from '@/components/api'
 
 const authenticated = ref(true)
 const admin = ref(true)
@@ -41,6 +44,34 @@ const alert = defineComponent({
   props: ['type', 'text'],
   template: '<div role="alert"><slot />{{ text }}</div>',
 })
+const table = defineComponent({
+  props: ['options'],
+  emits: ['fetch', 'action'],
+  setup(_props, { emit, expose }) {
+    const items = ref<Array<{ id: string; status: string; subject: string }>>([])
+    function fetch() {
+      return new Promise<boolean>((resolve) => {
+        emit('fetch', {
+          cursor: undefined,
+          limit: 5,
+          signal: new AbortController().signal,
+          complete: (page?: { items: typeof items.value }) => {
+            if (page) items.value = page.items
+            resolve(!!page)
+          },
+        })
+      })
+    }
+    onMounted(() => void fetch())
+    expose({ fetch })
+    return {
+      items,
+      retry: (item: (typeof items.value)[number]) => emit('action', 'retry', [], item),
+    }
+  },
+  template:
+    '<div><div v-for="item in items" :key="item.id">{{ item.id }} {{ item.subject }} {{ item.status === "S" ? "Sent" : item.status }}<button v-if="item.status !== \'S\'" @click="retry(item)">Retry</button></div></div>',
+})
 const failedItem = {
   id: 'queued-id',
   subject: 'Test subject',
@@ -56,13 +87,16 @@ const failedItem = {
 async function setup() {
   const wrapper = mount(Emails, {
     global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: {
         VContainer: { template: '<div><slot /></div>' },
         VChip: { template: '<span><slot /></span>' },
         VTable: { template: '<table><slot /></table>' },
+        VOvTable: table,
         VTextField: textField,
         VTextarea: textarea,
         VFileInput: fileInput,
+        VForm: { template: '<form><slot /></form>' },
         VSelect: true,
         VBtn: button,
         VAlert: alert,
@@ -253,6 +287,33 @@ describe('sandbox Emails page', () => {
     const wrapper = await setup()
     expect(wrapper.text()).toContain('Sent')
     expect(wrapper.findAll('button').some((candidate) => candidate.text() === 'Retry')).toBe(false)
+    const options = wrapper.getComponent(table).props('options') as OvTableOptions
+    const actions = options.columns.find((column) => column.name === 'actions')?.actions
+    const retryAction = actions?.find(
+      (action) => typeof action !== 'string' && action.name === 'retry',
+    )
+    expect(typeof retryAction).toBe('object')
+    if (!retryAction || typeof retryAction === 'string') throw new Error('Missing retry action')
+    expect(OvFieldFormat('S', retryAction.format).hidden).toBe(true)
+    expect(OvFieldFormat('E', retryAction.format).icon).toBe('$mdiRefresh')
+    wrapper.unmount()
+  })
+
+  it('passes opaque cursors and pages through unchanged', async () => {
+    const wrapper = await setup()
+    const page = { items: [failedItem], nextCursor: 'opaque-next' }
+    get.mockResolvedValueOnce({ data: page, error: null })
+    const signal = new AbortController().signal
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    wrapper
+      .getComponent(table)
+      .vm.$emit('fetch', { cursor: 'opaque-after', limit: 5, signal, complete })
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith('/sandbox/emails', {
+      query: { cursor: 'opaque-after', limit: 5 },
+      signal,
+    })
+    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
     wrapper.unmount()
   })
 })

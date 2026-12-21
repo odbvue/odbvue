@@ -2,12 +2,12 @@
   <v-container>
     <v-row align="center">
       <v-col cols="12" md>
-        <h3>HTTP laboratory</h3>
-        <p class="text-medium-emphasis">Deterministic in-memory endpoints for client behavior.</p>
+        <h3>{{ t('sandbox.httpLaboratory') }}</h3>
+        <p class="text-medium-emphasis">{{ t('sandbox.httpDescription') }}</p>
       </v-col>
       <v-col cols="auto">
         <v-chip :color="network.online.value ? 'success' : 'error'" prepend-icon="$mdiNetwork">
-          {{ network.online.value ? 'Browser online' : 'Browser offline' }}
+          {{ t(network.online.value ? 'sandbox.httpOnline' : 'sandbox.httpOffline') }}
         </v-chip>
       </v-col>
     </v-row>
@@ -15,11 +15,19 @@
     <v-row class="mt-2">
       <v-col v-for="scenario in scenarios" :key="scenario.name" cols="12" md="6" lg="4">
         <v-card class="h-100">
-          <v-card-item :prepend-icon="scenario.icon" :title="scenario.title" />
-          <v-card-text>{{ scenario.description }}</v-card-text>
+          <v-card-item
+            :prepend-icon="scenario.icon"
+            :title="t(`sandbox.http.${scenario.name}.title`)"
+          />
+          <v-card-text>{{ t(`sandbox.http.${scenario.name}.description`) }}</v-card-text>
           <v-card-actions>
-            <v-btn :loading="running === scenario.name" color="primary" @click="run(scenario.name)">
-              Run
+            <v-btn
+              :loading="running === scenario.name"
+              :disabled="!!running"
+              color="primary"
+              @click="run(scenario.name)"
+            >
+              {{ t('sandbox.httpRun') }}
             </v-btn>
           </v-card-actions>
         </v-card>
@@ -28,18 +36,21 @@
 
     <v-row class="mt-4">
       <v-col cols="12" md="4">
-        <v-card title="Counters" class="h-100">
+        <v-card :title="t('sandbox.httpCounters')" class="h-100">
           <v-list density="compact">
-            <v-list-item title="Requests" :subtitle="String(requestCount)" />
-            <v-list-item title="Refreshes" :subtitle="String(refreshCount)" />
-            <v-list-item title="Slow requests" :subtitle="String(slowRequestCount)" />
+            <v-list-item :title="t('sandbox.httpRequests')" :subtitle="String(requestCount)" />
+            <v-list-item :title="t('sandbox.httpRefreshes')" :subtitle="String(refreshCount)" />
+            <v-list-item
+              :title="t('sandbox.httpSlowRequests')"
+              :subtitle="String(slowRequestCount)"
+            />
           </v-list>
         </v-card>
       </v-col>
       <v-col cols="12" md="8">
-        <v-card title="Latest result" class="h-100">
+        <v-card :title="t('sandbox.httpLatestResult')" class="h-100">
           <v-card-text>
-            <pre class="result">{{ latestResult }}</pre>
+            <pre class="result">{{ latestResult || t('sandbox.httpInitialResult') }}</pre>
           </v-card-text>
         </v-card>
       </v-col>
@@ -51,10 +62,11 @@
 import { useHttp } from '@/capabilities/http'
 import { useNetwork } from '@/capabilities/network'
 import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 definePage({
   meta: {
-    title: 'HTTP',
+    title: 'sandbox.capability.http.title',
     icon: '$mdiNetwork',
     access: ['admin'],
     navigation: true,
@@ -67,51 +79,38 @@ const requestCount = ref(0)
 const refreshCount = ref(0)
 const slowRequestCount = ref(0)
 const running = ref<ScenarioName>()
-const latestResult = ref('Run a scenario to inspect its response.')
+const latestResult = ref('')
+const { t } = useI18n()
 const network = useNetwork()
 let accessToken = 'expired'
 let retryAttempts = 0
 
 const scenarios: Array<{
   name: ScenarioName
-  title: string
-  description: string
   icon: string
 }> = [
   {
     name: 'success',
-    title: 'Success',
-    description: 'A normal 200 response with headers.',
     icon: '$mdiCheckCircle',
   },
   {
     name: 'slow',
-    title: 'Slow request',
-    description: 'A delayed response that triggers the slow hook.',
     icon: '$mdiTimerSand',
   },
   {
     name: 'retry',
-    title: 'Retry',
-    description: 'Two 503 responses, then a successful retry.',
     icon: '$mdiReload',
   },
   {
     name: 'refresh',
-    title: 'Refresh token',
-    description: 'A 401 response followed by one token refresh.',
     icon: '$mdiKeyChange',
   },
   {
     name: 'concurrent',
-    title: 'Concurrent refresh',
-    description: 'Ten 401 requests sharing one refresh.',
     icon: '$mdiAccountGroup',
   },
   {
     name: 'network',
-    title: 'Network failure',
-    description: 'A request with no HTTP response.',
     icon: '$mdiWifiOff',
   },
 ]
@@ -134,6 +133,7 @@ const http = useHttp({
 })
 
 async function run(scenario: ScenarioName) {
+  if (running.value) return
   running.value = scenario
   try {
     if (scenario === 'concurrent') {
@@ -151,7 +151,7 @@ async function run(scenario: ScenarioName) {
 
     if (scenario === 'retry') retryAttempts = 0
     if (scenario === 'refresh') accessToken = 'expired'
-    const response = await http.get(`/laboratory/${scenario}`)
+    const response = await http.get(`/laboratory/${scenario === 'refresh' ? 'auth' : scenario}`)
     latestResult.value = JSON.stringify(
       {
         status: response.status,

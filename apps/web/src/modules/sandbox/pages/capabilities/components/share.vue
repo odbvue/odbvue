@@ -17,6 +17,7 @@ import type { ShareOptions } from '@/components'
 
 definePage({
   meta: {
+    title: 'sandbox.component.share',
     access: ['admin'],
     navigation: true,
   },

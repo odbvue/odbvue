@@ -2,12 +2,12 @@
   <v-container>
     <v-row>
       <v-col cols="12">
-        <h3>Routing</h3>
-        <p>Routes: {{ String(routingPages.length) }} of {{ String(allPages.length) }}</p>
+        <h3>{{ t('sandbox.capability.routing.title') }}</h3>
+        <p>{{ t('sandbox.routeCount', { count: routingPages.length, total: allPages.length }) }}</p>
         <v-text-field
           v-model="routeFilter"
-          label="Filter routes"
-          placeholder="Enter a route path"
+          :label="t('sandbox.filterRoutes')"
+          :placeholder="t('sandbox.routePlaceholder')"
           prepend-inner-icon="$mdiMagnify"
           clearable
           hide-details
@@ -25,7 +25,8 @@
               <v-btn
                 icon="$mdiContentCopy"
                 variant="text"
-                :aria-label="`Copy metadata for ${page.path}`"
+                :aria-label="t('sandbox.copyMetadata', { path: page.path })"
+                :title="t('sandbox.copyMetadata', { path: page.path })"
                 @click.stop="copyMetadata(page.meta)"
               />
             </template>
@@ -44,6 +45,7 @@
         </v-card>
       </v-col>
     </v-row>
+    <v-alert v-if="copyError" type="error" class="mt-4">{{ t('sandbox.copyFailed') }}</v-alert>
   </v-container>
 </template>
 
@@ -51,11 +53,12 @@
 import { useRouting } from '@/capabilities/routing'
 import type { RouteMeta } from 'vue-router'
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 definePage({
   meta: {
-    title: 'Routing',
-    description: 'Inspect generated pages, metadata, and navigation conventions.',
+    title: 'sandbox.capability.routing.title',
+    description: 'sandbox.capability.routing.description',
     icon: '$mdiRoutes',
     access: ['admin'],
     navigation: true,
@@ -63,6 +66,8 @@ definePage({
 })
 
 const { allPages } = useRouting()
+const { t } = useI18n()
+const copyError = ref(false)
 const routeFilter = ref('')
 const routingPages = computed(() => {
   const filter = routeFilter.value.trim().toLocaleLowerCase()
@@ -93,6 +98,11 @@ function yamlValue(value: unknown): string {
 }
 
 async function copyMetadata(meta: RouteMeta) {
-  await navigator.clipboard.writeText(toYaml(meta))
+  try {
+    await navigator.clipboard.writeText(toYaml(meta))
+    copyError.value = false
+  } catch {
+    copyError.value = true
+  }
 }
 </script>

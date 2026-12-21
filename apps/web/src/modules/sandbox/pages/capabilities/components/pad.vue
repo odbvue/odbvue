@@ -32,20 +32,27 @@
     <v-file-input label="Background image" @change="setImage($event)"></v-file-input>
     <v-slider v-model="line" label="Line width" min="1" max="20"></v-slider>
     <v-btn @click="save">Save</v-btn>
+    <v-img v-if="saved" :src="saved" :alt="t('sandbox.padPreview')" max-height="240" />
   </v-container>
 </template>
 
 <script setup lang="ts">
 definePage({
   meta: {
+    title: 'sandbox.component.pad',
     access: ['admin'],
     navigation: true,
   },
 })
 
 import { VOvPad } from '@/components'
+import { onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const pad = ref<typeof VOvPad | null>(null)
+const saved = ref<string>()
+let imageUrl: string | undefined
 
 const locked = ref(false)
 const eraser = ref(false)
@@ -72,15 +79,19 @@ const redo = () => {
 const setImage = (e: Event) => {
   const file = (e.target as HTMLInputElement).files?.[0]
   if (file) {
-    backgroundImage.value = window.URL.createObjectURL(file)
+    if (imageUrl) URL.revokeObjectURL(imageUrl)
+    imageUrl = URL.createObjectURL(file)
+    backgroundImage.value = imageUrl
   }
 }
 
 const save = () => {
   if (!pad.value) return
-  const data = pad.value.save()
-  console.log(data)
+  saved.value = pad.value.save()
 }
+onBeforeUnmount(() => {
+  if (imageUrl) URL.revokeObjectURL(imageUrl)
+})
 </script>
 
 <style scoped>

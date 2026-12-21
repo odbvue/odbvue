@@ -1,15 +1,15 @@
 <template>
   <v-container>
     <div class="d-flex align-center justify-space-between mb-5">
-      <h3>Emails</h3>
+      <h3>{{ t('sandbox.capability.emails.title') }}</h3>
       <v-chip :color="enabled ? 'success' : 'warning'">
-        {{ enabled ? 'Administrator' : 'Administrator sign-in required' }}
+        {{ t(enabled ? 'sandbox.emailAdministrator' : 'sandbox.emailAdministratorRequired') }}
       </v-chip>
     </div>
+    <v-alert type="warning" variant="tonal" class="mb-4">{{ t('sandbox.liveWarning') }}</v-alert>
 
     <v-alert type="info" variant="tonal" class="mb-4">
-      Configure the <strong>smtp</strong> setting before sending. Content is sent as HTML.
-      Attachments are saved in Storage and retained for retries.
+      {{ t('sandbox.emailInstructions') }}
     </v-alert>
     <v-alert
       v-if="message"
@@ -20,10 +20,10 @@
       @click:close="message = undefined"
     />
 
-    <form @submit.prevent="send">
+    <v-form @submit.prevent="send">
       <v-text-field
         v-model="address"
-        label="Recipient email"
+        :label="t('sandbox.emailRecipient')"
         type="email"
         required
         maxlength="240"
@@ -31,33 +31,33 @@
       />
       <v-text-field
         v-model="name"
-        label="Recipient name (optional)"
+        :label="t('sandbox.emailRecipientName')"
         maxlength="240"
         :disabled="!!busy || !enabled"
       />
       <v-text-field
         v-model="subject"
-        label="Subject"
+        :label="t('sandbox.emailSubject')"
         required
         maxlength="240"
         :disabled="!!busy || !enabled"
       />
       <v-textarea
         v-model="content"
-        label="HTML content"
+        :label="t('sandbox.emailContent')"
         required
         rows="6"
         :disabled="!!busy || !enabled"
       />
       <v-select
         v-model="priority"
-        label="Priority"
+        :label="t('sandbox.emailPriority')"
         :items="priorities"
         :disabled="!!busy || !enabled"
       />
       <v-file-input
         v-model="file"
-        label="Attachment (optional, up to 10 MiB)"
+        :label="t('sandbox.emailAttachment')"
         show-size
         :error-messages="fileError"
         :disabled="!!busy || !enabled"
@@ -68,97 +68,45 @@
         prepend-icon="$mdiEmail"
         :loading="busy === 'send'"
         :disabled="!canSend"
-        >Send email</v-btn
+        >{{ t('sandbox.emailSend') }}</v-btn
       >
-    </form>
+    </v-form>
 
-    <div class="d-flex align-center justify-space-between mt-8 mb-3">
-      <h4>Delivery history</h4>
-      <v-btn
-        icon="$mdiRefresh"
-        variant="text"
-        aria-label="Refresh emails"
-        :loading="busy === 'list'"
-        :disabled="!!busy || !enabled"
-        @click="list()"
-      />
-    </div>
-    <v-table>
-      <thead>
-        <tr>
-          <th>Subject / ID</th>
-          <th>Status</th>
-          <th>Attempts</th>
-          <th>Created / Delivered</th>
-          <th>Error / Retry after</th>
-          <th>Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="item in items" :key="item.id">
-          <td>
-            {{ item.subject }}
-            <div class="text-caption">{{ item.id }}</div>
-          </td>
-          <td>
-            <v-chip
-              :color="item.status === 'S' ? 'success' : item.status === 'E' ? 'error' : 'warning'"
-            >
-              {{ item.status === 'S' ? 'Sent' : item.status === 'E' ? 'Error' : 'Queued' }}
-            </v-chip>
-          </td>
-          <td>{{ item.attempts }}</td>
-          <td>
-            {{ formatDate(item.created) }}
-            <div>{{ formatDate(item.delivered) }}</div>
-          </td>
-          <td class="email-error">
-            {{ item.error }}
-            <div v-if="item.postponed">{{ formatDate(item.postponed) }}</div>
-          </td>
-          <td>
-            <v-btn
-              v-if="item.status !== 'S'"
-              size="small"
-              :loading="busy === `retry:${item.id}`"
-              :disabled="!!busy || !enabled"
-              @click="retry(item.id)"
-              >Retry</v-btn
-            >
-          </td>
-        </tr>
-        <tr v-if="!items.length">
-          <td colspan="6" class="text-medium-emphasis py-5">
-            {{ enabled ? 'No emails.' : 'Sign in as an administrator to access emails.' }}
-          </td>
-        </tr>
-      </tbody>
-    </v-table>
-    <v-btn v-if="nextCursor" class="mt-3" :disabled="!!busy || !enabled" @click="list(nextCursor)">
-      Next
-    </v-btn>
+    <v-ov-table
+      v-if="enabled"
+      ref="table"
+      class="mt-8"
+      title="sandbox.emailHistory"
+      :options="options"
+      :loading="!!busy"
+      @fetch="fetchHistory"
+      @action="onHistoryAction"
+    />
+    <p v-else>{{ t('sandbox.emailAdminRequired') }}</p>
   </v-container>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
 import type { components } from '@/api/openapi.generated'
+import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
 definePage({
   meta: {
-    title: 'Emails',
+    title: 'sandbox.capability.emails.title',
     icon: '$mdiEmail',
     access: ['admin'],
     navigation: true,
   },
 })
 
-type EmailItem = components['schemas']['SandboxListEmailsItemsItem']
-
 const auth = useAuth()
+const { t } = useI18n()
 const http = useHttp()
+const table = useTemplateRef('table')
 const enabled = computed(() => auth.authenticated.value && auth.hasRole('admin'))
 const address = ref('')
 const name = ref('')
@@ -167,19 +115,17 @@ const content = ref('')
 const priority = ref(3)
 const file = ref<File>()
 const attachmentId = ref<string>()
-const items = ref<EmailItem[]>([])
-const nextCursor = ref<string>()
+const historyError = ref<string>()
 const busy = ref<string>()
 const message = ref<{ type: 'success' | 'error'; text: string }>()
-const priorities = [
-  { title: '1 - Highest', value: 1 },
-  { title: '2 - High', value: 2 },
-  { title: '3 - Normal', value: 3 },
-  { title: '4 - Low', value: 4 },
-  { title: '5 - Lowest', value: 5 },
-]
+const priorities = computed(() =>
+  ['highest', 'high', 'normal', 'low', 'lowest'].map((level, index) => ({
+    title: `${index + 1} - ${t(`sandbox.emailPriority.${level}`)}`,
+    value: index + 1,
+  })),
+)
 const fileError = computed(() =>
-  file.value && file.value.size > 10 * 1024 * 1024 ? 'Maximum attachment size is 10 MiB.' : '',
+  file.value && file.value.size > 10 * 1024 * 1024 ? t('sandbox.emailAttachmentTooLarge') : '',
 )
 const canSend = computed(
   () =>
@@ -191,19 +137,61 @@ const canSend = computed(
     !!content.value.trim(),
 )
 
-const formatDate = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString() : ''
+const options = computed<OvTableOptions>(() => ({
+  key: 'id',
+  columns: [
+    { name: 'id', label: 'sandbox.emailId' },
+    { name: 'subject', label: 'sandbox.emailSubject' },
+    {
+      name: 'status',
+      label: 'sandbox.emailStatus',
+      format: [
+        { rules: { type: 'equals', params: 'S' }, text: t('sandbox.emailSent'), color: 'success' },
+        { rules: { type: 'equals', params: 'E' }, text: t('sandbox.emailError'), color: 'error' },
+        { text: t('sandbox.emailQueued'), color: 'warning' },
+      ],
+    },
+    { name: 'attempts', label: 'sandbox.emailAttempts' },
+    { name: 'created', label: 'sandbox.emailCreated', format: { tsFormat: 'datetime' } },
+    { name: 'delivered', label: 'sandbox.emailDelivered', format: { tsFormat: 'datetime' } },
+    { name: 'error', label: 'sandbox.emailError', maxLength: 0 },
+    { name: 'postponed', label: 'sandbox.emailRetryAfter', format: { tsFormat: 'datetime' } },
+    {
+      name: 'actions',
+      label: 'sandbox.storageActions',
+      actions: [
+        {
+          name: 'retry',
+          title: 'sandbox.emailRetry',
+          key: 'status',
+          format: [
+            { rules: { type: 'equals', params: 'S' }, hidden: true },
+            { icon: '$mdiRefresh' },
+          ],
+        },
+      ],
+    },
+  ],
+}))
 
-async function load(cursor?: string) {
-  const query = new URLSearchParams({ limit: '50' })
-  if (cursor) query.set('cursor', cursor)
-  const response = await http.get<components['schemas']['SandboxListEmailsResponse']>(
-    `/sandbox/emails?${query}`,
-  )
-  if (response.error || !response.data)
-    throw response.error ?? new Error('Emails could not be loaded.')
-  items.value = response.data.items
-  nextCursor.value = response.data.nextCursor
+async function fetchHistory({ cursor, limit, signal, complete }: OvTableFetchRequest) {
+  historyError.value = undefined
+  try {
+    const response = await http.get<components['schemas']['SandboxListEmailsResponse']>(
+      '/sandbox/emails',
+      { query: { cursor, limit }, signal },
+    )
+    if (signal.aborted) return complete()
+    if (response.error || !response.data)
+      throw response.error ?? new Error(t('sandbox.emailLoadError'))
+    complete(response.data)
+  } catch (error) {
+    if (!signal.aborted) {
+      historyError.value = error instanceof Error ? error.message : t('sandbox.emailLoadError')
+      message.value = { type: 'error', text: historyError.value }
+    }
+    complete()
+  }
 }
 
 async function run(action: string, call: () => Promise<void>) {
@@ -215,24 +203,22 @@ async function run(action: string, call: () => Promise<void>) {
   } catch (error) {
     message.value = {
       type: 'error',
-      text: error instanceof Error ? error.message : 'The email request failed.',
+      text: error instanceof Error ? error.message : t('sandbox.emailRequestError'),
     }
   } finally {
     busy.value = undefined
   }
 }
 
-const list = (cursor?: string) => run('list', () => load(cursor))
-
 async function refreshHistory(outcome: string) {
-  try {
-    await load()
-  } catch (error) {
+  const refreshed = await table.value?.fetch('first')
+  if (!refreshed)
     throw new Error(
-      `${outcome} History refresh failed: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
+      t('sandbox.emailRefreshError', {
+        outcome,
+        error: historyError.value ?? t('sandbox.emailLoadError'),
+      }),
     )
-  }
 }
 
 async function send() {
@@ -244,7 +230,7 @@ async function send() {
         file.value,
       )
       if (upload.error || !upload.data?.id) {
-        throw upload.error ?? new Error('Attachment could not be uploaded.')
+        throw upload.error ?? new Error(t('sandbox.emailUploadError'))
       }
       attachmentId.value = upload.data.id
     }
@@ -260,14 +246,14 @@ async function send() {
       },
     )
     if (response.error || !response.data?.id) {
-      const failure = response.error ?? new Error('Email could not be sent.')
-      const outcome = `${failure.message} Check delivery history and use Retry for a queued message.`
+      const failure = response.error ?? new Error(t('sandbox.emailSendError'))
+      const outcome = t('sandbox.emailFailureOutcome', { error: failure.message })
       await refreshHistory(outcome)
       throw new Error(outcome)
     }
     message.value = {
       type: 'success',
-      text: `Email ${response.data.id} accepted by the SMTP server.`,
+      text: t('sandbox.emailAccepted', { id: response.data.id }),
     }
     file.value = undefined
     attachmentId.value = undefined
@@ -282,28 +268,35 @@ const retry = (id: string) =>
       await refreshHistory(response.error.message)
       throw response.error
     }
-    message.value = { type: 'success', text: `Email ${id} accepted by the SMTP server.` }
+    message.value = { type: 'success', text: t('sandbox.emailAccepted', { id }) }
     await refreshHistory(message.value.text)
   })
+
+function onHistoryAction(action: string, _rows: unknown, row?: unknown) {
+  if (action !== 'retry') return
+  if (
+    !row ||
+    typeof row !== 'object' ||
+    !('id' in row) ||
+    typeof row.id !== 'string' ||
+    !('status' in row) ||
+    row.status === 'S'
+  ) {
+    message.value = { type: 'error', text: t('sandbox.emailLoadError') }
+    return
+  }
+  void retry(row.id)
+}
 
 watch(file, () => {
   attachmentId.value = undefined
 })
 watch(
   enabled,
-  (allowed) => {
-    items.value = []
-    nextCursor.value = undefined
+  () => {
+    historyError.value = undefined
     attachmentId.value = undefined
-    if (allowed) void list()
   },
   { immediate: true },
 )
 </script>
-
-<style scoped>
-.email-error {
-  max-width: 360px;
-  overflow-wrap: anywhere;
-}
-</style>

@@ -1,5 +1,8 @@
 <template>
   <v-container fluid>
+    <v-alert v-if="lastAction" type="info" class="mb-3" aria-live="polite">{{
+      t('sandbox.demoAction', { name: lastAction })
+    }}</v-alert>
     <v-row>
       <v-col cols="12">
         <h3>Single item</h3>
@@ -7,11 +10,11 @@
       </v-col>
       <v-col cols="12">
         <h3>Action icons</h3>
-        <v-ov-view :data="data" :options="options" @action="action" />
+        <v-ov-view :data="data" :options="options" :t @action="action" />
       </v-col>
       <v-col cols="12">
         <h3>Contact Information with Icons</h3>
-        <v-ov-view :data="contactData" :options="contactOptions" />
+        <v-ov-view :data="contactData" :options="contactOptions" :t />
       </v-col>
       <v-col cols="12">
         <h3>Various Data Formats</h3>
@@ -23,17 +26,22 @@
 <script setup lang="ts">
 definePage({
   meta: {
+    title: 'sandbox.component.view',
     access: ['admin'],
     navigation: true,
   },
 })
 
 import type { OvViewOptions } from '@/components'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
+const lastAction = ref('')
 
 function action(name: string, value: unknown) {
-  if (!name || !value) return
+  if (!name) return
+  lastAction.value = name
   if (name === 'status') data.value.status = value === 'active' ? 'disabled' : 'active'
-  console.log('action triggered', name, value)
 }
 
 const data = ref({
@@ -64,7 +72,8 @@ const dataFormats = ref({
   error: 'failed',
 })
 
-const options = <OvViewOptions>{
+const options = computed<OvViewOptions>(() => ({
+  t,
   cols: 2,
   items: [
     {
@@ -77,6 +86,7 @@ const options = <OvViewOptions>{
     },
     {
       name: 'status',
+      title: 'sandbox.viewToggleStatus',
       format: [
         {
           rules: { type: 'starts-with', params: 'active' },
@@ -89,7 +99,7 @@ const options = <OvViewOptions>{
         {
           name: 'status',
           key: 'status',
-          format: { icon: '$mdiSwapHorizontal', class: 'mx-2', text: 'Toggle Status' },
+          format: { icon: '$mdiSwapHorizontal', class: 'mx-2', text: 'sandbox.viewToggleStatus' },
         },
       ],
     },
@@ -100,7 +110,7 @@ const options = <OvViewOptions>{
         {
           name: 'status',
           key: 'status',
-          format: { text: 'Toggle Status' },
+          format: { text: 'sandbox.viewToggleStatus' },
         },
       ],
     },
@@ -108,12 +118,14 @@ const options = <OvViewOptions>{
   actions: [
     {
       name: 'print',
-      format: { icon: '$mdiPrinter', text: 'Print' },
+      title: t('sandbox.viewPrint'),
+      format: { icon: '$mdiPrinter', text: 'sandbox.viewPrint' },
     },
   ],
-}
+}))
 
 const contactOptions = <OvViewOptions>{
+  t,
   cols: 3,
   items: [
     {
@@ -128,6 +140,7 @@ const contactOptions = <OvViewOptions>{
     },
     {
       name: 'phone',
+      title: 'sandbox.viewCall',
       label: 'Phone',
       format: {
         icon: '$mdiPhone',
@@ -137,7 +150,7 @@ const contactOptions = <OvViewOptions>{
         {
           name: 'phone',
           key: 'phone',
-          format: { class: 'mx-2', size: 'small', icon: '$mdiPhoneDial', text: 'Call' },
+          format: { class: 'mx-2', size: 'small', icon: '$mdiPhoneDial', text: 'sandbox.viewCall' },
         },
       ],
     },

@@ -12,6 +12,9 @@
   />
   <v-checkbox v-model="loading" label="Loading" class="ma-1" />
   <v-btn class="ma-1" @click="update()">Update!</v-btn>
+  <v-alert v-if="lastEvent" type="info" class="ma-1" aria-live="polite">{{
+    t('sandbox.demoAction', { name: t(lastEvent) })
+  }}</v-alert>
 </template>
 
 <script setup lang="ts">
@@ -19,6 +22,7 @@ import type { OvFormOptions } from '@/components'
 
 definePage({
   meta: {
+    title: 'sandbox.component.form',
     access: ['admin'],
     navigation: true,
   },
@@ -26,6 +30,7 @@ definePage({
 
 const { t } = useI18n()
 const loading = ref(false)
+const lastEvent = ref('')
 
 function update() {
   data.value.text2 = '{}'
@@ -93,7 +98,7 @@ const options = ref<OvFormOptions>({
       color: 'green',
       rules: [
         { type: 'required', params: true, message: 'Number is required' },
-        { type: 'less-than', params: 10, message: 'Number must be at least 10' },
+        { type: 'less-than', params: 10, message: 'sandbox.form.lessThanTen' },
       ],
     },
     {
@@ -193,30 +198,30 @@ const options = ref<OvFormOptions>({
   focusFirst: true,
 })
 
-function action(actionName: string, newData: unknown) {
-  console.log('action', actionName, newData)
+function action() {
+  lastEvent.value = 'sandbox.event.action'
 }
 
 function cancel() {
-  console.log('cancel')
+  lastEvent.value = 'sandbox.event.cancel'
 }
 
 function reset() {
-  console.log('reset')
+  lastEvent.value = 'sandbox.event.reset'
 }
 
-async function submit(newData: unknown) {
+async function submit() {
   loading.value = true
   await new Promise((resolve) => setTimeout(resolve, 2000))
   data.value.datetime = new Date().toISOString().slice(0, 16)
   options.value.errors = [
     { name: 'datetime', message: 'Server-side validation failed for datetime' },
   ]
-  console.log('submit', newData)
+  lastEvent.value = 'sandbox.event.submit'
   loading.value = false
 }
 
-function validate(newData: unknown, errors: unknown) {
-  console.log('validate', newData, errors)
+function validate() {
+  lastEvent.value = 'sandbox.event.validate'
 }
 </script>

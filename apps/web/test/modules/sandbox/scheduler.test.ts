@@ -52,6 +52,7 @@ async function setup() {
       stubs: {
         VContainer: { template: '<div><slot /></div>' },
         VChip: { template: '<span><slot /></span>' },
+        VAlert: { template: '<div><slot /></div>' },
         VBtn: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
         VOvTable: table,
       },

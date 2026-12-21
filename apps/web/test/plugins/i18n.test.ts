@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { odbVueI18nPlugin } from '../../plugins/i18n'
@@ -145,7 +146,7 @@ describe('application locale discovery and collection', () => {
       configFile: false,
       logLevel: 'silent',
       optimizeDeps: { noDiscovery: true },
-      plugins: odbVueI18nPlugin(),
+      plugins: [vue(), ...odbVueI18nPlugin()],
     })
     const { default: messages } = await server.ssrLoadModule('@intlify/unplugin-vue-i18n/messages')
     const i18n = createI18n({ legacy: false, messages })
@@ -169,6 +170,10 @@ describe('application locale discovery and collection', () => {
         'copy.to.clipboard',
         'close',
         'filter',
+        'search',
+        'refresh',
+        'previous',
+        'next',
         'attributes',
         'errors.requestFailed',
         'errors.invalidFields',
@@ -178,7 +183,22 @@ describe('application locale discovery and collection', () => {
       }
       expect(i18n.global.t('admin.audit', {}, { locale })).toBe(adminMessages['admin.audit'])
       expect(i18n.global.t('admin.audit', {}, { locale })).not.toBe('admin.audit')
-      for (const key of ['sandbox.scheduler', 'sandbox.schedulerDescription']) {
+      for (const key of [
+        'sandbox.scheduler',
+        'sandbox.schedulerDescription',
+        'sandbox.schedulerUnknown',
+        'sandbox.schedulerRefresh',
+        'sandbox.schedulerAudit',
+        'sandbox.schedulerTime',
+        'sandbox.schedulerSeverity',
+        'sandbox.schedulerMessage',
+        'sandbox.schedulerDetails',
+        'sandbox.capability.google.title',
+        'sandbox.capability.health.description',
+        'sandbox.emailPriority',
+        'sandbox.emailPriority.highest',
+        'sandbox.aclHostLabel',
+      ]) {
         expect(i18n.global.t(key, {}, { locale })).toBe(sandboxMessages[key])
         expect(i18n.global.t(key, {}, { locale })).not.toBe(key)
       }
@@ -197,5 +217,5 @@ describe('application locale discovery and collection', () => {
         appMessages['errors.requestFailedReference'].replace('{traceId}', 'ref'),
       )
     }
-  })
+  }, 20_000)
 })
