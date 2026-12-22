@@ -75,7 +75,7 @@ export const runInfraUpPodman = async (): Promise<void> => {
       name: projectNameWithEnv,
       services: {
         'oracle-adb': {
-          image: 'container-registry.oracle.com/database/adb-free:latest',
+          image: 'container-registry.oracle.com/database/adb-free:latest-26ai',
           container_name: service.service,
           ports: [`${service.spec.listenerPort}:1522`, `${service.spec.ordsPort}:8443`],
           environment: {
