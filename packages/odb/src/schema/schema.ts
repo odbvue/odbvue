@@ -4,6 +4,8 @@ export type Grant =
   | 'UPDATE'
   | 'DELETE'
   | 'CREATE JOB'
+  | 'CREATE TABLE'
+  | 'CREATE MINING MODEL'
   | 'MANAGE SCHEDULER'
   | `EXECUTE ON ${string}`
   | `SELECT ON ${string}`

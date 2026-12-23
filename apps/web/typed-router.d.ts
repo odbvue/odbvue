@@ -198,6 +198,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/knoba/': RouteRecordInfo<
+      '/knoba/',
+      '/knoba',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/login': RouteRecordInfo<
       '/login',
       '/login',
@@ -364,6 +371,13 @@ declare module 'vue-router/auto-routes' {
     '/sandbox/capabilities/i18n': RouteRecordInfo<
       '/sandbox/capabilities/i18n',
       '/sandbox/capabilities/i18n',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/sandbox/capabilities/knoba': RouteRecordInfo<
+      '/sandbox/capabilities/knoba',
+      '/sandbox/capabilities/knoba',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -657,6 +671,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/modules/knoba/pages/index.vue': {
+      routes:
+        | '/knoba/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'src/app/pages/login.vue': {
       routes:
         | '/login'
@@ -846,6 +868,14 @@ declare module 'vue-router/auto-routes' {
     'src/modules/sandbox/pages/capabilities/i18n.vue': {
       routes:
         | '/sandbox/capabilities/i18n'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/sandbox/pages/capabilities/knoba.vue': {
+      routes:
+        | '/sandbox/capabilities/knoba'
       views:
         | never
       pathParamNames:

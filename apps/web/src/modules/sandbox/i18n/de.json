@@ -1,4 +1,11 @@
 {
+  "sandbox.knobaLaboratory": "Knoba KI-Labor",
+  "sandbox.knobaDescription": "Fuehren Sie eine Live-Abrufpruefung gegen indizierte Dokumentstellen aus.",
+  "sandbox.knobaQuestion": "Frage",
+  "sandbox.knobaRunSearch": "Suche starten",
+  "sandbox.knobaNoResults": "Keine indizierten Textstellen gefunden.",
+  "sandbox.capability.ai-models.title": "KI-Modelle",
+  "sandbox.capability.ai-models.description": "Wiederverwendbarer Oracle-ONNX-Modellkatalog und lokale Inferenz.",
   "sandbox.title": "Sandbox",
   "sandbox.description": "Anwendungsfunktionen und Demonstrationen erkunden.",
   "sandbox.application": "Anwendung",

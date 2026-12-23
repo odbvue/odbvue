@@ -35,6 +35,10 @@ type NewUser = Insertable<typeof users>
 type UserUpdate = Updateable<typeof users>
 ```
 
+For a set-based insert, use `insertInto(target).fromSelect(columns, query)`.
+The selected expressions must match the target columns in order and count.
+`fromSelect` and `values` cannot be combined on the same insert.
+
 Use `serialDml()` on an insert or update to request serial DML and, for inserts,
 conventional-path insertion via Oracle statement hints. This does not undo
 earlier parallel writes in the transaction. The default query behavior is unchanged.

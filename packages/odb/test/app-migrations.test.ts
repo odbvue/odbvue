@@ -19,6 +19,7 @@ const migrations = {
   '00000000000002-sandbox': () =>
     import('../../../apps/db/src/migrations/00000000000002-sandbox.js'),
   '00000000000003-admin': () => import('../../../apps/db/src/migrations/00000000000003-admin.js'),
+  '00000000000004-knoba': () => import('../../../apps/db/src/migrations/00000000000004-knoba.js'),
 }
 
 const load = async (file: keyof typeof migrations) => (await migrations[file]()).migration
@@ -1010,6 +1011,127 @@ describe('app-owned ORDS migrations', () => {
     expect(cursorResponses).toBeGreaterThanOrEqual(5)
   })
 
+  it('installs the Knoba migration with role-protected sources, chat and settings APIs', async () => {
+    const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
+    const sql = migration.compile().up().join('\n')
+    expect(sql).toContain('knb_documents')
+    expect(sql).toContain('knb_chunks')
+    expect(sql).toContain('knb_index_jobs')
+    expect(sql).toContain('knb_chunk_vectors')
+    expect(sql).toContain('knowledge-chat')
+    expect(sql).toContain('knowledge-sources')
+    expect(sql).toContain('knowledge-settings')
+    expect(knobaPackage.application).toBeTypeOf('function')
+  })
+
+  it('searches only ready chunks from the active model using vector distance', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
+    expect(sql).toContain('c.id AS "id"')
+    expect(sql).toContain('FROM knb_chunks c JOIN knb_documents d ON c.document_id = d.id')
+    expect(sql).toContain("d.status = 'READY'")
+    expect(sql).toContain('JOIN knb_chunk_vectors v ON v.chunk_id = c.id')
+    expect(sql).toContain('c.model_name = l_model')
+    expect(sql).toContain('pck_ai_models.embed(l_model, p_question, l_embedding)')
+    expect(sql).toContain('VECTOR_DISTANCE(v.embedding, TO_VECTOR(l_embedding), COSINE)')
+    expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_question))')
+    const endpoint = compileApplicationEndpoints(knobaPackage.application())
+      .find((item) => item.effectivePattern === 'chat/search')!
+      .toNode()
+    expect(
+      endpoint.params
+        .find((parameter) => parameter.name === 'items')
+        ?.resultColumns?.map((column) => oracleParameterName(column.name, { stripPrefix: false })),
+    ).toEqual(['id', 'documentId', 'chunkIndex', 'content', 'fileName', 'mimeType'])
+  })
+
+  it('indexes real embeddings and serializes model changes with indexing', async () => {
+    const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+    const procedure = knobaPackage
+      .application()
+      .procedures.find((proc) => proc.name === 'index_job')
+    expect(procedure).toBeDefined()
+    expect(JSON.stringify(procedure?.body)).not.toContain('"kind":"raw"')
+    expect(worker).toContain(
+      "WHERE status = 'QUEUED' ORDER BY created_at ASC, id ASC FOR UPDATE SKIP LOCKED",
+    )
+    expect(worker).toContain('SAVEPOINT index_start')
+    expect(worker).toContain("WHERE id = 'KNOBA_ACTIVE_MODEL' FOR UPDATE")
+    expect(worker).toContain(
+      'INSERT INTO knb_index_jobs (id, document_id, job_type, status, progress) SELECT',
+    )
+    expect(worker).toContain('LEFT JOIN knb_index_jobs q ON')
+    expect(worker).toContain('q.id IS NULL')
+    expect(worker).toContain('odb_storage.read(l_owner, l_storage')
+    expect(worker).toContain('DBMS_LOB.CONVERTTOCLOB')
+    expect(worker).toContain('pck_ai_models.embed(l_model, TO_CLOB(l_chunk), l_embedding)')
+    expect(worker).toContain('INSERT INTO knb_chunk_vectors')
+    expect(worker).toContain('DELETE FROM knb_chunks WHERE document_id = j.document_id')
+    expect(worker).toContain("status = 'READY', model_name = l_model")
+    expect(worker).toContain('ROLLBACK TO index_start')
+    expect(worker).toContain("status = 'FAILED', error = l_error")
+    expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_text)')
+    expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_embedding)')
+    expect(worker).toMatch(/COMMIT;\s+RETURN;/)
+    expect(sql).toContain('KNOBA_FILE_SIZE_MISMATCH')
+    const up = migration.compile().up().join('\n')
+    expect(up).toContain('REFERENCES ODBVUE.knb_chunks(id) ON DELETE CASCADE')
+    expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(
+      up.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
+    )
+  })
+
+  it('restricts model management and provides a paginated installed-model catalog', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const endpoints = compileApplicationEndpoints(knobaPackage.application())
+    for (const [pattern, method] of [
+      ['models', 'GET'],
+      ['models', 'POST'],
+      ['models/active', 'PUT'],
+    ]) {
+      const endpoint = endpoints
+        .find((item) => item.effectivePattern === pattern && item.effectiveMethod === method)!
+        .toNode()
+      expect(endpoint.source).toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-settings')")
+      expect(endpoint.source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    }
+    const list = endpoints
+      .find((item) => item.effectivePattern === 'models' && item.effectiveMethod === 'GET')!
+      .toNode()
+    expect(list.params.map((parameter) => parameter.name)).toEqual(
+      expect.arrayContaining(['cursor', 'limit', 'items']),
+    )
+    const sql = (await load('00000000000004-knoba')).compile().up().join('\n')
+    expect(sql).toContain('DBMS_VECTOR.LOAD_ONNX_MODEL_CLOUD')
+    expect(sql).toContain('objectstorage[.]')
+    expect(sql).toContain("AND algorithm = 'ONNX'")
+  })
+
+  it('grants model privileges before installation and recovers stranded queued documents', async () => {
+    const statements = (await load('00000000000004-knoba')).compile().up()
+    const sql = statements.join('\n')
+    for (const grant of [
+      'GRANT EXECUTE ON DBMS_CLOUD TO ODBVUE',
+      'GRANT EXECUTE ON DBMS_VECTOR TO ODBVUE',
+      'GRANT EXECUTE ON DBMS_VECTOR_CHAIN TO ODBVUE',
+      'GRANT CREATE MINING MODEL TO ODBVUE',
+      'GRANT CREATE TABLE TO ODBVUE',
+    ])
+      expect(sql).toContain(grant)
+    expect(sql.indexOf('GRANT EXECUTE ON DBMS_VECTOR TO ODBVUE')).toBeLessThan(
+      sql.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_AI_MODELS_BLUE'),
+    )
+    expect(sql).toContain("WHERE d.status = 'QUEUED'")
+    expect(sql).toContain("j.status IN ('QUEUED', 'RUNNING')")
+    expect(sql.indexOf("WHERE d.status = 'QUEUED'")).toBeGreaterThan(
+      sql.indexOf('CREATE TABLE ODBVUE.knb_index_jobs'),
+    )
+    expect(sql.match(/CREATE OR REPLACE PACKAGE ODBVUE.PCK_AI_MODELS_BLUE AS/g)).toHaveLength(1)
+    expect(sql.match(/CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE AS/g)).toHaveLength(1)
+  })
+
   it('splits the fresh-schema baseline into ordered migrations with one owner per API package', async () => {
     expect(Object.keys(migrations)).toEqual(Object.keys(migrations).toSorted())
     expect(
@@ -1026,18 +1148,21 @@ describe('app-owned ORDS migrations', () => {
       '00000000000001_app',
       '00000000000002_sandbox',
       '00000000000003_admin',
+      '00000000000004_knoba',
     ])
     expect(ordered.map((migration) => migration.applications().map((app) => app.name))).toEqual([
       [],
       ['pck_app'],
       ['pck_sandbox'],
       ['pck_admin'],
+      ['pck_knoba'],
     ])
     expect(compiled.map((migration) => migration.blueGreenObjects)).toEqual([
       [],
       ['pck_app'],
       ['pck_sandbox'],
       ['pck_admin'],
+      ['pck_ai_models', 'pck_knoba'],
     ])
     const up = compiled.map((migration) => migration.up().join('\n'))
     for (const [index, marker] of [

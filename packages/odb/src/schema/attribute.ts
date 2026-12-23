@@ -206,7 +206,7 @@ export const cond = {
   },
   regexpLike(
     value: { toSQL(): string },
-    pattern: string,
+    pattern: PlsqlExpressionValue,
     matchParameter?: string,
   ): PlsqlBooleanExpression {
     return condition(

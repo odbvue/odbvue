@@ -1,4 +1,11 @@
 {
+  "sandbox.knobaLaboratory": "Laboratoire IA Knoba",
+  "sandbox.knobaDescription": "Executez une verification live sur les passages de documents indexes.",
+  "sandbox.knobaQuestion": "Question",
+  "sandbox.knobaRunSearch": "Lancer la recherche",
+  "sandbox.knobaNoResults": "Aucun passage indexe trouve.",
+  "sandbox.capability.ai-models.title": "Modeles IA",
+  "sandbox.capability.ai-models.description": "Catalogue reutilisable de modeles ONNX Oracle et inference locale.",
   "sandbox.title": "Sandbox",
   "sandbox.storage": "Stockage",
   "sandbox.storageMyFiles": "Mes fichiers",

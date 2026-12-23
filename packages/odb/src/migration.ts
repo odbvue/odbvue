@@ -145,23 +145,25 @@ function registryMergeSql(
       },
       's',
     )
-  return merge
-    .on((target, source, expression) =>
-      expression(target.ref('object_name'), '=', source.objectName),
-    )
-    .whenMatched({
-      object_type: merge.sourceRef('objectType'),
-      active_color: merge.sourceRef('activeColor'),
-      migration_name: merge.sourceRef('migrationName'),
-      updated: odbOracle.utcNow(),
-    })
-    .whenNotMatched({
-      object_name: merge.sourceRef('objectName'),
-      object_type: merge.sourceRef('objectType'),
-      active_color: merge.sourceRef('activeColor'),
-      migration_name: merge.sourceRef('migrationName'),
-    })
-    .toSQL()
+  return (
+    merge
+      .on((target, source, expression) =>
+        expression(target.ref('object_name'), '=', source.objectName),
+      )
+      .whenMatched({
+        object_type: merge.sourceRef('objectType'),
+        active_color: merge.sourceRef('activeColor'),
+        migration_name: merge.sourceRef('migrationName'),
+        updated: odbOracle.utcNow(),
+      })
+      .whenNotMatched({
+        object_name: merge.sourceRef('objectName'),
+        object_type: merge.sourceRef('objectType'),
+        active_color: merge.sourceRef('activeColor'),
+        migration_name: merge.sourceRef('migrationName'),
+      })
+      .toSQL() + ';'
+  )
 }
 
 /** Remove an object from the registry (first-install rollback). */

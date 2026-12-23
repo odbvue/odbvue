@@ -10,6 +10,39 @@ import {
 } from '../../src/schema/table.js'
 
 describe('odbQuery', () => {
+  it('inserts a selected set of rows with schema qualification and bindings', () => {
+    const source = odbTable('source', (t) => ({
+      id: t.guid().primaryKey(),
+      state: t.string(),
+    }))
+    const target = odbTable('target', (t) => ({
+      id: t.guid().primaryKey(),
+      sourceId: t.guid().notNull(),
+    }))
+    const select = odbQuery()
+      .selectFrom(source)
+      .select([source.id, source.id])
+      .where(source.state, '=', 'READY')
+    const insert = odbQuery()
+      .insertInto(target)
+      .fromSelect(['id', 'sourceId'], select)
+      .resolveSchema('APP')
+    expect(insert.toSQL()).toBe(
+      "INSERT INTO APP.target (id, source_id) SELECT id, id FROM APP.source WHERE state = 'READY'",
+    )
+    expect(insert.compile()).toEqual({
+      sql: 'INSERT INTO APP.target (id, source_id) SELECT id, id FROM APP.source WHERE state = :w0',
+      bindings: { w0: 'READY' },
+    })
+    expect(select.toSQL()).toBe("SELECT id, id FROM source WHERE state = 'READY'")
+    expect(() => insert.values({ id: 'a', sourceId: 'b' })).toThrow()
+    expect(() =>
+      odbQuery().insertInto(target).values({ id: 'a', sourceId: 'b' }).fromSelect(['id'], select),
+    ).toThrow()
+    expect(() => odbQuery().insertInto(target).fromSelect([], select)).toThrow()
+    expect(() => odbQuery().insertInto(target).fromSelect(['id', 'id'], select)).toThrow()
+  })
+
   it('supports serial DML in inline and bound inserts and updates', () => {
     const values = odbTable('values_table', (t) => ({
       id: t.number().primaryKey(),

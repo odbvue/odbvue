@@ -29,6 +29,20 @@ function defineCapabilityMetadata<const Definition extends CapabilityDefinition>
 
 export const odbVueCapabilities: readonly CapabilityDefinition[] = [
   defineCapabilityMetadata({
+    name: 'ai-models',
+    kind: 'feature',
+    layer: 'database',
+    demo: '/sandbox/capabilities/knoba',
+    demoMode: 'live',
+    tables: ['odb_ai_models'],
+    packages: ['odb_ai_models'],
+    external: ['Oracle 26ai ONNX', 'DBMS_VECTOR_CHAIN'],
+    configuration: ['KNOBA_ACTIVE_MODEL', 'KNOBA_CHUNK_SIZE', 'KNOBA_RETRIEVAL_LIMIT'],
+    title: 'AI models',
+    description: 'Reusable Oracle ONNX model catalog and local inference support.',
+    icon: '$mdiBrain',
+  }),
+  defineCapabilityMetadata({
     name: 'routing',
     kind: 'core',
     layer: 'web',

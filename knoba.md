@@ -1,0 +1,204 @@
+# **Knoba — high-level feature stories**
+
+**Knoba** is an Oracle-native knowledge base module for OdbVue. Users can upload and organize documents, search their contents through AI-powered chat, and manage local AI models and indexing jobs.
+
+I'd keep the first version focused on three tabs:
+
+**Knoba**
+
+Module
+
+Chat
+
+Ask & discover
+
+Sources
+
+Manage content
+
+Settings
+
+Models & indexing
+
+## **1. Chat —&#x20;**`knowledge-chat`
+
+| Story | Feature                                                          | Priority |
+| ----- | ---------------------------------------------------------------- | -------- |
+| C1    | Ask natural-language questions about indexed documents           | MVP      |
+| C2    | Retrieve relevant passages using Oracle vector similarity search | MVP      |
+| C3    | Show source references, with links to original documents         | MVP      |
+| C4    | Generate grounded answers using a configured local LLM           | MVP\*    |
+| C5    | Maintain conversation history and follow-up context              | Later    |
+| C6    | Combine keyword and semantic search (hybrid retrieval)           | Later    |
+| C7    | Search images and other multimodal content                       | Later    |
+
+*Important: local ONNX embedding and retrieval are already proven, but local LLM answer generation inside Oracle still needs validation. Until then, chat can return ranked passages with citations.*
+
+## **2. Sources —&#x20;**`knowledge-sources`
+
+| Story | Feature                                                          | Priority |
+| ----- | ---------------------------------------------------------------- | -------- |
+| S1    | List documents with name, type, size, date and indexing status   | MVP      |
+| S2    | Upload documents, including multiple files                       | MVP      |
+| S3    | Download original documents                                      | MVP      |
+| S4    | Delete documents and their associated search data                | MVP      |
+| S5    | Automatically queue indexing after upload                        | MVP      |
+| S6    | View extraction/indexing failures and retry individual documents | MVP      |
+| S7    | Preview document content and extracted text                      | Later    |
+| S8    | Organize documents using folders, collections or tags            | Later    |
+| S9    | Support image upload and visual semantic search                  | Later    |
+
+I'd distinguish **file storage** from **knowledge indexing**: a document may be uploaded successfully even when its indexing is pending or has failed.
+
+## **3. Settings —&#x20;**`knowledge-settings`
+
+| Story | Feature                                               | Priority |
+| ----- | ----------------------------------------------------- | -------- |
+| T1    | List installed and available AI models                | MVP      |
+| T2    | Download and install compatible ONNX embedding models | MVP      |
+| T3    | Select the active embedding model                     | MVP      |
+| T4    | Configure chunk size, overlap and retrieval limits    | MVP      |
+| T5    | Start a background reindexing job                     | MVP      |
+| T6    | View job progress, status, failures and history       | MVP      |
+| T7    | Configure local generation models when supported      | Later    |
+| T8    | Compare embedding models and retrieval quality        | Later    |
+| T9    | Configure indexing schedules and maintenance          | Later    |
+
+**Reindexing must be asynchronous.** The UI submits a job, receives its identifier, and shows progress. Changing the embedding model should flag the existing index as needing rebuilding rather than silently mixing incompatible embeddings.
+
+## **4. Roles and access control**
+
+Your three roles are a good starting point.
+
+| Role                 | Access                                                               |
+| -------------------- | -------------------------------------------------------------------- |
+| `knowledge-chat`     | Chat tab, search, view permitted source references                   |
+| `knowledge-sources`  | Sources tab, upload, download, delete, retry indexing                |
+| `knowledge-settings` | Settings tab, manage models, configure indexing, initiate reindexing |
+
+Each tab should appear only when the user has its corresponding role. **Backend endpoints must enforce the same permissions**, independently of the UI.
+
+One important detail: a user with `knowledge-chat` but not `knowledge-sources` should still be able to read cited passages, without automatically gaining access to download or manage the original files.
+
+## **5. Reusable capabilities vs Knoba-specific functionality**
+
+I inspected the uploaded `odbvue-main (56).zip`. The current framework already has capabilities for storage, scheduling, settings, ACL and authentication, and an admin UI with jobs and settings pages.
+
+I'd build on those rather than introduce a large AI abstraction immediately.
+
+| Component          | Responsibility                                        | Location            |
+| ------------------ | ----------------------------------------------------- | ------------------- |
+| `odbAIModels`      | ONNX model catalog, installation, metadata, inference | New DB capability   |
+| Existing scheduler | Background indexing/reindexing jobs                   | Reuse               |
+| Existing storage   | Original file storage and downloads                   | Reuse               |
+| Existing ACL/auth  | Role enforcement                                      | Reuse               |
+| **Knoba**          | Documents, chunks, embeddings, retrieval, chat and UI | New business module |
+
+The key boundary is that `odbAIModels`**&#x20;should know nothing about documents, chunks, chat or Knoba**. It should provide reusable model operations that future modules could also use.
+
+Likewise, I would initially keep chunking, vector indexing and retrieval inside Knoba. Extract them into a reusable capability only when another module genuinely needs them.
+
+## **6. Suggested delivery milestones**
+
+1. **Foundation — models and indexing**
+
+   Implement `odbAIModels`, model installation, document chunking, embeddings, indexing jobs and the three roles.
+2. **Sources — document management**
+
+   Deliver upload, list, download, delete, indexing status and automatic background indexing.
+3. **Chat — semantic knowledge search**
+
+   Deliver conversational UI, question embedding, ranked retrieval and clickable citations. Add grounded LLM answers once generation is validated.
+4. **Settings — operational management**
+
+   Deliver model selection, reindexing, progress monitoring, configuration and failure handling.
+5. **Enhancements**
+
+   Conversation history, hybrid search, image indexing, multimodal search and retrieval evaluation.
+
+### **Three architectural decisions I'd make now**
+
+1. **Models are managed globally, indexes belong to Knoba.** A model can be reused by multiple applications, while Knoba owns its own knowledge data.
+2. **Indexing is always job-based**, including initial uploads. Small documents shouldn't get a special synchronous path.
+3. **Chat and retrieval are separate operations.** This allows Knoba to provide useful semantic search even without a local generative model.
+
+**Overall recommendation:** Make Knoba the first substantial business module demonstrating how OdbVue's existing capabilities work together, while introducing only one new generic capability initially: `odbAIModels`.
+
+That gives us a practical feature scope without prematurely turning the framework into a generalized AI platform.
+
+## Implementation plan
+
+### 1. Database foundation
+- Add one new migration for the Knoba business tables:
+  - `knb_documents` for owner-scoped source metadata and storage references.
+  - `knb_chunks` for extracted text, chunk metadata and embeddings.
+  - `knb_index_jobs` for queued, running, completed and failed indexing work.
+  - `knb_settings` for active model and retrieval configuration.
+- Introduce `odbAIModels` as a generic database capability for the model catalog and local ONNX model operations. It must not import or reference Knoba tables.
+- Seed the three application roles: `knowledge-chat`, `knowledge-sources`, and `knowledge-settings`.
+- Seed Knoba chunk/retrieval defaults and add one scheduler entry for async document/reindex work.
+
+### 2. API contracts
+- Sources APIs: server-side paged list, upload metadata, storage download, delete, retry and preview text.
+- Chat API: embed a question, run Oracle cosine retrieval, return ranked passages and document citations.
+- Settings APIs: list models, register/install model metadata, select active embedding model, update configuration, start reindexing and read job history.
+- Enforce role arrays in every endpoint and keep cited passage reads separate from original-file download authorization.
+
+### 3. Web module
+- Add `/knoba` with three role-aware tabs: Chat, Sources and Settings.
+- Use route metadata and shared navigation rules so tabs render only for their corresponding roles.
+- Use server-side cursor tables for Sources and job history.
+- Keep chat passage-first until local LLM generation is operational.
+- Add English, German and French module translations.
+
+### 4. Sandbox and verification
+- Register Knoba as a capability in the Sandbox catalog.
+- Add an admin-only Sandbox Knoba diagnostic page for model availability, retrieval smoke checks and job status.
+- Deploy migrations, regenerate the web OpenAPI contract and generated types.
+- Run focused database migrations/types/tests and web type/check/build validation.
+
+## Tech
+
+### Grants needed
+
+GRANT EXECUTE ON DBMS_CLOUD TO ODBVUE;
+GRANT CREATE MINING MODEL TO ODBVUE;
+GRANT CREATE TABLE TO ODBVUE;
+
+### PoC
+
+oracle_26ai_vector_rag_smoketest_web.sql
+
+### Other
+
+Create a new migration for knob.
+
+But u can modify existing migrations to install new capability.
+
+Also at the end some Sandbox capability page would be nice.
+
+## Current operation and limitations
+
+- Migration 06 applies direct `EXECUTE` grants on `DBMS_CLOUD`, `DBMS_VECTOR` and
+  `DBMS_VECTOR_CHAIN`, plus `CREATE MINING MODEL` and `CREATE TABLE`, before
+  reinstalling the model and Knoba packages. The migration account must be able
+  to grant these privileges. Fresh installations also receive them at bootstrap.
+- Install an embedding-compatible ONNX model from an HTTPS Oracle Object
+  Storage `.onnx` URL in Settings, then select it. Oracle needs network access
+  to the object; the current installer uses no database credential, so the URL
+  must itself permit access. Treat pre-authenticated URLs as secrets.
+- Selecting a model queues a reindex. The scheduler processes one queued job
+  per minute; a completed REINDEX job means child jobs were queued, not that
+  every document has finished. Check individual document and job statuses for
+  indexing results. Existing stranded queued documents are requeued by migration
+  06 without deleting source files.
+- Indexing currently supports non-empty UTF-8 `text/plain` files only. Other
+  types fail visibly. Chunk size and overlap are database settings (defaults
+  800 and 120 characters); search currently returns up to five ranked passages.
+  Chat searches all ready documents for the active model; source listing is
+  owner-scoped.
+- This is passage retrieval, not LLM-generated conversation. Download, delete,
+  per-document retry, source links, settings editing and aggregate progress are
+  not yet implemented. Model installation and live inference still require
+  verification against the target database after deployment.
+

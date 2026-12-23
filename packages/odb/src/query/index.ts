@@ -476,13 +476,16 @@ export class SelectQueryBuilder<
     return this
   }
 
-  compile(): CompiledQuery {
+  compile(inheritedSchema?: string): CompiledQuery {
     const ctx = new BindContext()
-    return { sql: this.renderSQL(this.projectionSQL(), ctx), bindings: ctx.bindings }
+    return {
+      sql: this.renderSQL(this.projectionSQL(), ctx, inheritedSchema),
+      bindings: ctx.bindings,
+    }
   }
 
-  toSQL(): string {
-    return this.renderSQL(this.projectionSQL())
+  toSQL(inheritedSchema?: string): string {
+    return this.renderSQL(this.projectionSQL(), undefined, inheritedSchema)
   }
 
   private projectionSQL(): string {
@@ -533,6 +536,11 @@ export type SelectQuery<TResult> = SelectQueryBuilder<any, TResult, true>
 
 export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
   private _values: Record<string, unknown> = {}
+  private _valuesSet = false
+  private _select?: {
+    columns: string[]
+    query: SelectQuery<unknown>
+  }
   private _schema?: string
   private _serialDml = false
 
@@ -555,7 +563,24 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
   }
 
   values(row: Insertable<TTable>): this {
+    if (this._select) throw new Error('insertInto: cannot combine values and fromSelect.')
     this._values = { ...row }
+    this._valuesSet = true
+    return this
+  }
+
+  /** Insert the rows produced by a SELECT, in the order of the target columns. */
+  fromSelect(
+    columns: readonly (keyof Insertable<TTable> & string)[],
+    query: SelectQuery<unknown>,
+  ): this {
+    if (this._valuesSet) {
+      throw new Error('insertInto: cannot combine values and fromSelect.')
+    }
+    if (columns.length === 0 || new Set(columns).size !== columns.length) {
+      throw new Error('insertInto: fromSelect requires distinct target columns.')
+    }
+    this._select = { columns: [...columns], query }
     return this
   }
 
@@ -566,6 +591,14 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
   }
 
   compile(): CompiledQuery {
+    if (this._select) {
+      const { sql, bindings } = this._select.query.compile(this._schema)
+      const columns = this._select.columns.map((column) => this.columnName(column)).join(', ')
+      return {
+        sql: `INSERT${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NOAPPEND */' : ''} INTO ${this.tableName()} (${columns}) ${sql}`,
+        bindings,
+      }
+    }
     const keys = Object.keys(this._values)
     const bindings: Record<string, unknown> = {}
 
@@ -586,6 +619,10 @@ export class InsertQueryBuilder<TTable extends Table<any> = Table<any>> {
   }
 
   toSQL(): string {
+    if (this._select) {
+      const columns = this._select.columns.map((column) => this.columnName(column)).join(', ')
+      return `INSERT${this._serialDml ? ' /*+ DISABLE_PARALLEL_DML NOAPPEND */' : ''} INTO ${this.tableName()} (${columns}) ${this._select.query.toSQL(this._schema)}`
+    }
     const keys = Object.keys(this._values)
     const cols = keys.map((key) => this.columnName(key)).join(', ')
     const vals = keys.map((k) => inlineValue(this._values[k])).join(', ')

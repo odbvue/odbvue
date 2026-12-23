@@ -35,6 +35,11 @@ export const schema = odbSchema(schemaName, odbEnv.schemaPassword, (definition) 
   definition.grant('SELECT ON SYS.DBA_HOST_ACES')
   definition.grant('CREATE JOB')
   definition.grant('EXECUTE ON SYS.DBMS_SCHEDULER')
+  definition.grant('EXECUTE ON DBMS_CLOUD')
+  definition.grant('EXECUTE ON DBMS_VECTOR')
+  definition.grant('EXECUTE ON DBMS_VECTOR_CHAIN')
+  definition.grant('CREATE MINING MODEL')
+  definition.grant('CREATE TABLE')
 })
 
 export const migration = defineMigration('00000000000000_bootstrap', {
