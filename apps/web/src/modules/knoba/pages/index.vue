@@ -7,6 +7,31 @@
       <v-tab v-if="canSettings" value="settings">{{ t('knoba.settings') }}</v-tab>
     </v-tabs>
 
+    <div class="mt-4" aria-live="polite">
+      <v-alert v-if="!indexingStatus" type="warning">
+        {{ t(statusLoading ? 'knoba.statusLoading' : 'knoba.statusUnavailable') }}
+      </v-alert>
+      <template v-else>
+        <v-alert v-if="indexingActive" type="info" class="mb-2">
+          {{
+            t(
+              indexingStatus.reindexing ? 'knoba.reindexingNotice' : 'knoba.indexingNotice',
+              indexingStatus,
+            )
+          }}
+        </v-alert>
+        <v-alert v-if="indexingStatus.unindexedCount > 0" type="warning" class="mb-2">
+          {{ t('knoba.unindexedNotice', indexingStatus) }}
+        </v-alert>
+        <v-alert v-else-if="indexingStatus.readyCount === 0" type="info" class="mb-2">
+          {{ t('knoba.noIndexedDocuments') }}
+        </v-alert>
+      </template>
+      <v-btn variant="text" :loading="statusLoading" @click="refresh">
+        {{ t('knoba.refresh') }}
+      </v-btn>
+    </div>
+
     <v-window v-model="tab" class="mt-4">
       <v-window-item v-if="canChat" value="chat">
         <v-card>
@@ -90,7 +115,14 @@
           <v-card-title>{{ t('knoba.indexing') }}</v-card-title>
           <v-card-text>
             <p>{{ t('knoba.indexingDescription') }}</p>
-            <v-btn color="primary" :loading="reindexing" @click="startReindex">
+            <v-btn
+              color="primary"
+              :loading="reindexing"
+              :disabled="
+                !indexingStatus || !!indexingStatus.reindexing || indexingStatus.indexingCount > 0
+              "
+              @click="startReindex"
+            >
               {{ t('knoba.startReindex') }}
             </v-btn>
           </v-card-text>
@@ -102,7 +134,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
@@ -140,6 +172,28 @@ const reindexing = ref(false)
 const installing = ref(false)
 const newModelName = ref('DOC_MODEL')
 const modelUri = ref('')
+const indexingStatus = ref<components['schemas']['KnobaReadStatusResponse']>()
+const statusLoading = ref(false)
+const statusController = new AbortController()
+const indexingActive = computed(
+  () =>
+    !!indexingStatus.value &&
+    (indexingStatus.value.reindexing > 0 ||
+      indexingStatus.value.queuedCount > 0 ||
+      indexingStatus.value.indexingCount > 0),
+)
+let statusTimer: ReturnType<typeof setInterval> | undefined
+
+onMounted(() => {
+  void loadStatus()
+  statusTimer = setInterval(() => {
+    if (indexingActive.value && !statusLoading.value && !document.hidden) void refresh()
+  }, 5000)
+})
+onUnmounted(() => {
+  clearInterval(statusTimer)
+  statusController.abort()
+})
 
 const canChat = computed(
   () => auth.authenticated.value && (auth.hasRole('knowledge-chat') || auth.hasRole('admin')),
@@ -169,23 +223,35 @@ watch(
 
 const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
+  canRefresh: true,
   search: { placeholder: 'knoba.searchDocuments' },
   columns: [
     { name: 'fileName', label: 'knoba.documentName' },
     { name: 'mimeType', label: 'knoba.documentType' },
     { name: 'fileSize', label: 'knoba.documentSize' },
-    { name: 'status', label: 'knoba.status' },
-    { name: 'error', label: 'knoba.error' },
+    { name: 'status', label: 'knoba.status', format: statusFormats.value },
+    { name: 'error', label: 'knoba.error', maxLength: 0 },
     { name: 'createdAt', label: 'knoba.createdAt', format: { tsFormat: 'datetime' } },
   ],
 }))
 const jobTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
+  canRefresh: true,
   columns: [
-    { name: 'jobType', label: 'knoba.jobType' },
-    { name: 'status', label: 'knoba.status' },
+    {
+      name: 'jobType',
+      label: 'knoba.jobType',
+      format: [
+        { rules: { type: 'equals', params: 'INDEX' }, text: t('knoba.indexJob') },
+        { rules: { type: 'equals', params: 'REINDEX' }, text: t('knoba.reindexJob') },
+      ],
+    },
+    { name: 'status', label: 'knoba.status', format: statusFormats.value },
     { name: 'progress', label: 'knoba.progress' },
-    { name: 'error', label: 'knoba.error' },
+    { name: 'error', label: 'knoba.error', maxLength: 0 },
+    { name: 'output', label: 'knoba.output', maxLength: 0 },
+    { name: 'startedAt', label: 'knoba.startedAt', format: { tsFormat: 'datetime' } },
+    { name: 'completedAt', label: 'knoba.completedAt', format: { tsFormat: 'datetime' } },
     { name: 'createdAt', label: 'knoba.createdAt', format: { tsFormat: 'datetime' } },
   ],
 }))
@@ -206,6 +272,37 @@ const modelTableOptions: OvTableOptions = {
       ],
     },
   ],
+}
+const statusFormats = computed(() =>
+  ['QUEUED', 'INDEXING', 'READY', 'FAILED', 'DELETED', 'RUNNING', 'COMPLETE', 'CANCELLED'].map(
+    (state) => ({
+      rules: { type: 'equals' as const, params: state },
+      text: t(`knoba.state.${state}`),
+    }),
+  ),
+)
+
+async function loadStatus() {
+  if (statusLoading.value || statusController.signal.aborted) return
+  statusLoading.value = true
+  try {
+    const result = await ui.action('knoba.status', async () => {
+      const { data, error } = await http.get<components['schemas']['KnobaReadStatusResponse']>(
+        '/knoba/status',
+        { signal: statusController.signal },
+      )
+      if (statusController.signal.aborted) return
+      if (error || !data) throw error ?? new Error('knoba.statusUnavailable')
+      return data
+    })
+    if (!statusController.signal.aborted) indexingStatus.value = result.ok ? result.data : undefined
+  } finally {
+    statusLoading.value = false
+  }
+}
+
+async function refresh() {
+  await Promise.all([loadStatus(), documentsTable.value?.fetch(), jobsTable.value?.fetch()])
 }
 
 async function search() {
@@ -300,11 +397,15 @@ async function modelAction(action: string, _rows: unknown, row?: unknown) {
   }
   const result = await ui.action('knoba.models.select', async () => {
     const { error } = await http.put('/knoba/models/active', { modelName: row.modelName })
-    if (error) throw new Error('knoba.modelSelectError')
+    if (error) throw error
   })
   if (result.ok) {
     ui.success('knoba.modelSelected')
-    await jobsTable.value?.fetch('first')
+    await Promise.all([
+      loadStatus(),
+      jobsTable.value?.fetch('first'),
+      documentsTable.value?.fetch(),
+    ])
   }
 }
 
@@ -327,16 +428,17 @@ async function upload() {
   }
   uploading.value = false
   files.value = null
-  if (uploaded) await documentsTable.value?.fetch('first')
+  if (uploaded) await Promise.all([loadStatus(), documentsTable.value?.fetch('first')])
 }
 
 async function startReindex() {
+  if (reindexing.value) return
   reindexing.value = true
   const result = await ui.action('knoba.reindex', async () => {
     const response = await http.post('/knoba/reindex')
     if (response.error) throw response.error
   })
   reindexing.value = false
-  if (result.ok) await jobsTable.value?.fetch('first')
+  if (result.ok) await Promise.all([loadStatus(), jobsTable.value?.fetch('first')])
 }
 </script>

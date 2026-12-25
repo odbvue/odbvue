@@ -19,6 +19,7 @@ const schedulerJobs = odbTable('user_scheduler_jobs', (table) => ({
   jobClass: table.string(128),
   endDate: table.timestamp(),
   loggingLevel: table.string(11),
+  jobSubname: table.string(128),
 }))
 
 function identifier(value: string, label: string): string {
@@ -67,6 +68,55 @@ function seedJob(job: { name: string; action: string; schedule: string; descript
 }
 
 const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
+  const captureOutput = pkg.proc(
+    'capture_output',
+    { in: { name: odbType.string(128) } },
+    ({ params: { name }, body }) => {
+      body.forQuery(
+        'job',
+        odbQuery()
+          .selectFrom(schedulerJobs)
+          .select([schedulerJobs.jobName, schedulerJobs.loggingLevel])
+          .where(cond.or([cond.isNull(name), cond.eq(schedulerJobs.jobName, name)]))
+          .where(cond.isNull(schedulerJobs.jobSubname))
+          .where(
+            cond.or([
+              cond.eq(schedulerJobs.jobType, 'STORED_PROCEDURE'),
+              cond.eq(schedulerJobs.jobType, 'PLSQL_BLOCK'),
+            ]),
+          ),
+        (job, loop) => {
+          loop.call(
+            plsqlCall(
+              'DBMS_SCHEDULER.SET_ATTRIBUTE',
+              job.column('job_name'),
+              odbLiteral('store_output'),
+              true,
+            ),
+          )
+          loop.ifThen(
+            cond.or([
+              cond.isNull(job.column('logging_level')),
+              cond.and([
+                cond.ne(job.column('logging_level'), 'RUNS'),
+                cond.ne(job.column('logging_level'), 'FULL'),
+              ]),
+            ]),
+            (repair) =>
+              repair.call(
+                plsqlCall(
+                  'DBMS_SCHEDULER.SET_ATTRIBUTE',
+                  job.column('job_name'),
+                  odbLiteral('logging_level'),
+                  'DBMS_SCHEDULER.LOGGING_RUNS',
+                ),
+              ),
+          )
+        },
+      )
+    },
+  )
+
   const create = pkg.proc(
     'create_job',
     {
@@ -83,11 +133,7 @@ const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
           `DBMS_SCHEDULER.CREATE_JOB(job_name => ${name.toSQL()}, job_type => 'STORED_PROCEDURE', job_action => ${action.toSQL()}, start_date => SYSTIMESTAMP, repeat_interval => ${schedule.toSQL()}, enabled => FALSE, auto_drop => FALSE, comments => ${description.toSQL()})`,
         ),
       )
-      body.call(
-        new PlsqlStatement(
-          `DBMS_SCHEDULER.SET_ATTRIBUTE(name => ${name.toSQL()}, attribute => 'logging_level', value => DBMS_SCHEDULER.LOGGING_RUNS)`,
-        ),
-      )
+      body.call(captureOutput.invoke(name))
     },
   )
 
@@ -102,9 +148,8 @@ const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
       },
     },
     ({ params: { name, action, schedule, description }, body }) => {
-      const { count, loggingLevel } = body.variables({
+      const { count } = body.variables({
         count: odbType.integer(),
-        loggingLevel: odbType.string(11),
       })
       const target = cond.eq(schedulerJobs.jobName, name)
       body.query(odbQuery().selectFrom(schedulerJobs).select('COUNT(*)').into(count).where(target))
@@ -138,28 +183,7 @@ const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
               ),
           )
           existing.ifThen(cond.ne(count, 1), (drift) => drift.conflict('SCHEDULER_JOB_DRIFT'))
-          existing.query(
-            odbQuery()
-              .selectFrom(schedulerJobs)
-              .select(schedulerJobs.loggingLevel)
-              .into(loggingLevel)
-              .where(target),
-          )
-          existing.ifThen(
-            cond.or([
-              cond.isNull(loggingLevel),
-              cond.and([cond.ne(loggingLevel, 'RUNS'), cond.ne(loggingLevel, 'FULL')]),
-            ]),
-            (repair) =>
-              repair.call(
-                plsqlCall(
-                  'DBMS_SCHEDULER.SET_ATTRIBUTE',
-                  name,
-                  odbLiteral('logging_level'),
-                  'DBMS_SCHEDULER.LOGGING_RUNS',
-                ),
-              ),
-          )
+          existing.call(captureOutput.invoke(name))
         },
       )
     },
@@ -193,13 +217,14 @@ const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
         new PlsqlStatement(`DBMS_SCHEDULER.DISABLE(name => ${params.name.toSQL()}, force => TRUE)`),
       ),
   )
-  const run = pkg.proc('run_job', { in: { name: odbType.string(128) } }, ({ params, body }) =>
+  const run = pkg.proc('run_job', { in: { name: odbType.string(128) } }, ({ params, body }) => {
+    body.call(captureOutput.invoke(params.name))
     body.call(
       new PlsqlStatement(
         `DBMS_SCHEDULER.RUN_JOB(job_name => ${params.name.toSQL()}, use_current_session => FALSE)`,
       ),
-    ),
-  )
+    )
+  })
   const stop = pkg.proc('stop_job', { in: { name: odbType.string(128) } }, ({ params, body }) =>
     body.call(new PlsqlStatement(`DBMS_SCHEDULER.STOP_JOB(${params.name.toSQL()})`)),
   )
@@ -223,7 +248,7 @@ const schedulerPackage = odbPackage('odb_scheduler', (pkg) => {
       body.when('NO_DATA_FOUND', (missing) => missing.notFound('SCHEDULER_JOB_NOT_FOUND'))
     },
   )
-  return { create, seed, removeSeed, enable, disable, run, stop, remove, read }
+  return { captureOutput, create, seed, removeSeed, enable, disable, run, stop, remove, read }
 })
 
 /** Installable wrapper for schema-owned Oracle Scheduler jobs. */
@@ -231,6 +256,7 @@ export const odbScheduler = {
   toSQLUp: (options: { schema?: string } = {}) => schedulerPackage.toSQLUp(options),
   toSQLDown: (options: { schema?: string } = {}) => schedulerPackage.toSQLDown(options),
   create: schedulerPackage.create,
+  captureOutput: schedulerPackage.captureOutput,
   enable: schedulerPackage.enable,
   disable: schedulerPackage.disable,
   run: schedulerPackage.run,

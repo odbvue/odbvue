@@ -33,8 +33,8 @@ export const migration = defineMigration('reports', { schema: 'APP' })
 running. On retry it validates an existing job's type, action, arguments,
 schedule, description, auto-drop setting, style, class, and end date. A mismatch
 raises `SCHEDULER_JOB_DRIFT` without replacing the job. A matching job keeps its
-enabled state and start date; missing run logging is repaired, while `RUNS` or
-`FULL` logging is preserved. It accepts ordinary unquoted identifiers and a procedure or
+enabled state and start date; missing run logging and output capture are repaired,
+while `RUNS` or `FULL` logging is preserved. It accepts ordinary unquoted identifiers and a procedure or
 package-procedure in the migration schema. Seed and rollback lookups use
 `USER_SCHEDULER_JOBS` inside the schema-owned, definer-rights `odb_scheduler`
 package, so they inspect the application schema even when migrations run as
@@ -65,7 +65,7 @@ body.call(odbScheduler.enable(odbLiteral('REPORT_JOB')))
 ```
 
 The target procedure must already exist and be accessible to the job owner.
-Creation and logging configuration are separate Scheduler operations: if the
+Creation and logging/output configuration are separate Scheduler operations: if the
 latter fails, the disabled job may remain. Retry `seed` to validate the definition
 and finish configuring logging. Direct `create` calls still reject existing jobs.
 
@@ -83,9 +83,17 @@ refreshes the jobs list. Do not repeat the action to repair auditing, especially
 for manual runs. For run requests, completion means asynchronous submission,
 not successful execution of the target procedure.
 
-Jobs created by this capability record runs (`LOGGING_RUNS`), subject to Oracle
-Scheduler log retention and database configuration. The admin jobs and history
-pages show schema-owned jobs and their run details. Open **Jobs** from the admin
+Jobs created by this capability record runs (`LOGGING_RUNS`) and capture
+`DBMS_OUTPUT` (`store_output = TRUE`), subject to Oracle Scheduler log retention
+and database configuration. Creation, seeding, and manual run requests configure
+capture without reducing `FULL` logging. `captureOutput(name)` repairs capture
+and logging for an existing database job; pass `odbLiteral(null)` to repair all
+schema-owned `STORED_PROCEDURE` and `PLSQL_BLOCK` jobs (excluding child jobs).
+The admin jobs and history pages show schema-owned jobs, run details, errors,
+and captured output. Capture applies to future runs, not historical runs.
+Oracle's `OUTPUT` column exposes at most 4,000 characters; this is not an
+unbounded application log. Do not write document contents, credentials, or
+private URLs to job output. Open **Jobs** from the admin
 landing page to access them. Admin actions accept ordinary
 unquoted uppercase Oracle identifiers only; no SQL actions are accepted from
 the browser. Open **Scheduler** from the sandbox capability catalog to start or

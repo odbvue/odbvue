@@ -3,9 +3,12 @@ import {
   defineMigration,
   defineService,
   odbAIModels,
+  aiModelCatalog,
   aiModels,
   odbAuth,
   odbDbmsLob,
+  odbDbmsOutput,
+  odbDbmsUtility,
   odbEnv,
   odbLiteral,
   odbOracle,
@@ -59,13 +62,15 @@ const knbChunks = odbTable('knb_chunks', (table) => ({
     (columns) => [columns.id],
   )
 
-const knbJobs = odbTable('knb_index_jobs', (table) => ({
+export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   id: table.guid().primaryKey(),
+  parentId: table.guid(),
   documentId: table.guid(),
   jobType: table.string(16).notNull(),
   status: table.string(16).notNull().default('QUEUED'),
   progress: table.number().precision(5).notNull().default(0),
   error: table.string(2000),
+  output: table.string(4000),
   startedAt: table.timestamp(),
   completedAt: table.timestamp(),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
@@ -77,6 +82,7 @@ const knbJobs = odbTable('knb_index_jobs', (table) => ({
   )
   .check('knb_jobs_chk_progress', 'progress BETWEEN 0 AND 100')
   .index('knb_jobs_ix_status', (columns) => [columns.status, columns.createdAt, columns.id])
+  .index('knb_jobs_ix_parent', (columns) => [columns.parentId])
 
 const knbVectors = odbTable('knb_chunk_vectors', (table) => ({
   chunkId: table.guid().primaryKey(),
@@ -112,6 +118,254 @@ GRANT CREATE TABLE TO ${schema};`
 }
 
 export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba', (pkg) => {
+  const log = pkg.proc(
+    'log_output',
+    { in: { message: odbType.string(4000) }, inOut: { output: odbType.string(4000) } },
+    ({ params: { message, output }, body }) => {
+      body.set(
+        output,
+        odbOracle.substrb(plsqlExpr.concat(output, message, odbOracle.chr(10)), -4000),
+      )
+      body.call(odbDbmsOutput.putLine(message))
+    },
+  )
+
+  const recover = pkg
+    .proc('recover_index_jobs', {}, ({ body }) => {
+      // The caller holds the global model-row lock; any persisted running INDEX job is orphaned.
+      const documents = knbDocuments.as('d')
+      const jobs = knbJobs.as('j')
+      const parents = knbJobs.as('p')
+      const children = knbJobs.as('c')
+      const { firstId } = body.variables({ firstId: odbType.guid() })
+      body.query(
+        odbQuery()
+          .updateTable(documents)
+          .set({ status: 'QUEUED', updatedAt: odbOracle.utcNow() })
+          .where(cond.eq(documents.status, 'INDEXING'))
+          .where(
+            cond.exists(
+              odbQuery()
+                .selectFrom(jobs)
+                .select(jobs.id)
+                .where(cond.eq(jobs.documentId, documents.id))
+                .where(cond.eq(jobs.jobType, 'INDEX'))
+                .where(cond.eq(jobs.status, 'RUNNING')),
+            ),
+          ),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(knbJobs)
+          .set({
+            status: 'QUEUED',
+            output: plsqlExpr.concat(
+              odbOracle.substrb(knbJobs.output, -3900),
+              'Recovered interrupted execution.',
+              odbOracle.chr(10),
+            ),
+          })
+          .where(cond.eq(knbJobs.jobType, 'INDEX'))
+          .where(cond.eq(knbJobs.status, 'RUNNING')),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(parents)
+          .set({ status: 'QUEUED' })
+          .where(cond.eq(parents.jobType, 'REINDEX'))
+          .where(cond.eq(parents.status, 'RUNNING'))
+          .where(
+            cond.not(
+              cond.exists(
+                odbQuery()
+                  .selectFrom(children)
+                  .select(children.id)
+                  .where(cond.eq(children.parentId, parents.id)),
+              ),
+            ),
+          ),
+      )
+      body.forQuery(
+        'duplicate',
+        odbQuery()
+          .selectFrom(knbJobs)
+          .select(knbJobs.id)
+          .where(cond.eq(knbJobs.jobType, 'REINDEX'))
+          .where(cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')]))
+          .orderBy(
+            odbOracle.caseWhen(
+              cond.eq(knbJobs.status, 'RUNNING'),
+              odbLiteral(0),
+              odbLiteral(1),
+              'NUMBER',
+            ),
+          )
+          .orderBy(knbJobs.createdAt)
+          .orderBy(knbJobs.id),
+        (duplicate, loop) => {
+          const id = duplicate.column('id')
+          loop.ifThen(
+            cond.isNull(firstId),
+            (first) => first.set(firstId, id),
+            (extra) => {
+              extra.query(
+                odbQuery()
+                  .updateTable(knbJobs)
+                  .set({ parentId: firstId })
+                  .where(cond.eq(knbJobs.parentId, id)),
+              )
+              extra.query(
+                odbQuery()
+                  .updateTable(knbJobs)
+                  .set({
+                    status: 'CANCELLED',
+                    completedAt: odbOracle.utcNow(),
+                    error: 'Superseded duplicate reindex batch.',
+                    output: plsqlExpr.concat(
+                      odbOracle.substrb(knbJobs.output, -3900),
+                      'Superseded duplicate reindex batch.',
+                      odbOracle.chr(10),
+                    ),
+                  })
+                  .where(cond.eq(knbJobs.id, id)),
+              )
+              extra.call(
+                odbDbmsOutput.putLine(plsqlExpr.concat('Cancelled duplicate reindex batch ', id)),
+              )
+            },
+          )
+        },
+      )
+      body.commit()
+      body.whenOthers((failed) => {
+        failed.rollback()
+        failed.raise()
+      })
+    })
+    .autonomous()
+
+  const start = pkg
+    .proc(
+      'start_index_job',
+      { in: { id: odbType.guid(), documentId: odbType.guid() } },
+      ({ params: { id, documentId }, body }) => {
+        body.query(
+          odbQuery()
+            .updateTable(knbJobs)
+            .set({
+              status: 'RUNNING',
+              startedAt: odbOracle.utcNow(),
+              error: null,
+              output: plsqlExpr.concat(
+                odbOracle.substrb(knbJobs.output, -3900),
+                'Execution started.',
+                odbOracle.chr(10),
+              ),
+            })
+            .where(cond.eq(knbJobs.id, id)),
+        )
+        body.query(
+          odbQuery()
+            .updateTable(knbDocuments)
+            .set({ status: 'INDEXING', error: null, updatedAt: odbOracle.utcNow() })
+            .where(cond.eq(knbDocuments.id, documentId))
+            .where(cond.ne(knbDocuments.status, 'DELETED')),
+        )
+        body.commit()
+        body.whenOthers((failed) => {
+          failed.rollback()
+          failed.raise()
+        })
+      },
+    )
+    .autonomous()
+
+  const refreshBatch = pkg.proc('refresh_reindex', {}, ({ body }) => {
+    const children = knbJobs.as('c')
+    const { total, finished, failures } = body.variables({
+      total: odbType.integer(),
+      finished: odbType.integer(),
+      failures: odbType.integer(),
+    })
+    const failed = cond.or([
+      cond.eq(children.status, 'FAILED'),
+      cond.eq(children.status, 'CANCELLED'),
+    ])
+    const complete = cond.or([cond.eq(children.status, 'COMPLETE'), failed])
+    body.forQuery(
+      'batch',
+      odbQuery()
+        .selectFrom(knbJobs)
+        .select(knbJobs.id)
+        .where(cond.eq(knbJobs.jobType, 'REINDEX'))
+        .where(cond.eq(knbJobs.status, 'RUNNING')),
+      (batch, loop) => {
+        loop.query(
+          odbQuery()
+            .selectFrom(children)
+            .select([
+              odbOracle.count(),
+              odbOracle.count(
+                odbOracle.caseWhen(complete, odbLiteral(1), odbOracle.null(), 'NUMBER'),
+              ),
+              odbOracle.count(
+                odbOracle.caseWhen(failed, odbLiteral(1), odbOracle.null(), 'NUMBER'),
+              ),
+            ])
+            .into(total, finished, failures)
+            .where(cond.eq(children.parentId, batch.column('id'))),
+        )
+        loop.query(
+          odbQuery()
+            .updateTable(knbJobs)
+            .set({
+              progress: odbOracle.caseWhen(
+                cond.eq(total, 0),
+                odbLiteral(100),
+                odbOracle.trunc(plsqlExpr.divide(plsqlExpr.multiply(100, finished), total)),
+                'NUMBER',
+              ),
+              status: odbOracle.caseWhen(
+                cond.lt(finished, total),
+                odbLiteral('RUNNING'),
+                odbOracle.caseWhen(
+                  cond.gt(failures, 0),
+                  odbLiteral('FAILED'),
+                  odbLiteral('COMPLETE'),
+                  'VARCHAR2',
+                ),
+                'VARCHAR2',
+              ),
+              error: odbOracle.caseWhen(
+                cond.gt(failures, 0),
+                plsqlExpr.concat(failures, ' document job(s) failed or were cancelled.'),
+                odbOracle.null(),
+                'VARCHAR2',
+              ),
+              completedAt: odbOracle.caseWhen(
+                cond.eq(finished, total),
+                odbOracle.utcNow(),
+                odbOracle.null(),
+                'TIMESTAMP',
+              ),
+              output: plsqlExpr.concat(
+                odbOracle.substrb(knbJobs.output, -3500),
+                'Documents finished: ',
+                finished,
+                '/',
+                total,
+                '; failed/cancelled: ',
+                failures,
+                '.',
+                odbOracle.chr(10),
+              ),
+            })
+            .where(cond.eq(knbJobs.id, batch.column('id'))),
+        )
+      },
+    )
+  })
+
   pkg.proc('index_job', {}, ({ body }) => {
     const {
       owner,
@@ -136,6 +390,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       warning,
       error,
       finished,
+      output,
     } = body.variables({
       owner: odbType.guid(),
       storage: odbType.guid(),
@@ -159,35 +414,44 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       warning: odbType.custom('INTEGER'),
       error: odbType.string(2000),
       finished: odbType.boolean(),
+      output: odbType.string(4000),
     })
+    body.block((lock) => {
+      const busy = lock.exception('indexing_busy', -54)
+      lock.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+          .into(model)
+          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL'))
+          .forUpdate({ nowait: true }),
+      )
+      lock.when(busy, (skipped) => {
+        skipped.call(
+          odbDbmsOutput.putLine(
+            odbLiteral('Skipped: another indexing operation holds the global lock.'),
+          ),
+        )
+        skipped.return()
+      })
+    })
+    body.call(recover.invoke())
     body.forQuery(
       'j',
       odbQuery()
         .selectFrom(knbJobs)
-        .select([knbJobs.id, knbJobs.documentId, knbJobs.jobType])
+        .select([knbJobs.id, knbJobs.documentId, knbJobs.jobType, knbJobs.output])
         .where(cond.eq(knbJobs.status, 'QUEUED'))
         .orderBy(knbJobs.createdAt)
-        .orderBy(knbJobs.id)
-        .forUpdate({ skipLocked: true }),
+        .orderBy(knbJobs.id),
       (job, loop) => {
         const jobId = job.column('id')
         const documentId = job.column('document_id')
+        loop.call(start.invoke(jobId, documentId))
+        loop.set(output, job.column('output'))
+        loop.call(log.invoke(plsqlExpr.concat(odbLiteral('Started job '), jobId), output))
         loop.savepoint('index_start')
         loop.block((work) => {
-          work.query(
-            odbQuery()
-              .updateTable(knbJobs)
-              .set({ status: 'RUNNING', startedAt: odbOracle.utcNow(), error: null })
-              .where(cond.eq(knbJobs.id, jobId)),
-          )
-          work.query(
-            odbQuery()
-              .selectFrom(settingsStore)
-              .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
-              .into(model)
-              .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL'))
-              .forUpdate(),
-          )
           work.ifThen(
             cond.eq(job.column('job_type'), 'REINDEX'),
             (reindex) => {
@@ -197,7 +461,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 odbQuery()
                   .insertInto(knbJobs)
                   .fromSelect(
-                    ['id', 'documentId', 'jobType', 'status', 'progress'],
+                    ['id', 'parentId', 'documentId', 'jobType', 'status', 'progress'],
                     odbQuery()
                       .selectFrom(documents)
                       .leftJoin(
@@ -212,6 +476,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                       )
                       .select([
                         odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
+                        jobId,
                         documents.id,
                         odbLiteral('INDEX'),
                         odbLiteral('QUEUED'),
@@ -221,11 +486,44 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                       .where(cond.isNull(pending.id)),
                   ),
               )
+              const children = knbJobs.as('child')
               reindex.query(
                 odbQuery()
-                  .updateTable(knbDocuments)
+                  .updateTable(children)
+                  .set({ parentId: jobId })
+                  .where(cond.eq(children.jobType, 'INDEX'))
+                  .where(cond.eq(children.status, 'QUEUED'))
+                  .where(
+                    cond.exists(
+                      odbQuery()
+                        .selectFrom(documents)
+                        .select(documents.id)
+                        .where(cond.eq(documents.id, children.documentId))
+                        .where(cond.ne(documents.status, 'DELETED')),
+                    ),
+                  ),
+              )
+              reindex.query(
+                odbQuery()
+                  .updateTable(documents)
                   .set({ status: 'QUEUED', error: null, updatedAt: odbOracle.utcNow() })
-                  .where(cond.ne(knbDocuments.status, 'DELETED')),
+                  .where(cond.ne(documents.status, 'DELETED'))
+                  .where(
+                    cond.exists(
+                      odbQuery()
+                        .selectFrom(children)
+                        .select(children.id)
+                        .where(cond.eq(children.documentId, documents.id))
+                        .where(cond.eq(children.parentId, jobId))
+                        .where(cond.eq(children.status, 'QUEUED')),
+                    ),
+                  ),
+              )
+              reindex.call(
+                log.invoke(
+                  odbLiteral('Reindex batch expanded; waiting for document jobs.'),
+                  output,
+                ),
               )
             },
             (indexing) => {
@@ -238,11 +536,8 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   .where(cond.ne(knbDocuments.status, 'DELETED'))
                   .forUpdate(),
               )
-              indexing.query(
-                odbQuery()
-                  .updateTable(knbDocuments)
-                  .set({ status: 'INDEXING', error: null, updatedAt: odbOracle.utcNow() })
-                  .where(cond.eq(knbDocuments.id, documentId)),
+              indexing.call(
+                log.invoke(plsqlExpr.concat(odbLiteral('Embedding model: '), model), output),
               )
               for (const [id, target] of [
                 ['KNOBA_CHUNK_SIZE', chunkSize],
@@ -273,6 +568,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   ),
               )
               indexing.call(odbStorage.read(owner, storage, name, mimeType, size, content, meta))
+              indexing.call(log.invoke(odbLiteral('Source loaded; extracting UTF-8 text.'), output))
               indexing.ifThen(cond.ne(odbOracle.lower(mimeType), 'text/plain'), (invalid) =>
                 invalid.raiseApplicationError(
                   -20001,
@@ -303,6 +599,9 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               )
               indexing.query(
                 odbQuery().deleteFrom(knbChunks).where(cond.eq(knbChunks.documentId, documentId)),
+              )
+              indexing.call(
+                log.invoke(odbLiteral('Generating document chunks and embeddings.'), output),
               )
               indexing.set(offset, 1).set(index, 0).set(finished, false)
               indexing.while(
@@ -370,16 +669,33 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   .where(cond.eq(knbDocuments.id, documentId)),
               )
               indexing.call(odbDbmsLob.freeTemporary(text))
+              indexing.call(
+                log.invoke(plsqlExpr.concat(odbLiteral('Indexed chunks: '), index), output),
+              )
             },
           )
           work.query(
             odbQuery()
               .updateTable(knbJobs)
               .set({ status: 'COMPLETE', progress: 100, completedAt: odbOracle.utcNow() })
+              .where(cond.eq(knbJobs.jobType, 'INDEX'))
               .where(cond.eq(knbJobs.id, jobId)),
           )
+          work.call(log.invoke(odbLiteral('Execution completed.'), output))
           work.whenOthers((failed) => {
             failed.set(error, odbOracle.substr(odbOracle.sqlerrm(), 1, 2000))
+            failed.call(log.invoke(error, output))
+            failed.call(odbDbmsOutput.putLine(odbDbmsUtility.formatErrorBacktrace()))
+            failed.set(
+              output,
+              odbOracle.substrb(
+                plsqlExpr.concat(
+                  output,
+                  odbOracle.substrb(odbDbmsUtility.formatErrorBacktrace(), 1, 4000),
+                ),
+                -4000,
+              ),
+            )
             failed.rollback('index_start')
             failed.query(
               odbQuery()
@@ -402,10 +718,91 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             }
           })
         })
+        loop.query(
+          odbQuery().updateTable(knbJobs).set({ output }).where(cond.eq(knbJobs.id, jobId)),
+        )
+        loop.call(refreshBatch.invoke())
         loop.commit()
+        loop.ifThen(cond.isNotNull(error), (failed) => failed.raiseApplicationError(-20001, error))
         loop.return()
       },
     )
+    body.call(odbDbmsOutput.putLine(odbLiteral('No queued indexing jobs.')))
+    body.commit()
+  })
+
+  const status = pkg.proc(
+    'read_status',
+    {
+      out: {
+        readyCount: odbType.integer(),
+        queuedCount: odbType.integer(),
+        indexingCount: odbType.integer(),
+        failedCount: odbType.integer(),
+        unindexedCount: odbType.integer(),
+        reindexing: odbType.integer(),
+      },
+    },
+    ({ params, body }) => {
+      const { model } = body.variables({ model: odbType.string(128) })
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+          .into(model)
+          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
+      )
+      const documents = knbDocuments.as('d')
+      const countWhen = (condition: Parameters<typeof odbOracle.caseWhen>[0]) =>
+        odbOracle.count(odbOracle.caseWhen(condition, odbLiteral(1), odbOracle.null(), 'NUMBER'))
+      body.query(
+        odbQuery()
+          .selectFrom(documents)
+          .select([
+            countWhen(
+              cond.and([cond.eq(documents.status, 'READY'), cond.eq(documents.modelName, model)]),
+            ),
+            countWhen(cond.eq(documents.status, 'QUEUED')),
+            countWhen(cond.eq(documents.status, 'INDEXING')),
+            countWhen(cond.eq(documents.status, 'FAILED')),
+            countWhen(
+              cond.or([
+                cond.ne(documents.status, 'READY'),
+                cond.isNull(documents.modelName),
+                cond.isNull(model),
+                cond.ne(documents.modelName, model),
+              ]),
+            ),
+          ])
+          .into(
+            params.readyCount,
+            params.queuedCount,
+            params.indexingCount,
+            params.failedCount,
+            params.unindexedCount,
+          )
+          .where(cond.ne(documents.status, 'DELETED')),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(knbJobs)
+          .select(odbOracle.count())
+          .into(params.reindexing)
+          .where(cond.eq(knbJobs.jobType, 'REINDEX'))
+          .where(cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')])),
+      )
+    },
+  )
+  defineService(status, {
+    auth: {
+      match: 'any',
+      roles: ['knowledge-chat', 'knowledge-sources', 'knowledge-settings', 'admin'],
+    },
+    method: 'GET',
+    path: '/status',
+    module: 'knoba',
+    basePath: '/knoba',
+    response: status.parameters,
   })
 
   const listDocuments = pkg.proc(
@@ -529,11 +926,13 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .selectFrom(knbJobs)
           .select([
             knbJobs.id,
+            knbJobs.parentId,
             knbJobs.documentId,
             knbJobs.jobType,
             knbJobs.status,
             knbJobs.progress,
             knbJobs.error,
+            knbJobs.output,
             knbJobs.startedAt,
             knbJobs.completedAt,
             knbJobs.createdAt,
@@ -558,6 +957,31 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     'reindex',
     { in: {}, out: { id: odbType.guid(), count: odbType.integer() } },
     ({ params: { id, count }, body }) => {
+      const { model, active } = body.variables({
+        model: odbType.string(128),
+        active: odbType.integer(),
+      })
+      body.block((lock) => {
+        const busy = lock.exception('indexing_busy', -54)
+        lock.query(
+          odbQuery()
+            .selectFrom(settingsStore)
+            .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+            .into(model)
+            .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL'))
+            .forUpdate({ nowait: true }),
+        )
+        lock.when(busy, (failed) => failed.conflict('KNOBA_INDEXING_BUSY'))
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(knbJobs)
+          .select(odbOracle.count())
+          .into(active)
+          .where(cond.eq(knbJobs.jobType, 'REINDEX'))
+          .where(cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')])),
+      )
+      body.ifThen(cond.gt(active, 0), (busy) => busy.conflict('KNOBA_REINDEX_ACTIVE'))
       body.set(id, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
       body.set(count, 1)
       body.insertInto(knbJobs, { id, jobType: 'REINDEX', status: 'QUEUED', progress: 0 })
@@ -612,18 +1036,22 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     'select_model',
     { in: { modelName: odbType.string(123) }, out: { jobId: odbType.guid() } },
     ({ params: { modelName, jobId }, body }) => {
-      body.raw(`DECLARE
-        l_count PLS_INTEGER;
-      BEGIN
-        SELECT COUNT(*) INTO l_count FROM user_mining_models
-          WHERE model_name = UPPER(${modelName.toSQL()}) AND algorithm = 'ONNX';
-        IF l_count <> 1 THEN RAISE_APPLICATION_ERROR(-20001, 'Installed ONNX model not found'); END IF;
-      END;`)
+      const { count } = body.variables({ count: odbType.integer() })
+      body.call(reindex.invoke(jobId, count))
+      body.query(
+        odbQuery()
+          .selectFrom(aiModelCatalog)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(aiModelCatalog.modelName, odbOracle.upper(modelName)))
+          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
+      )
+      body.ifThen(cond.ne(count, 1), (missing) =>
+        missing.raiseApplicationError(-20001, odbLiteral('Installed ONNX model not found')),
+      )
       body.call(
         odbSettings.updateValue(odbLiteral('KNOBA_ACTIVE_MODEL'), odbOracle.upper(modelName)),
       )
-      body.set(jobId, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
-      body.insertInto(knbJobs, { id: jobId, jobType: 'REINDEX', status: 'QUEUED', progress: 0 })
     },
   )
   defineService(selectModel, {
@@ -697,6 +1125,9 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
   return {}
 })
 
+const queuedDocuments = knbDocuments.as('d')
+const queuedJobs = knbJobs.as('j')
+
 export const migration = defineMigration('00000000000004_knoba', {
   schema: odbEnv.schemaUsername,
 })
@@ -746,10 +1177,39 @@ export const migration = defineMigration('00000000000004_knoba', {
       description: 'Process queued Knoba document indexing jobs',
     }),
   )
-  .upRaw(`BEGIN ${odbEnv.schemaUsername}.odb_scheduler.enable_job('KNOBA_INDEXING_JOB'); END;\n/`)
-  .upRaw(`INSERT INTO ${odbEnv.schemaUsername}.knb_index_jobs (id, document_id, job_type, status, progress)
-    SELECT LOWER(RAWTOHEX(SYS_GUID())), d.id, 'INDEX', 'QUEUED', 0
-    FROM ${odbEnv.schemaUsername}.knb_documents d
-    WHERE d.status = 'QUEUED'
-      AND NOT EXISTS (SELECT 1 FROM ${odbEnv.schemaUsername}.knb_index_jobs j
-        WHERE j.document_id = d.id AND j.status IN ('QUEUED', 'RUNNING'));`)
+  .upCall(odbScheduler.captureOutput(odbOracle.null()))
+  .upCall(odbScheduler.enable(odbLiteral('KNOBA_INDEXING_JOB')))
+  .upQuery(
+    odbQuery()
+      .insertInto(knbJobs)
+      .fromSelect(
+        ['id', 'documentId', 'jobType', 'status', 'progress'],
+        odbQuery()
+          .selectFrom(queuedDocuments)
+          .select([
+            odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
+            queuedDocuments.id,
+            odbLiteral('INDEX'),
+            odbLiteral('QUEUED'),
+            odbLiteral(0),
+          ])
+          .where(cond.eq(queuedDocuments.status, 'QUEUED'))
+          .where(
+            cond.not(
+              cond.exists(
+                odbQuery()
+                  .selectFrom(queuedJobs)
+                  .resolveSchema(odbEnv.schemaUsername)
+                  .select(queuedJobs.id)
+                  .where(cond.eq(queuedJobs.documentId, queuedDocuments.id))
+                  .where(
+                    cond.or([
+                      cond.eq(queuedJobs.status, 'QUEUED'),
+                      cond.eq(queuedJobs.status, 'RUNNING'),
+                    ]),
+                  ),
+              ),
+            ),
+          ),
+      ),
+  )

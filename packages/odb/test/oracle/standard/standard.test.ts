@@ -5,6 +5,15 @@ import { odbJson } from '../../../src/oracle/json/json.js'
 import { cond, odbLiteral, Param, type PlsqlExpression } from '../../../src/schema/attribute.js'
 
 describe('odbOracle', () => {
+  it('renders byte-bounded diagnostic substrings with optional expression bounds', () => {
+    const tail = odbOracle.substrb(new Param('p_output', 'VARCHAR2'), -4000)
+    expectTypeOf(tail).toEqualTypeOf<PlsqlExpression<'VARCHAR2'>>()
+    expect(tail.toSQL()).toBe('SUBSTRB(p_output, -4000)')
+    expect(odbOracle.substrb(odbLiteral("O'Brien"), 1, 4).toSQL()).toBe("SUBSTRB('O''Brien', 1, 4)")
+    expect(odbOracle.substrb(tail, new Param('p_start', 'NUMBER'), 0).toSQL()).toBe(
+      'SUBSTRB(SUBSTRB(p_output, -4000), p_start, 0)',
+    )
+  })
   it('counts rows or non-null expression values, including conditional aggregates', () => {
     const count = odbOracle.count()
     expectTypeOf(count).toEqualTypeOf<PlsqlExpression<'NUMBER'>>()

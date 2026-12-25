@@ -196,6 +196,9 @@ export const cond = {
   isNotNull(value: { toSQL(): string }): PlsqlBooleanExpression {
     return condition(`${value.toSQL()} IS NOT NULL`)
   },
+  exists(query: { toSQL(): string }): PlsqlBooleanExpression {
+    return condition(`EXISTS (${query.toSQL()})`)
+  },
   isJson(
     value: { toSQL(): string },
     options: { strict?: boolean; uniqueKeys?: boolean } = {},

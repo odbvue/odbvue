@@ -2,11 +2,31 @@
 
 Beyond authoring SQL and PL/SQL, `@odbvue/odb` is a typed toolkit that turns a single Oracle model into queries, contracts, types, and a REST client. Highlights:
 
-## Runtime capabilities and SQL escape hatches
+## Database authoring
 
 Database capabilities are implemented through ODB rather than maintained as handwritten PL/SQL packages. Their runtime control flow, queries, and package calls use the TypeScript builders. A procedure returned by `pkg.proc()` exposes `invoke(...)` for unqualified calls from another member of the same package; external callers use the package's qualified member helpers.
 
-This does not mean ODB contains no SQL/PLSQL string construction. Migration DDL, idempotent upgrade blocks, and seed scripts can still assemble SQL or anonymous PL/SQL blocks. Oracle-specific expressions and query sources, such as `JSON_TABLE`, also remain escape hatches where no dedicated builder exists. The distinction is DSL-authored business/runtime implementations, not the elimination of every SQL string.
+Application code and migrations must not contain handwritten SQL or PL/SQL,
+including `.raw()`, `.upRaw()`, generic call strings, or custom artifacts that
+assemble SQL text. Reuse typed helpers first; when support is missing, extend
+the shared builder or Oracle wrapper and its emitter with focused database
+unit tests. SQL text belongs in shared emitters and database test assertions.
+For database-only changes, run database unit tests and backend build/type checks,
+not browser tests.
+
+Use `cond.exists(query)` (or `cond.not(cond.exists(query))`) for correlated
+subqueries and `table.as(alias)` for aliased updates. Conditional counts compose
+`odbOracle.count()` with `odbOracle.caseWhen()`. Use `odbDbmsOutput.putLine()`,
+`odbDbmsUtility.formatErrorBacktrace()`, and `odbOracle.substrb()` for bounded
+execution diagnostics.
+
+For upgrades, install `alterTable(table).addColumnIfNotExists(table.column)`
+and `.addIndexIfNotExists(name, [table.column])` before dependent packages.
+These forward-only alterations preserve existing data on rollback and use the
+migration schema for catalog checks and DDL. `migration.upCall(typedPackageCall)`
+qualifies a schema-owned package call and runs it after dependencies are installed.
+Use `.install(artifact, { retainOnRollback: true })` when replacing a shared
+runtime that must remain available to earlier migrations.
 
 ## Typed schema and query builder
 

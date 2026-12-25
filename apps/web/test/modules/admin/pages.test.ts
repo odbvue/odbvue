@@ -1443,7 +1443,10 @@ describe('admin page metadata', () => {
 
     it('passes the history cursor unchanged for the selected job', async () => {
       const { wrapper } = await setup('job-history')
-      const page = { items: [], nextCursor: 'next' }
+      const page = {
+        items: [{ logId: 1, output: 'Indexed chunks: 12\nExecution completed.' }],
+        nextCursor: 'next',
+      }
       const complete = vi.fn<OvTableFetchRequest['complete']>()
       const { signal } = new AbortController()
       get.mockResolvedValueOnce({ data: page, error: null, status: 200, headers: null })
@@ -1456,6 +1459,12 @@ describe('admin page metadata', () => {
         signal,
       })
       expect(complete).toHaveBeenCalledWith(page)
+      const options = wrapper.findComponent(table).props('options') as OvTableOptions
+      expect(options.columns).toContainEqual({
+        name: 'output',
+        label: 'admin.jobOutput',
+        maxLength: 0,
+      })
     })
 
     it('asks for confirmation before disabling a job', async () => {

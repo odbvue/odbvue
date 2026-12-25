@@ -355,10 +355,14 @@ export class SelectQueryBuilder<
 
   orderBy(column: TableColumn<TTable>, direction?: 'asc' | 'desc'): this
   orderBy(column: string, direction?: 'asc' | 'desc'): this
-  orderBy(column: string | ColumnLike, direction: 'asc' | 'desc' = 'asc'): this {
+  orderBy<TExpression extends SqlExpr>(
+    expression: TExpression extends ColumnLike ? never : TExpression,
+    direction?: 'asc' | 'desc',
+  ): this
+  orderBy(column: SqlExpr, direction: 'asc' | 'desc' = 'asc'): this {
     if (this._pagination) throw new Error('Declare ordering before paginate().')
     this._orderBy.push({
-      column: typeof column === 'string' ? column : column.name,
+      column: exprSql(column),
       direction,
       metadata: column instanceof Column ? column.toNode() : undefined,
     })
@@ -645,6 +649,7 @@ export class UpdateQueryBuilder<TTable extends Table<any> = Table<any>> {
 
   private tableName(): string {
     if (typeof this._table === 'string') return this._table
+    if (this._table instanceof Table) return this._table.queryName(this._schema)
     return this._schema ? `${this._schema}.${this._table.name}` : this._table.name
   }
 

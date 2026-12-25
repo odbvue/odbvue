@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { defineMigration } from '../src/migration.js'
+import { alterTable, defineMigration } from '../src/migration.js'
 import {
   migrationMetadataSql,
   ODB_MIGRATIONS_TABLE,
   ODB_MIGRATION_OBJECTS_TABLE,
 } from '../src/migration-metadata.js'
 import { planMigrations, type MigrationCatalogEntry } from '../src/migration-planner.js'
-import { odbPackage } from '../src/schema/package.js'
+import { odbPackage, odbType } from '../src/schema/package.js'
+import { odbTable } from '../src/schema/table.js'
+import { odbLiteral } from '../src/schema/attribute.js'
 
 const migrations: MigrationCatalogEntry[] = [
   { id: '20260601000000_users', tag: '1.0.0' },
@@ -16,6 +18,60 @@ const migrations: MigrationCatalogEntry[] = [
 ]
 
 describe('migration planner', () => {
+  it('adds missing typed columns and indexes before packages without discarding data on rollback', () => {
+    const jobs = odbTable('jobs', (t) => ({ parentId: t.guid(), output: t.string(4000) }))
+    const migration = defineMigration('upgrade', { schema: 'APP' })
+      .install(
+        alterTable(jobs)
+          .addColumnIfNotExists(jobs.parentId)
+          .addColumnIfNotExists(jobs.output)
+          .addIndexIfNotExists('jobs_ix_parent', [jobs.parentId]),
+      )
+      .install(
+        odbPackage('worker', (pkg) => {
+          pkg.proc('run', {}, () => {})
+        }),
+      )
+      .compile()
+    const sql = migration.up().join('\n')
+    expect(sql).toContain(
+      "FROM all_tab_columns\n    WHERE owner = 'APP' AND table_name = 'JOBS' AND column_name = 'PARENT_ID'",
+    )
+    expect(sql).toContain("EXECUTE IMMEDIATE 'ALTER TABLE APP.jobs ADD (parent_id CHAR(32 CHAR))'")
+    expect(sql).toContain(
+      "EXECUTE IMMEDIATE 'ALTER TABLE APP.jobs ADD (output VARCHAR2(4000 CHAR))'",
+    )
+    expect(sql).toContain(
+      "FROM all_indexes\n    WHERE owner = 'APP' AND table_name = 'JOBS' AND index_name = 'JOBS_IX_PARENT'",
+    )
+    expect(sql).toContain('CREATE INDEX APP.jobs_ix_parent ON APP.jobs (parent_id)')
+    expect(sql.indexOf('CREATE INDEX APP.jobs_ix_parent')).toBeLessThan(
+      sql.indexOf('PACKAGE APP.WORKER_BLUE'),
+    )
+    expect(migration.down().join('\n')).not.toMatch(/DROP COLUMN|DROP INDEX/)
+  })
+
+  it('qualifies typed migration calls after installing retained shared dependencies', () => {
+    const runtime = odbPackage('runtime', (pkg) => ({
+      run: pkg.proc('run', { in: { message: odbType.string() } }, () => {}),
+    }))
+    const migration = defineMigration('upgrade', { schema: 'app' })
+      .install(runtime, { retainOnRollback: true })
+      .upCall(runtime.run(odbLiteral("O'Brien")))
+      .compile()
+    const sql = migration.up().join('\n')
+    expect(sql).toContain("BEGIN\n  APP.runtime.run('O''Brien');\nEND;\n/")
+    expect(sql.indexOf("APP.runtime.run('O''Brien')")).toBeGreaterThan(
+      sql.indexOf('PACKAGE BODY APP.RUNTIME_BLUE'),
+    )
+    expect(migration.down().join('\n')).not.toContain('DROP PACKAGE')
+    expect(() =>
+      alterTable('jobs').addIndexIfNotExists('bad-name', [
+        odbTable('t', (t) => ({ id: t.guid() })).id,
+      ]),
+    ).toThrow('Invalid Oracle')
+    expect(() => alterTable('jobs').addIndexIfNotExists('valid', [])).toThrow('at least one column')
+  })
   it('preserves an inline migration tag', () => {
     expect(
       defineMigration('20260601000000_initial', { schema: 'APP', tag: '1.0.0' }).compile().tag,

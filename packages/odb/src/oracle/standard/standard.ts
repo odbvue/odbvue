@@ -144,6 +144,19 @@ export const odbOracle = {
     )
   },
 
+  /** Byte-bounded substring, including negative positions for diagnostic tails. */
+  substrb(
+    value: PlsqlRenderable,
+    position: PlsqlRenderable | number,
+    length?: PlsqlRenderable | number,
+  ): PlsqlExpression<'VARCHAR2'> {
+    return call(
+      'VARCHAR2',
+      'SUBSTRB',
+      length === undefined ? [value, position] : [value, position, length],
+    )
+  },
+
   /** `INSTR(<value>, <search>[, <position>[, <occurrence>]])` -> NUMBER */
   instr(
     value: PlsqlRenderable,

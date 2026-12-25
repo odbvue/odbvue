@@ -1054,13 +1054,11 @@ describe('app-owned ORDS migrations', () => {
       .procedures.find((proc) => proc.name === 'index_job')
     expect(procedure).toBeDefined()
     expect(JSON.stringify(procedure?.body)).not.toContain('"kind":"raw"')
-    expect(worker).toContain(
-      "WHERE status = 'QUEUED' ORDER BY created_at ASC, id ASC FOR UPDATE SKIP LOCKED",
-    )
+    expect(worker).toContain("WHERE status = 'QUEUED' ORDER BY created_at ASC, id ASC")
     expect(worker).toContain('SAVEPOINT index_start')
-    expect(worker).toContain("WHERE id = 'KNOBA_ACTIVE_MODEL' FOR UPDATE")
+    expect(worker).toContain("WHERE id = 'KNOBA_ACTIVE_MODEL' FOR UPDATE NOWAIT")
     expect(worker).toContain(
-      'INSERT INTO knb_index_jobs (id, document_id, job_type, status, progress) SELECT',
+      'INSERT INTO knb_index_jobs (id, parent_id, document_id, job_type, status, progress) SELECT',
     )
     expect(worker).toContain('LEFT JOIN knb_index_jobs q ON')
     expect(worker).toContain('q.id IS NULL')
@@ -1074,13 +1072,117 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain("status = 'FAILED', error = l_error")
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_text)')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_embedding)')
-    expect(worker).toMatch(/COMMIT;\s+RETURN;/)
+    expect(worker).toMatch(/COMMIT;\s+IF l_error IS NOT NULL THEN\s+raise_application_error/)
     expect(sql).toContain('KNOBA_FILE_SIZE_MISMATCH')
     const up = migration.compile().up().join('\n')
     expect(up).toContain('REFERENCES ODBVUE.knb_chunks(id) ON DELETE CASCADE')
     expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(
       up.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
     )
+  })
+
+  it('locks globally before choosing work and publishes recoverable running states without releasing that lock', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+    expect(worker.indexOf('FOR UPDATE NOWAIT')).toBeLessThan(worker.indexOf('FOR j IN'))
+    expect(worker).toContain('PRAGMA EXCEPTION_INIT(indexing_busy, -54)')
+    expect(worker).toContain('WHEN indexing_busy THEN')
+    expect(worker).toContain('Skipped: another indexing operation holds the global lock.')
+    expect(worker.indexOf('recover_index_jobs()')).toBeLessThan(worker.indexOf('FOR j IN'))
+    expect(worker.indexOf('start_index_job(j.id, j.document_id)')).toBeLessThan(
+      worker.indexOf('SAVEPOINT index_start'),
+    )
+    const start = sql.slice(
+      sql.indexOf('PROCEDURE start_index_job(', sql.indexOf('PACKAGE BODY')),
+      sql.indexOf('END start_index_job;'),
+    )
+    expect(start).toContain('PRAGMA AUTONOMOUS_TRANSACTION')
+    expect(start).toContain("status = 'RUNNING'")
+    expect(start).toContain("status = 'INDEXING'")
+    expect(start).toContain('COMMIT;')
+    expect(start).toContain('ROLLBACK;\n      RAISE;')
+    expect(worker).toContain('DBMS_UTILITY.FORMAT_ERROR_BACKTRACE')
+    expect(worker).toContain('SET output = l_output')
+    expect(worker.indexOf('SET output = l_output')).toBeLessThan(worker.lastIndexOf('COMMIT;'))
+    const recovery = sql.slice(
+      sql.indexOf('PROCEDURE recover_index_jobs IS'),
+      sql.indexOf('END recover_index_jobs;'),
+    )
+    expect(recovery).toContain("WHERE job_type = 'INDEX' AND status = 'RUNNING'")
+    expect(recovery).toContain('WHERE parent_id = duplicate.id')
+    expect(recovery).toContain("status = 'CANCELLED'")
+    expect(recovery).toContain('Superseded duplicate reindex batch.')
+    expect(recovery).toContain(
+      "ORDER BY CASE WHEN status = 'RUNNING' THEN 0 ELSE 1 END ASC, created_at ASC, id ASC",
+    )
+  })
+
+  it('updates only batch-linked queued documents and keeps the batch active until children finish', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    expect(sql).toContain('UPDATE knb_index_jobs child SET parent_id = j.id')
+    expect(sql).toContain("child.parent_id = j.id AND child.status = 'QUEUED'")
+    expect(sql).not.toContain('j.parent_id = j.id')
+    const batch = sql.slice(
+      sql.indexOf('PROCEDURE refresh_reindex IS'),
+      sql.indexOf('END refresh_reindex;'),
+    )
+    expect(batch).toContain(
+      "COUNT(CASE WHEN (c.status = 'COMPLETE' OR (c.status = 'FAILED' OR c.status = 'CANCELLED')) THEN 1 ELSE NULL END)",
+    )
+    expect(batch).toContain("WHEN l_finished < l_total THEN 'RUNNING'")
+    expect(batch).toContain("WHEN l_failures > 0 THEN 'FAILED' ELSE 'COMPLETE'")
+    expect(batch).toContain('WHEN l_total = 0 THEN 100')
+    expect(batch).toContain('WHEN l_finished = l_total THEN SYS_EXTRACT_UTC(SYSTIMESTAMP)')
+    expect(batch).toContain('FROM knb_index_jobs c WHERE c.parent_id = batch.id')
+    const reindexStart = sql.indexOf('PROCEDURE reindex(', sql.indexOf('PACKAGE BODY'))
+    const reindex = sql.slice(reindexStart, sql.indexOf('END reindex;', reindexStart))
+    expect(reindex).toContain('FOR UPDATE NOWAIT')
+    expect(reindex).toContain('KNOBA_INDEXING_BUSY')
+    expect(reindex).toContain('KNOBA_REINDEX_ACTIVE')
+    expect(reindex).toContain("status = 'QUEUED' OR status = 'RUNNING'")
+    expect(reindex.indexOf('KNOBA_REINDEX_ACTIVE')).toBeLessThan(
+      reindex.indexOf('INSERT INTO knb_index_jobs'),
+    )
+    const selectStart = sql.indexOf('PROCEDURE select_model(', sql.indexOf('PACKAGE BODY'))
+    const select = sql.slice(selectStart, sql.indexOf('END select_model;', selectStart))
+    expect(select.indexOf('reindex(p_job_id, l_count)')).toBeLessThan(
+      select.indexOf('odb_settings.update_value'),
+    )
+  })
+
+  it('exposes corpus readiness to every Knoba role and installs job output and batch storage in the baseline', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const endpoint = compileApplicationEndpoints(knobaPackage.application())
+      .find((item) => item.effectivePattern === 'status')!
+      .toNode()
+    for (const role of ['knowledge-chat', 'knowledge-sources', 'knowledge-settings', 'admin']) {
+      expect(endpoint.source).toContain(`odb_auth.has_role(v_auth_user_id, '${role}')`)
+    }
+    const doc = generateApplicationOpenApi(knobaPackage.application())
+    expect(doc.components.schemas.KnobaReadStatusResponse?.properties).toHaveProperty(
+      'unindexedCount',
+    )
+    expect(doc.components.schemas.KnobaListJobsItemsItem?.properties).toHaveProperty('output')
+    const sql = knobaPackage.toSQLUp()
+    expect(sql).toContain('d.model_name != l_model')
+    expect(sql).toContain("FROM knb_documents d WHERE d.status != 'DELETED'")
+    const migration = (await load('00000000000004-knoba')).compile()
+    const up = migration.up().join('\n')
+    const jobsStart = up.indexOf('CREATE TABLE ODBVUE.knb_index_jobs')
+    const jobs = up.slice(jobsStart, up.indexOf(';', jobsStart))
+    expect(jobs).toContain('parent_id CHAR(32 CHAR)')
+    expect(jobs).toContain('output VARCHAR2(4000 CHAR)')
+    expect(up.indexOf('CREATE INDEX ODBVUE.knb_jobs_ix_parent')).toBeGreaterThan(jobsStart)
+    expect(up.indexOf('CREATE INDEX ODBVUE.knb_jobs_ix_parent')).toBeLessThan(
+      up.indexOf('PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
+    )
+    expect(up).toContain('odb_scheduler.capture_output(NULL)')
+    expect(up.indexOf('odb_scheduler.capture_output(NULL)')).toBeLessThan(
+      up.indexOf("odb_scheduler.enable_job('KNOBA_INDEXING_JOB')"),
+    )
+    expect(migration.down().join('\n')).not.toContain('DROP PACKAGE ODBVUE.odb_scheduler')
   })
 
   it('restricts model management and provides a paginated installed-model catalog', async () => {
@@ -1124,12 +1226,31 @@ describe('app-owned ORDS migrations', () => {
       sql.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_AI_MODELS_BLUE'),
     )
     expect(sql).toContain("WHERE d.status = 'QUEUED'")
-    expect(sql).toContain("j.status IN ('QUEUED', 'RUNNING')")
+    expect(sql).toContain("(j.status = 'QUEUED' OR j.status = 'RUNNING')")
+    expect(sql).toContain('FROM ODBVUE.knb_index_jobs j WHERE j.document_id = d.id')
     expect(sql.indexOf("WHERE d.status = 'QUEUED'")).toBeGreaterThan(
       sql.indexOf('CREATE TABLE ODBVUE.knb_index_jobs'),
     )
     expect(sql.match(/CREATE OR REPLACE PACKAGE ODBVUE.PCK_AI_MODELS_BLUE AS/g)).toHaveLength(1)
     expect(sql.match(/CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE AS/g)).toHaveLength(1)
+  })
+
+  it('authors Knoba indexing, recovery, batch status and model selection without raw statement nodes', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    for (const name of [
+      'log_output',
+      'recover_index_jobs',
+      'start_index_job',
+      'refresh_reindex',
+      'index_job',
+      'read_status',
+      'reindex',
+      'select_model',
+    ]) {
+      const procedure = knobaPackage.application().procedures.find((item) => item.name === name)
+      expect(procedure, name).toBeDefined()
+      expect(JSON.stringify(procedure?.body), name).not.toContain('"kind":"raw"')
+    }
   })
 
   it('splits the fresh-schema baseline into ordered migrations with one owner per API package', async () => {

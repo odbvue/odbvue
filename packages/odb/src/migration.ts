@@ -3,13 +3,13 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 
 import { Column, emitColumnDef, type ColumnOptions, type ColumnType } from './schema/column.js'
-import { odbLiteral } from './schema/attribute.js'
+import { odbLiteral, PlsqlStatement } from './schema/attribute.js'
 import { odbOrdsSchema } from './ords.js'
 import { odbQuery } from './query/index.js'
 import { odbOracle } from './oracle/index.js'
 import { type Schema } from './schema/schema.js'
 import { type Table } from './schema/table.js'
-import type { AnyQueryBuilder } from './schema/package.js'
+import { odbBlock, type AnyQueryBuilder } from './schema/package.js'
 import type { OdbApplication } from './schema/package.js'
 import { emitApplicationOrdsDownSql, emitApplicationOrdsSql } from './application.js'
 import { compileApplicationEndpoints } from './schema/package.js'
@@ -177,36 +177,111 @@ function resolvePlanEntry(plan: BlueGreenPlan | undefined, objectName: string): 
 }
 
 export class AlterTableBuilder {
-  private readonly _ops: string[] = []
-  private readonly _qualified: string
+  private readonly _ops: ((schema?: string) => string)[] = []
 
-  constructor(table: string, schema?: string) {
-    this._qualified = schema ? `${schema}.${table}` : table
+  constructor(
+    private readonly _table: string,
+    private readonly _schema?: string,
+  ) {}
+
+  private qualifiedName(schema?: string): string {
+    return schema ? `${schema}.${this._table}` : this._table
+  }
+
+  private identifier(name: string): string {
+    if (!/^[A-Za-z][A-Za-z0-9_$#]{0,127}$/.test(name)) {
+      throw new Error(`Invalid Oracle alteration identifier: ${name}`)
+    }
+    return name
+  }
+
+  private ifMissing(kind: 'column' | 'index', name: string, sql: string, schema?: string): string {
+    this.identifier(this._table)
+    this.identifier(name)
+    const owner = schema
+      ? odbLiteral(validateSchema(schema)).toSQL()
+      : "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+    const catalog = kind === 'column' ? 'all_tab_columns' : 'all_indexes'
+    const column = kind === 'column' ? 'column_name' : 'index_name'
+    return [
+      'DECLARE',
+      '  l_count PLS_INTEGER;',
+      'BEGIN',
+      `  SELECT COUNT(*) INTO l_count FROM ${catalog}`,
+      `    WHERE owner = ${owner} AND table_name = ${odbLiteral(this._table.toUpperCase()).toSQL()} AND ${column} = ${odbLiteral(name.toUpperCase()).toSQL()};`,
+      '  IF l_count = 0 THEN',
+      `    EXECUTE IMMEDIATE ${odbLiteral(sql.replace(/;\s*$/, '')).toSQL()};`,
+      '  END IF;',
+      'END;',
+      '/',
+    ].join('\n')
   }
 
   addColumn(name: string, type: ColumnType, options: ColumnOptions = {}): this {
     const node = new Column(name, type, options).toNode()
-    this._ops.push(`ALTER TABLE ${this._qualified} ADD (${emitColumnDef(node)});`)
+    this._ops.push(
+      (schema) => `ALTER TABLE ${this.qualifiedName(schema)} ADD (${emitColumnDef(node)});`,
+    )
+    return this
+  }
+
+  addColumnIfNotExists(column: Pick<Column, 'toNode'>): this {
+    const node = column.toNode()
+    this.identifier(node.name)
+    this._ops.push((schema) =>
+      this.ifMissing(
+        'column',
+        node.name,
+        `ALTER TABLE ${this.qualifiedName(schema)} ADD (${emitColumnDef(node)});`,
+        schema,
+      ),
+    )
+    return this
+  }
+
+  addIndexIfNotExists(name: string, columns: readonly Pick<Column, 'toNode'>[]): this {
+    this.identifier(name)
+    if (!columns.length) throw new Error('An index requires at least one column.')
+    const names = columns.map((column) => this.identifier(column.toNode().name))
+    this._ops.push((schema) =>
+      this.ifMissing(
+        'index',
+        name,
+        `CREATE INDEX ${schema ? `${validateSchema(schema)}.` : ''}${name} ON ${this.qualifiedName(schema)} (${names.join(', ')});`,
+        schema,
+      ),
+    )
     return this
   }
 
   dropColumn(name: string): this {
-    this._ops.push(`ALTER TABLE ${this._qualified} DROP COLUMN ${name};`)
+    this._ops.push((schema) => `ALTER TABLE ${this.qualifiedName(schema)} DROP COLUMN ${name};`)
     return this
   }
 
   compile(): string[] {
-    return [...this._ops]
+    return this._ops.map((operation) => operation(this._schema))
+  }
+
+  toSQLUp(options: { schema?: string } = {}): string {
+    return this._ops.map((operation) => operation(options.schema ?? this._schema)).join('\n')
+  }
+
+  /** Installed alterations are forward-only; rollback must not discard stored data. */
+  toSQLDown(): string {
+    return ''
   }
 }
 
 export class MigrationBuilder {
   private readonly _installs: MigrationSqlArtifact[] = []
+  private readonly _retainedInstalls = new Set<MigrationSqlArtifact>()
   private readonly _applications: MigrationApplicationArtifact[] = []
   private readonly _upRaw: string[] = []
   private readonly _downRaw: string[] = []
   private readonly _upQueries: AnyQueryBuilder[] = []
   private readonly _downQueries: AnyQueryBuilder[] = []
+  private readonly _upCalls: PlsqlStatement[] = []
 
   constructor(
     private readonly _name: string,
@@ -214,8 +289,9 @@ export class MigrationBuilder {
   ) {}
 
   /** Install a schema artifact (schema, table, package, pre-built api). */
-  install(artifact: MigrationSqlArtifact): this {
+  install(artifact: MigrationSqlArtifact, options: { retainOnRollback?: boolean } = {}): this {
     this._installs.push(artifact)
+    if (options.retainOnRollback) this._retainedInstalls.add(artifact)
     if (isApplicationArtifact(artifact) && hasServiceEndpoints(artifact)) {
       this._applications.push(artifact)
     }
@@ -242,6 +318,15 @@ export class MigrationBuilder {
   /** Execute a query builder statement during `up`. */
   upQuery(query: AnyQueryBuilder): this {
     this._upQueries.push(query)
+    return this
+  }
+
+  /** Call a migration-schema-owned package after installing its dependencies. */
+  upCall(statement: PlsqlStatement): this {
+    if (!/^[A-Za-z][A-Za-z0-9_$#]*\.[A-Za-z][A-Za-z0-9_$#]*\(/.test(statement.toSQL())) {
+      throw new Error('upCall requires an unqualified schema-owned package call.')
+    }
+    this._upCalls.push(statement)
     return this
   }
 
@@ -273,6 +358,11 @@ export class MigrationBuilder {
         }
       }
       sql.push(...this._upRaw)
+      sql.push(
+        ...this._upCalls.map((statement) =>
+          odbBlock((body) => body.call(new PlsqlStatement(`${schema}.${statement.toSQL()}`))),
+        ),
+      )
       sql.push(...this._upQueries.map((q) => applyQuerySchema(q, schema).toSQL()))
       if (this._applications.length) {
         sql.push(odbOrdsSchema(schema).toSQLUp())
@@ -297,6 +387,7 @@ export class MigrationBuilder {
       sql.push(...this._downRaw)
       sql.push(...this._downQueries.map((q) => applyQuerySchema(q, schema).toSQL()))
       for (const artifact of this._installs.toReversed()) {
+        if (this._retainedInstalls.has(artifact)) continue
         if (isBlueGreenArtifact(artifact)) {
           const entry = resolvePlanEntry(plan, artifact.objectName)
           const physical = physicalName(artifact.objectName, entry.color)
@@ -340,7 +431,10 @@ export function defineMigration(name: string, options: MigrationOptions): Migrat
   return new MigrationBuilder(name, options)
 }
 
-export function alterTable(table: Table | string, schema?: Schema | string): AlterTableBuilder {
+export function alterTable(
+  table: Pick<Table, 'name'> | string,
+  schema?: Schema | string,
+): AlterTableBuilder {
   const tableName = typeof table === 'string' ? table : table.name
   const schemaStr = typeof schema === 'string' ? schema : schema?.username
   return new AlterTableBuilder(tableName, schemaStr)

@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
-import { cond, Param } from '../../src/schema/attribute.js'
+import { cond, odbLiteral, Param } from '../../src/schema/attribute.js'
+import { odbOracle } from '../../src/oracle/standard/standard.js'
 import { type SelectQuery, odbQuery, resultField } from '../../src/query/index.js'
 import { type Column } from '../../src/schema/column.js'
 import {
@@ -10,6 +11,55 @@ import {
 } from '../../src/schema/table.js'
 
 describe('odbQuery', () => {
+  it('renders aliased updates with correlated existence checks and preserves update bindings', () => {
+    const documents = odbTable('documents', (t) => ({
+      id: t.guid().primaryKey(),
+      status: t.string(),
+    })).as('d')
+    const jobs = odbTable('jobs', (t) => ({
+      documentId: t.guid(),
+      status: t.string(),
+    })).as('j')
+    const query = odbQuery()
+      .updateTable(documents)
+      .resolveSchema('APP')
+      .set({ status: 'QUEUED' })
+      .where(
+        cond.not(
+          cond.exists(
+            odbQuery()
+              .selectFrom(jobs)
+              .resolveSchema('APP')
+              .select(jobs.documentId)
+              .where(cond.eq(jobs.documentId, documents.id))
+              .where(cond.eq(jobs.status, 'RUNNING')),
+          ),
+        ),
+      )
+      .where(documents.status, '=', 'INDEXING')
+    expect(query.toSQL()).toBe(
+      "UPDATE APP.documents d SET status = 'QUEUED' WHERE NOT (EXISTS (SELECT j.document_id FROM APP.jobs j WHERE j.document_id = d.id AND j.status = 'RUNNING')) AND d.status = 'INDEXING'",
+    )
+    expect(query.compile()).toEqual({
+      sql: "UPDATE APP.documents d SET status = :s_status WHERE NOT (EXISTS (SELECT j.document_id FROM APP.jobs j WHERE j.document_id = d.id AND j.status = 'RUNNING')) AND d.status = :w0",
+      bindings: { s_status: 'QUEUED', w0: 'INDEXING' },
+    })
+  })
+
+  it('orders pending work by a typed expression before its stable tie-breakers', () => {
+    const jobs = odbTable('jobs', (t) => ({ id: t.guid().primaryKey(), status: t.string() }))
+    const query = odbQuery()
+      .selectFrom(jobs)
+      .select(jobs.id)
+      .orderBy(
+        odbOracle.caseWhen(cond.eq(jobs.status, 'RUNNING'), odbLiteral(0), odbLiteral(1), 'NUMBER'),
+      )
+      .orderBy(jobs.id)
+    expect(query.toSQL()).toBe(
+      "SELECT id FROM jobs ORDER BY CASE WHEN status = 'RUNNING' THEN 0 ELSE 1 END ASC, id ASC",
+    )
+    expect(query.compile().sql).toBe(query.toSQL())
+  })
   it('inserts a selected set of rows with schema qualification and bindings', () => {
     const source = odbTable('source', (t) => ({
       id: t.guid().primaryKey(),

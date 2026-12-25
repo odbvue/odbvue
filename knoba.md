@@ -32,7 +32,7 @@ Models & indexing
 | C6    | Combine keyword and semantic search (hybrid retrieval)           | Later    |
 | C7    | Search images and other multimodal content                       | Later    |
 
-*Important: local ONNX embedding and retrieval are already proven, but local LLM answer generation inside Oracle still needs validation. Until then, chat can return ranked passages with citations.*
+_Important: local ONNX embedding and retrieval are already proven, but local LLM answer generation inside Oracle still needs validation. Until then, chat can return ranked passages with citations._
 
 ## **2. Sources —&#x20;**`knowledge-sources`
 
@@ -103,15 +103,19 @@ Likewise, I would initially keep chunking, vector indexing and retrieval inside 
 1. **Foundation — models and indexing**
 
    Implement `odbAIModels`, model installation, document chunking, embeddings, indexing jobs and the three roles.
+
 2. **Sources — document management**
 
    Deliver upload, list, download, delete, indexing status and automatic background indexing.
+
 3. **Chat — semantic knowledge search**
 
    Deliver conversational UI, question embedding, ranked retrieval and clickable citations. Add grounded LLM answers once generation is validated.
+
 4. **Settings — operational management**
 
    Deliver model selection, reindexing, progress monitoring, configuration and failure handling.
+
 5. **Enhancements**
 
    Conversation history, hybrid search, image indexing, multimodal search and retrieval evaluation.
@@ -129,6 +133,7 @@ That gives us a practical feature scope without prematurely turning the framewor
 ## Implementation plan
 
 ### 1. Database foundation
+
 - Add one new migration for the Knoba business tables:
   - `knb_documents` for owner-scoped source metadata and storage references.
   - `knb_chunks` for extracted text, chunk metadata and embeddings.
@@ -139,12 +144,14 @@ That gives us a practical feature scope without prematurely turning the framewor
 - Seed Knoba chunk/retrieval defaults and add one scheduler entry for async document/reindex work.
 
 ### 2. API contracts
+
 - Sources APIs: server-side paged list, upload metadata, storage download, delete, retry and preview text.
 - Chat API: embed a question, run Oracle cosine retrieval, return ranked passages and document citations.
 - Settings APIs: list models, register/install model metadata, select active embedding model, update configuration, start reindexing and read job history.
 - Enforce role arrays in every endpoint and keep cited passage reads separate from original-file download authorization.
 
 ### 3. Web module
+
 - Add `/knoba` with three role-aware tabs: Chat, Sources and Settings.
 - Use route metadata and shared navigation rules so tabs render only for their corresponding roles.
 - Use server-side cursor tables for Sources and job history.
@@ -152,6 +159,7 @@ That gives us a practical feature scope without prematurely turning the framewor
 - Add English, German and French module translations.
 
 ### 4. Sandbox and verification
+
 - Register Knoba as a capability in the Sandbox catalog.
 - Add an admin-only Sandbox Knoba diagnostic page for model availability, retrieval smoke checks and job status.
 - Deploy migrations, regenerate the web OpenAPI contract and generated types.
@@ -179,19 +187,39 @@ Also at the end some Sandbox capability page would be nice.
 
 ## Current operation and limitations
 
-- Migration 06 applies direct `EXECUTE` grants on `DBMS_CLOUD`, `DBMS_VECTOR` and
+- The Knoba migration applies direct `EXECUTE` grants on `DBMS_CLOUD`, `DBMS_VECTOR` and
   `DBMS_VECTOR_CHAIN`, plus `CREATE MINING MODEL` and `CREATE TABLE`, before
-  reinstalling the model and Knoba packages. The migration account must be able
+  installing the model and Knoba packages. The migration account must be able
   to grant these privileges. Fresh installations also receive them at bootstrap.
 - Install an embedding-compatible ONNX model from an HTTPS Oracle Object
   Storage `.onnx` URL in Settings, then select it. Oracle needs network access
   to the object; the current installer uses no database credential, so the URL
   must itself permit access. Treat pre-authenticated URLs as secrets.
 - Selecting a model queues a reindex. The scheduler processes one queued job
-  per minute; a completed REINDEX job means child jobs were queued, not that
-  every document has finished. Check individual document and job statuses for
-  indexing results. Existing stranded queued documents are requeued by migration
-  06 without deleting source files.
+  per minute. A REINDEX job stays running until its child document jobs finish;
+  child failures make the batch fail, and an empty batch completes immediately.
+  Existing queued document jobs join the batch instead of being duplicated.
+  Only documents with queued batch jobs are marked queued.
+- The active-model row is a global transaction lock acquired before choosing
+  work. Overlapping workers skip execution; reindex/model-change requests report
+  a conflict while a document is executing or another batch is active. There is
+  only one active reindex batch and one executing document job globally, including
+  uploads. Job/document start states are published autonomously without releasing
+  the worker lock. The next worker recovers interrupted running jobs and cancels
+  any legacy duplicate reindex requests, retaining one batch and its child jobs.
+- All Knoba tabs, including Chat, show knowledge-base indexing/reindexing and
+  unavailable-document feedback. Counts distinguish searchable documents for the
+  active model from queued, indexing, failed, and stale-model documents. Pending
+  work refreshes every five seconds while the page is visible; Refresh also
+  reloads the document and job tables.
+- Knoba job rows expose bounded execution diagnostics (up to 4,000 bytes),
+  errors, and start/completion times. Failures retain their backtrace, commit the
+  failed document/job state, and then fail the Scheduler run, so admin Jobs history
+  shows both failure status and captured output. Document contents are not logged.
+  Migration `00000000000004_knoba` creates batch/output storage and the worker,
+  and enables future Scheduler output capture for schema-owned database jobs.
+  These changes are part of the fresh-schema baseline; no separate upgrade
+  migration is needed. No historical output can be recovered.
 - Indexing currently supports non-empty UTF-8 `text/plain` files only. Other
   types fail visibly. Chunk size and overlap are database settings (defaults
   800 and 120 characters); search currently returns up to five ranked passages.
@@ -201,4 +229,3 @@ Also at the end some Sandbox capability page would be nice.
   per-document retry, source links, settings editing and aggregate progress are
   not yet implemented. Model installation and live inference still require
   verification against the target database after deployment.
-

@@ -1,4 +1,14 @@
-# OdbVue review checklist
+# OdbVue contributor instructions
+
+## Database authoring and validation
+
+- Author database logic and migrations with the typed TypeScript builders in `@odbvue/odb`, including queries, control flow, schema changes, and Oracle package calls.
+- Do not add handwritten SQL or PL/SQL to application code or migrations. Do not bypass this rule with `.raw()`, `.upRaw()`, interpolated statements, generic call strings, or custom artifacts containing SQL text.
+- Search for an existing typed helper first. If support is missing, extend the shared builder or Oracle wrapper and its SQL emitter, add focused database unit tests, and use that helper at the call site. Generated SQL belongs in shared emitters; SQL assertions in database tests are expected.
+- Preserve transaction boundaries, locks, error propagation, output bounds, and schema qualification when replacing raw statements with typed builders.
+- Validate database-only changes with focused database unit tests and backend build/type checks. Do not run browser tests for database-only changes.
+
+## OdbVue review checklist
 
 When changing or reviewing a database-backed list or a Vue page, re-check the applicable items below.
 

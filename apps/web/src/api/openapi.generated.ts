@@ -1220,6 +1220,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/knoba/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["knoba_read_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/knoba/documents": {
         parameters: {
             query?: never;
@@ -1925,6 +1941,14 @@ export interface components {
         AdminReadStatisticsResponse: {
             items: components["schemas"]["AdminReadStatisticsItemsItem"][];
         };
+        KnobaReadStatusResponse: {
+            readyCount: number;
+            queuedCount: number;
+            indexingCount: number;
+            failedCount: number;
+            unindexedCount: number;
+            reindexing: number;
+        };
         KnobaListDocumentsItemsItem: {
             id: string;
             fileName: string;
@@ -1949,11 +1973,13 @@ export interface components {
         };
         KnobaListJobsItemsItem: {
             id: string;
+            parentId?: string | null;
             documentId?: string | null;
             jobType: string;
             status: string;
             progress: number;
             error?: string | null;
+            output?: string | null;
             /** Format: date-time */
             startedAt?: string | null;
             /** Format: date-time */
@@ -5946,6 +5972,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminReadStatisticsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Insufficient authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+            /** @description Request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                };
+            };
+        };
+    };
+    knoba_read_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnobaReadStatusResponse"];
                 };
             };
             /** @description Authentication required */

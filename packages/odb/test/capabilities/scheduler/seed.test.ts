@@ -61,13 +61,31 @@ describe('scheduler migration seed', () => {
     expect(sql).toContain('(comments IS NULL AND p_description IS NULL)')
     expect(sql).toContain("auto_drop = 'FALSE'")
     expect(sql).toContain('SCHEDULER_JOB_DRIFT')
-    expect(sql).toContain("l_logging_level != 'RUNS' AND l_logging_level != 'FULL'")
-    expect(sql.indexOf('SCHEDULER_JOB_DRIFT')).toBeLessThan(
-      sql.indexOf('DBMS_SCHEDULER.SET_ATTRIBUTE'),
-    )
+    expect(sql).toContain('capture_output(p_name)')
+    expect(sql.indexOf('SCHEDULER_JOB_DRIFT')).toBeLessThan(sql.indexOf('capture_output(p_name)'))
     expect(sql).not.toContain('.enable_job')
     expect(sql).not.toContain('.disable_job')
     expect(sql).not.toContain('DROP_JOB')
     expect(sql.match(/create_job\(/g)).toHaveLength(1)
+  })
+
+  it('captures output for new, existing and manually run database jobs without reducing FULL logging', () => {
+    const sql = odbScheduler.toSQLUp({ schema: 'APP' })
+    const procedure = (name: string) => {
+      const start = sql.indexOf(`PROCEDURE ${name}`, sql.indexOf('PACKAGE BODY'))
+      return sql.slice(start, sql.indexOf(`END ${name};`, start))
+    }
+    const capture = procedure('capture_output')
+    expect(capture).toContain('p_name IS NULL OR job_name = p_name')
+    expect(capture).toContain('job_subname IS NULL')
+    expect(capture).toContain("job_type = 'STORED_PROCEDURE' OR job_type = 'PLSQL_BLOCK'")
+    expect(capture).toContain("DBMS_SCHEDULER.SET_ATTRIBUTE(job.job_name, 'store_output', TRUE)")
+    expect(capture).toContain("job.logging_level != 'RUNS' AND job.logging_level != 'FULL'")
+    expect(capture).toContain('DBMS_SCHEDULER.LOGGING_RUNS')
+    expect(procedure('create_job')).toContain('capture_output(p_name)')
+    expect(procedure('run_job').indexOf('capture_output(p_name)')).toBeLessThan(
+      procedure('run_job').indexOf('DBMS_SCHEDULER.RUN_JOB'),
+    )
+    expect(capture).not.toMatch(/DROP_JOB|DISABLE|ENABLE\(/)
   })
 })
