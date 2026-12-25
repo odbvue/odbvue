@@ -1,6 +1,8 @@
 import { readdirSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { generateApplicationOpenApi, generateApplicationsOpenApi } from '../src/application.js'
+import { splitSqlStatements } from '../src/execution/sql.js'
+import { emitMigrationSql } from '../src/migration.js'
 import { odbAclPackage } from '../src/capabilities/acl/index.js'
 import { compileApplicationEndpoints } from '../src/schema/package.js'
 import { oracleParameterName } from '../src/model.js'
@@ -1216,6 +1218,105 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('DBMS_VECTOR.LOAD_ONNX_MODEL_CLOUD')
     expect(sql).toContain('objectstorage[.]')
     expect(sql).toContain("AND algorithm = 'ONNX'")
+  })
+
+  it('queues model installation with encrypted sources and a commit-resistant recovery lock', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const endpoints = compileApplicationEndpoints(knobaPackage.application())
+    for (const [pattern, method] of [
+      ['models/catalog', 'GET'],
+      ['models/installs', 'GET'],
+      ['models', 'POST'],
+    ]) {
+      const source = endpoints
+        .find(
+          (endpoint) =>
+            endpoint.effectivePattern === pattern && endpoint.effectiveMethod === method,
+        )!
+        .toNode().source
+      expect(source).toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-settings')")
+      expect(source).toContain("odb_auth.has_role(v_auth_user_id, 'admin')")
+    }
+
+    const doc = generateApplicationOpenApi(knobaPackage.application())
+    const catalog = doc.components.schemas.KnobaListModelCatalogItemsItem!.properties!
+    expect(catalog).toHaveProperty('availability')
+    expect(catalog).not.toHaveProperty('settingId')
+    expect(catalog).not.toHaveProperty('uri')
+    const installs = doc.components.schemas.KnobaListModelInstallsItemsItem!.properties!
+    expect(installs).not.toHaveProperty('settingId')
+    expect(installs).not.toHaveProperty('uri')
+
+    const sql = (await load('00000000000004-knoba')).compile().up().join('\n')
+    const workerStart = sql.indexOf('PROCEDURE install_model_job IS')
+    const worker = sql.slice(workerStart, sql.indexOf('END install_model_job;', workerStart))
+    expect(worker).toContain('release_on_commit => FALSE')
+    expect(worker).toContain("SET status = 'QUEUED'")
+    expect(worker).toContain("WHERE status = 'RUNNING'")
+    expect(worker).toContain("SET status = 'RUNNING'")
+    expect(worker).toContain('pck_ai_models.install_zip(')
+    expect(worker).toContain('pck_ai_models.install_model(')
+    expect(worker).toContain('pck_ai_models.embed(')
+    expect(worker).toContain("SET status = 'INSTALLED'")
+    expect(worker).toContain("SET status = 'FAILED'")
+    expect(worker).toContain('odb_settings.remove(installation.setting_id)')
+    expect(worker).toContain('DBMS_LOCK.RELEASE(l_handle)')
+    expect(worker).not.toContain('SQLERRM')
+    expect(sql).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
+    expect(sql).toContain('WHEN DUP_VAL_ON_INDEX THEN')
+    expect(sql).toContain('{"secret":"Y","type":"string"}')
+    expect(sql).toContain("'KNOBA_MODEL_INSTALL_JOB'")
+    expect(sql).toContain('installation.model_name = knb_model_catalog.model_name')
+    expect(sql).toContain('settings.id = knb_model_catalog.setting_id')
+    expect(sql).toContain('pending_install.model_name = user_mining_models.model_name')
+    expect(sql).toContain("pending_install.status != 'INSTALLED'")
+    expect(sql).toContain("'passage: ' || l_chunk")
+    expect(sql).toContain("'query: ' || p_question")
+  })
+
+  it('qualifies the catalog installation lookup when both tables have an id', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
+    expect(sql).toContain(
+      'FROM knb_model_catalog catalog JOIN odb_settings_store settings ON settings.id = catalog.setting_id WHERE catalog.id = p_catalog_id AND settings.value IS NOT NULL',
+    )
+  })
+
+  it('bounds ZIP downloads and extracts only the named ONNX entry through typed Oracle APIs', async () => {
+    const bootstrap = (await migrations['00000000000000-bootstrap']()).schema.toSQLUp()
+    expect(bootstrap).toContain('GRANT EXECUTE ON APEX_ZIP TO ODBVUE')
+    expect(bootstrap).toContain('GRANT EXECUTE ON SYS.DBMS_LOCK TO ODBVUE')
+    const sql = (await load('00000000000004-knoba')).compile().up().join('\n')
+    const start = sql.indexOf('PROCEDURE install_zip(')
+    const body = sql.indexOf('PROCEDURE install_zip(', start + 1)
+    const install = sql.slice(body, sql.indexOf('END install_zip;', body))
+    expect(install).toContain('DBMS_CLOUD.GET_OBJECT(')
+    expect(install).toContain('endoffset => 536870912')
+    expect(install).toContain('DBMS_LOB.GETLENGTH(l_archive) > 536870912')
+    expect(install).toContain('APEX_ZIP.GET_DIR_ENTRIES(l_archive)')
+    expect(install).toContain('l_entries.EXISTS(p_entry_name) = FALSE')
+    expect(install).toContain('l_entries(p_entry_name).uncompressed_length > 536870912')
+    expect(install).toContain('APEX_ZIP.GET_FILE_CONTENT(l_archive, l_entries(p_entry_name))')
+    expect(install).toContain(
+      'DBMS_LOB.GETLENGTH(l_model) != l_entries(p_entry_name).uncompressed_length',
+    )
+    expect(install).toContain('DBMS_VECTOR.LOAD_ONNX_MODEL(')
+    expect(install).not.toContain('SQLERRM')
+  })
+
+  it('emits each Knoba catalog seed as a separate deployment statement', async () => {
+    const sql = emitMigrationSql((await load('00000000000004-knoba')).compile().up())
+    const statements = splitSqlStatements(sql)
+    const seeds = statements.filter((statement) =>
+      statement.startsWith('INSERT INTO ODBVUE.knb_model_catalog '),
+    )
+    expect(seeds).toHaveLength(2)
+    expect(seeds[0]).toContain("'all-minilm-l12-v2'")
+    expect(seeds[0]).not.toContain("'multilingual-e5-small'")
+    expect(seeds[1]).toContain("'multilingual-e5-small'")
+    expect(
+      statements.filter((statement) => statement.startsWith('INSERT INTO ODBVUE.knb_index_jobs ')),
+    ).toHaveLength(1)
   })
 
   it('grants model privileges before installation and recovers stranded queued documents', async () => {

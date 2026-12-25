@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { alterTable, defineMigration } from '../src/migration.js'
+import { alterTable, defineMigration, emitMigrationSql } from '../src/migration.js'
+import { splitSqlStatements } from '../src/execution/sql.js'
+import { odbQuery } from '../src/query/index.js'
 import {
   migrationMetadataSql,
   ODB_MIGRATIONS_TABLE,
@@ -9,7 +11,7 @@ import {
 import { planMigrations, type MigrationCatalogEntry } from '../src/migration-planner.js'
 import { odbPackage, odbType } from '../src/schema/package.js'
 import { odbTable } from '../src/schema/table.js'
-import { odbLiteral } from '../src/schema/attribute.js'
+import { cond, odbLiteral } from '../src/schema/attribute.js'
 
 const migrations: MigrationCatalogEntry[] = [
   { id: '20260601000000_users', tag: '1.0.0' },
@@ -71,6 +73,25 @@ describe('migration planner', () => {
       ]),
     ).toThrow('Invalid Oracle')
     expect(() => alterTable('jobs').addIndexIfNotExists('valid', [])).toThrow('at least one column')
+  })
+
+  it('emits consecutive typed migration queries as separate executable statements', () => {
+    const models = odbTable('models', (table) => ({ id: table.string(32).primaryKey() }))
+    const migration = defineMigration('models', { schema: 'APP' })
+      .upQuery(odbQuery().insertInto(models).values({ id: 'one;quoted' }))
+      .upQuery(odbQuery().insertInto(models).values({ id: 'two' }))
+      .downQuery(odbQuery().deleteFrom(models).where(cond.eq(models.id, 'one;quoted')))
+      .downQuery(odbQuery().deleteFrom(models).where(cond.eq(models.id, 'two')))
+      .compile()
+
+    expect(splitSqlStatements(emitMigrationSql(migration.up()))).toEqual([
+      "INSERT INTO APP.models (id) VALUES ('one;quoted')",
+      "INSERT INTO APP.models (id) VALUES ('two')",
+    ])
+    expect(splitSqlStatements(emitMigrationSql(migration.down()))).toEqual([
+      "DELETE FROM APP.models WHERE id = 'one;quoted'",
+      "DELETE FROM APP.models WHERE id = 'two'",
+    ])
   })
   it('preserves an inline migration tag', () => {
     expect(

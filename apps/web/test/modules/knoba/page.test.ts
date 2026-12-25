@@ -48,7 +48,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function setup(tab: 'sources' | 'settings', locale: 'en' | 'de' | 'fr' = 'en') {
+async function setup(tab: 'sources' | 'reindexing' | 'models', locale: 'en' | 'de' | 'fr' = 'en') {
   get.mockResolvedValue({
     data: { readyCount: 1, unindexedCount: 0, reindexing: 0, indexingCount: 0 },
     error: null,
@@ -96,7 +96,8 @@ describe('Knoba tables', () => {
 
   it.each([
     ['sources', '/knoba/documents', true],
-    ['settings', '/knoba/models', false],
+    ['reindexing', '/knoba/models', false],
+    ['models', '/knoba/models/installs', false],
   ] as const)(
     'forwards opaque cursors and completes %s table fetches',
     async (tab, url, searchable) => {
@@ -113,7 +114,7 @@ describe('Knoba tables', () => {
         complete,
       } satisfies OvTableFetchRequest)
       await flushPromises()
-      expect(get).toHaveBeenLastCalledWith(url, {
+      expect(get).toHaveBeenCalledWith(url, {
         query: searchable
           ? { cursor: 'opaque-input-token', limit: 5, search: 'needle' }
           : { cursor: 'opaque-input-token', limit: 5 },

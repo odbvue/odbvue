@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createVuetify } from 'vuetify'
+import { VBtn, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
 import Knoba from '@/modules/knoba/pages/index.vue'
 import en from '@/modules/knoba/i18n/en.json'
 import de from '@/modules/knoba/i18n/de.json'
@@ -71,13 +73,14 @@ const tabs = defineComponent({
   emits: ['update:modelValue'],
   template: `<div><button @click="$emit('update:modelValue', 'chat')">chat-tab</button>
     <button @click="$emit('update:modelValue', 'sources')">sources-tab</button>
-    <button @click="$emit('update:modelValue', 'settings')">settings-tab</button><slot /></div>`,
+    <button @click="$emit('update:modelValue', 'reindexing')">reindexing-tab</button>
+    <button @click="$emit('update:modelValue', 'models')">models-tab</button><slot /></div>`,
 })
 const dialog = defineComponent({
   props: ['modelValue', 'content', 'title'],
   emits: ['submit', 'update:modelValue'],
   template:
-    '<div v-if="modelValue" class="dialog">{{ title }} {{ content }}<button @click="$emit(\'submit\')">confirm</button></div>',
+    '<div v-if="modelValue" class="dialog">{{ title }} {{ content }}<slot name="content" /><button @click="$emit(\'submit\')">confirm</button></div>',
 })
 const textarea = defineComponent({
   props: ['modelValue'],
@@ -105,7 +108,12 @@ async function setup(locale: keyof typeof messages = 'en') {
         VCardText: container,
         VAlert: { template: '<div role="status"><slot /></div>' },
         VTextarea: textarea,
-        VTextField: true,
+        VTextField: {
+          props: ['modelValue', 'type'],
+          emits: ['update:modelValue'],
+          template:
+            '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+        },
         VFileInput: true,
         VBtn: {
           props: ['disabled', 'loading'],
@@ -129,6 +137,19 @@ async function click(wrapper: ReturnType<typeof mount>, text: string) {
   await flushPromises()
 }
 
+async function enterReindexing(wrapper: ReturnType<typeof mount>) {
+  await click(wrapper, 'reindexing-tab')
+  const component = wrapper.findComponent(table)
+  get.mockResolvedValueOnce(response({ items: [], activeModel: 'DOC_MODEL' }))
+  component.vm.$emit('fetch', {
+    limit: 5,
+    signal: new AbortController().signal,
+    complete: vi.fn<OvTableFetchRequest['complete']>(),
+  })
+  await flushPromises()
+  return component
+}
+
 beforeEach(() => {
   vi.stubGlobal('definePage', vi.fn())
   roles.clear()
@@ -147,6 +168,90 @@ afterEach(() => {
 })
 
 describe('Knoba indexing feedback', () => {
+  it.each([
+    {
+      name: 'admin',
+      granted: ['admin'],
+      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.reindexing'], en['knoba.models']],
+    },
+    {
+      name: 'sources and settings',
+      granted: ['knowledge-sources', 'knowledge-settings'],
+      labels: [en['knoba.sources'], en['knoba.reindexing'], en['knoba.models']],
+    },
+    {
+      name: 'settings only',
+      granted: ['knowledge-settings'],
+      labels: [en['knoba.reindexing'], en['knoba.models']],
+    },
+  ])('switches authorized tabs on the first click for $name', async ({ granted, labels }) => {
+    roles.clear()
+    granted.forEach((role) => roles.add(role))
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const wrapper = mount(Knoba, {
+      global: {
+        plugins: [
+          createI18n({ legacy: false, locale: 'en', messages }),
+          createVuetify({ components: { VBtn, VTab, VTabs, VWindow, VWindowItem } }),
+        ],
+        stubs: {
+          VContainer: container,
+          VCard: container,
+          VCardTitle: container,
+          VCardSubtitle: container,
+          VCardText: container,
+          VAlert: container,
+          VTextarea: true,
+          VFileInput: true,
+          VOvTable: table,
+          VOvDialog: true,
+          ModelsTab: { template: '<div data-tab-content="models" />' },
+          ReindexingTab: { template: '<div data-tab-content="reindexing" />' },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findAll('[role="tab"]').map((item) => item.text())).toEqual(labels)
+    expect(wrapper.findAll('[role="tab"]')[0]!.attributes('aria-selected')).toBe('true')
+    const content = {
+      [en['knoba.sources']]: '.table',
+      [en['knoba.reindexing']]: '[data-tab-content="reindexing"]',
+      [en['knoba.models']]: '[data-tab-content="models"]',
+    }
+    for (const label of labels.slice(1).flatMap((next) => [next, labels[0]!])) {
+      const tab = wrapper.findAll('[role="tab"]').find((item) => item.text() === label)!
+      await tab.trigger('click')
+      await flushPromises()
+      expect(tab.attributes('aria-selected')).toBe('true')
+      for (const [contentLabel, selector] of Object.entries(content)) {
+        expect(wrapper.find(selector).exists()).toBe(label === contentLabel)
+      }
+    }
+    if (granted.includes('admin')) {
+      const tab = (label: string) =>
+        wrapper.findAll('[role="tab"]').find((item) => item.text() === label)!
+      await tab(en['knoba.sources']).trigger('click')
+      await flushPromises()
+      const file = new File(['content'], 'document.txt', { type: 'text/plain' })
+      wrapper.findComponent({ name: 'VFileInput' }).vm.$emit('update:modelValue', [file])
+      await tab(en['knoba.models']).trigger('click')
+      await tab(en['knoba.sources']).trigger('click')
+      await flushPromises()
+      await click(wrapper, en['knoba.upload'])
+      expect(post).toHaveBeenCalledWith('/knoba/documents', file, {
+        query: { fileName: 'document.txt', mimeType: 'text/plain', fileSize: 7 },
+      })
+    }
+  })
+
   it.each(['en', 'de', 'fr'] as const)(
     'shows only the applicable chat warning in %s and refreshes it after search',
     async (locale) => {
@@ -154,20 +259,30 @@ describe('Knoba indexing feedback', () => {
       const wrapper = await setup(locale)
       expect(wrapper.text()).toContain(messages[locale]['knoba.noIndexedDocuments'])
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.unindexedNotice'])
+      expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+      expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
       await wrapper.find('textarea').setValue('question')
       post.mockResolvedValueOnce(response({ items: [] }))
       get.mockResolvedValueOnce(response({ ...ready, unindexedCount: 1 }))
       await click(wrapper, messages[locale]['knoba.ask'])
       expect(wrapper.text()).toContain(messages[locale]['knoba.unindexedNotice'])
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noIndexedDocuments'])
+      expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
       expect(post).toHaveBeenCalledWith('/knoba/chat/search', { question: 'question', limit: 5 })
       get.mockResolvedValueOnce(response(ready))
       await click(wrapper, 'chat-tab')
       await click(wrapper, 'sources-tab')
       await click(wrapper, 'chat-tab')
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.unindexedNotice'])
+      expect(wrapper.find('textarea').element.value).toBe('question')
+      expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
     },
   )
+
+  it('shows no chat alert initially when all documents are indexed', async () => {
+    const wrapper = await setup()
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(0)
+  })
 
   it.each([
     ['en', 'Indexing error', 'Reindex all documents using the selected model?'],
@@ -179,8 +294,9 @@ describe('Knoba indexing feedback', () => {
     wrapper.findComponent(table).vm.$emit('action', 'knoba.documentError', [], { error: 'failure' })
     await flushPromises()
     expect(wrapper.find('.dialog').text()).toContain(errorTitle)
-    await click(wrapper, 'settings-tab')
-    await click(wrapper, messages[locale]['knoba.startReindex'])
+    const component = await enterReindexing(wrapper)
+    component.vm.$emit('action', 'knoba.startReindex', [], { modelName: 'DOC_MODEL' })
+    await flushPromises()
     expect(wrapper.findAll('.dialog').some((item) => item.text().includes(confirmation))).toBe(true)
   })
 
@@ -258,32 +374,35 @@ describe('Knoba indexing feedback', () => {
 
   it('confirms reindexing, reports success, and prevents duplicate requests', async () => {
     const wrapper = await setup()
-    await click(wrapper, 'settings-tab')
+    const component = await enterReindexing(wrapper)
     expect(wrapper.findAllComponents(table)).toHaveLength(1)
-    await click(wrapper, en['knoba.startReindex'])
+    component.vm.$emit('action', 'knoba.startReindex', [], { modelName: 'DOC_MODEL' })
+    await flushPromises()
     expect(post).not.toHaveBeenCalled()
     get.mockResolvedValueOnce(response({ ...ready, reindexing: 1 }))
     await click(wrapper, 'confirm')
     expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/reindex')
     expect(success).toHaveBeenCalledWith('knoba.reindexRequested')
     expect(wrapper.text()).toContain(en['knoba.reindexPending'])
-    expect(
-      wrapper
-        .findAll('button')
-        .find((button) => button.text() === en['knoba.startReindex'])!
-        .attributes('disabled'),
-    ).toBeDefined()
+    let actions = (component.props('options') as OvTableOptions).columns.find(
+      (column) => column.name === 'actions',
+    )!.actions!
+    expect(OvActionFormat('DOC_MODEL', actions[0]!)).toMatchObject({ hidden: true })
     expect(refetch).not.toHaveBeenCalled()
+    get.mockResolvedValueOnce(response({ items: [], activeModel: 'DOC_MODEL' }))
     get.mockResolvedValueOnce(response(ready))
-    await click(wrapper, en['knoba.refresh'])
+    component.vm.$emit('fetch', {
+      limit: 5,
+      signal: new AbortController().signal,
+      complete: vi.fn<OvTableFetchRequest['complete']>(),
+    })
+    await flushPromises()
     expect(wrapper.text()).not.toContain(en['knoba.reindexPending'])
     expect(refetch).not.toHaveBeenCalled()
-    expect(
-      wrapper
-        .findAll('button')
-        .find((button) => button.text() === en['knoba.startReindex'])!
-        .attributes('disabled'),
-    ).toBeUndefined()
+    actions = (component.props('options') as OvTableOptions).columns.find(
+      (column) => column.name === 'actions',
+    )!.actions!
+    expect(OvActionFormat('DOC_MODEL', actions[0]!)).not.toHaveProperty('hidden')
   })
 
   it('refreshes only the document table after upload', async () => {
@@ -300,40 +419,137 @@ describe('Knoba indexing feedback', () => {
     expect(get).toHaveBeenCalledTimes(1)
   })
 
+  it('preserves selected files when switching away from Sources', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'sources-tab')
+    const file = new File(['content'], 'document.txt', { type: 'text/plain' })
+    wrapper.findComponent({ name: 'VFileInput' }).vm.$emit('update:modelValue', [file])
+    await flushPromises()
+    await click(wrapper, 'models-tab')
+    await click(wrapper, 'sources-tab')
+    await click(wrapper, en['knoba.upload'])
+    expect(post).toHaveBeenCalledWith('/knoba/documents', file, {
+      query: { fileName: 'document.txt', mimeType: 'text/plain', fileSize: 7 },
+    })
+  })
+
   it('reports a rejected reindex without success or unrelated refreshes', async () => {
     const wrapper = await setup()
-    await click(wrapper, 'settings-tab')
+    const component = await enterReindexing(wrapper)
     const error = Object.assign(new Error('Conflict'), { status: 409, request: '/knoba/reindex' })
     post.mockResolvedValueOnce({ data: null, error, status: 409, headers: null })
-    await click(wrapper, en['knoba.startReindex'])
+    component.vm.$emit('action', 'knoba.startReindex', [], { modelName: 'DOC_MODEL' })
+    await flushPromises()
     await click(wrapper, 'confirm')
     expect(notify).toHaveBeenCalledWith(error)
     expect(success).not.toHaveBeenCalled()
     expect(refetch).not.toHaveBeenCalled()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(3)
   })
 
   it('marks the active model and refreshes only models and status after selection', async () => {
     const wrapper = await setup()
-    await click(wrapper, 'settings-tab')
-    const component = wrapper.findComponent(table)
-    get.mockResolvedValueOnce(response({ items: [], activeModel: 'DOC_MODEL' }))
-    component.vm.$emit('fetch', {
-      limit: 5,
-      signal: new AbortController().signal,
-      complete: vi.fn<OvTableFetchRequest['complete']>(),
-    })
-    await flushPromises()
+    const component = await enterReindexing(wrapper)
     const options = component.props('options') as OvTableOptions
     const model = options.columns.find((column) => column.name === 'modelName')!
     expect(OvFieldFormat('DOC_MODEL', model.format).text).toBe('DOC_MODEL (Active)')
     const actions = options.columns.find((column) => column.name === 'actions')!.actions!
-    expect(OvActionFormat('DOC_MODEL', actions[0]!)).toMatchObject({ hidden: true })
-    expect(OvActionFormat('OTHER_MODEL', actions[0]!)).not.toHaveProperty('hidden')
+    expect(OvActionFormat('DOC_MODEL', actions[1]!)).toMatchObject({ hidden: true })
+    expect(OvActionFormat('OTHER_MODEL', actions[1]!)).not.toHaveProperty('hidden')
     component.vm.$emit('action', 'knoba.selectModel', [], { modelName: 'OTHER_MODEL' })
     await flushPromises()
+    expect(put).not.toHaveBeenCalled()
+    await click(wrapper, 'confirm')
     expect(put).toHaveBeenCalledWith('/knoba/models/active', { modelName: 'OTHER_MODEL' })
     expect(refetch).toHaveBeenCalledOnce()
     expect(get).toHaveBeenLastCalledWith('/knoba/status')
+  })
+
+  it.each(['en', 'de', 'fr'] as const)(
+    'localizes catalog languages and installation states in %s',
+    async (locale) => {
+      const wrapper = await setup(locale)
+      await click(wrapper, 'models-tab')
+      const installations = wrapper.findComponent(table)
+      const status = (installations.props('options') as OvTableOptions).columns.find(
+        (column) => column.name === 'status',
+      )!
+      expect(OvFieldFormat('QUEUED', status.format).text).toBe(
+        messages[locale]['knoba.installQueued'],
+      )
+      expect(OvFieldFormat('FAILED', status.format).text).toBe(
+        messages[locale]['knoba.installFailed'],
+      )
+      installations.vm.$emit('action', 'knoba.installModel', [])
+      await flushPromises()
+      const catalog = wrapper.findAllComponents(table)[1]!
+      const languages = (catalog.props('options') as OvTableOptions).columns.find(
+        (column) => column.name === 'languages',
+      )!
+      expect(OvFieldFormat('ENGLISH', languages.format).text).toBe(
+        messages[locale]['knoba.english'],
+      )
+      expect(OvFieldFormat('MULTILINGUAL', languages.format).text).toBe(
+        messages[locale]['knoba.multilingual'],
+      )
+    },
+  )
+
+  it('searches the catalog with opaque paging and requests installation in the background', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'models-tab')
+    const installations = wrapper.findComponent(table)
+    installations.vm.$emit('action', 'knoba.installModel', [])
+    await flushPromises()
+    const catalog = wrapper.findAllComponents(table)[1]!
+    const page = { items: [], nextCursor: 'opaque-next' }
+    get.mockResolvedValueOnce(response(page))
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    const signal = new AbortController().signal
+    catalog.vm.$emit('fetch', { cursor: 'opaque-input', limit: 5, search: 'e5', signal, complete })
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/knoba/models/catalog', {
+      query: { cursor: 'opaque-input', limit: 5, search: 'e5' },
+      signal,
+    })
+    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
+    catalog.vm.$emit('action', 'knoba.installModel', [], {
+      id: 'multilingual-e5-small',
+      availability: 'AVAILABLE',
+    })
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'multilingual-e5-small' })
+    expect(success).toHaveBeenCalledWith('knoba.installRequested')
+    expect(refetch).toHaveBeenCalledExactlyOnceWith('first')
+    expect(wrapper.findAllComponents(table)).toHaveLength(1)
+  })
+
+  it('does not request unconfigured models and clears a custom URL on failure', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'models-tab')
+    wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
+    await flushPromises()
+    const catalog = wrapper.findAllComponents(table)[1]!
+    catalog.vm.$emit('action', 'knoba.installModel', [], {
+      id: 'missing',
+      availability: 'UNAVAILABLE',
+    })
+    await flushPromises()
+    expect(post).not.toHaveBeenCalled()
+    await click(wrapper, en['knoba.customModel'])
+    const inputs = wrapper.findAll('input')
+    await inputs[0]!.setValue('MY_MODEL')
+    await inputs[1]!.setValue('https://objectstorage.example/secret.onnx')
+    const error = Object.assign(new Error('Conflict'), { status: 409, request: '/knoba/models' })
+    post.mockResolvedValueOnce({ data: null, error, status: 409, headers: null })
+    await click(wrapper, en['knoba.installModel'])
+    expect(post).toHaveBeenCalledWith('/knoba/models', {
+      modelName: 'MY_MODEL',
+      uri: 'https://objectstorage.example/secret.onnx',
+    })
+    expect((inputs[1]!.element as HTMLInputElement).value).toBe('')
+    expect(notify).toHaveBeenCalledWith(error)
+    expect(success).not.toHaveBeenCalled()
+    expect(refetch).not.toHaveBeenCalled()
   })
 })

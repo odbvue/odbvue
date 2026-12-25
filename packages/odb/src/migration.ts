@@ -71,6 +71,11 @@ function applyQuerySchema<T extends AnyQueryBuilder>(query: T, schema: string): 
   return query
 }
 
+function emitMigrationQuery(query: AnyQueryBuilder, schema: string): string {
+  const sql = applyQuerySchema(query, schema).toSQL().trimEnd()
+  return sql.endsWith(';') ? sql : `${sql};`
+}
+
 export type MigrationOptions = {
   schema: string
   tag?: string
@@ -363,7 +368,7 @@ export class MigrationBuilder {
           odbBlock((body) => body.call(new PlsqlStatement(`${schema}.${statement.toSQL()}`))),
         ),
       )
-      sql.push(...this._upQueries.map((q) => applyQuerySchema(q, schema).toSQL()))
+      sql.push(...this._upQueries.map((q) => emitMigrationQuery(q, schema)))
       if (this._applications.length) {
         sql.push(odbOrdsSchema(schema).toSQLUp())
         sql.push(
@@ -385,7 +390,7 @@ export class MigrationBuilder {
         )
       }
       sql.push(...this._downRaw)
-      sql.push(...this._downQueries.map((q) => applyQuerySchema(q, schema).toSQL()))
+      sql.push(...this._downQueries.map((q) => emitMigrationQuery(q, schema)))
       for (const artifact of this._installs.toReversed()) {
         if (this._retainedInstalls.has(artifact)) continue
         if (isBlueGreenArtifact(artifact)) {

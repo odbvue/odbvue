@@ -6,6 +6,7 @@ import {
   aiModelCatalog,
   aiModels,
   odbAuth,
+  odbDbmsLock,
   odbDbmsLob,
   odbDbmsOutput,
   odbDbmsUtility,
@@ -22,6 +23,7 @@ import {
   odbType,
   plsqlExpr,
   settingsStore,
+  validateModelInstallRequest,
   type Package,
 } from '@odbvue/odb'
 
@@ -85,6 +87,32 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   .index('knb_jobs_ix_status', (columns) => [columns.status, columns.createdAt, columns.id])
   .index('knb_jobs_ix_parent', (columns) => [columns.parentId])
 
+const knbModelCatalog = odbTable('knb_model_catalog', (table) => ({
+  id: table.string(64).primaryKey(),
+  modelName: table.string(123).notNull(),
+  label: table.string(128).notNull(),
+  languages: table.string(128).notNull(),
+  dimensions: table.number().precision(10).notNull(),
+  sizeMb: table.number().notNull(),
+  license: table.string(64).notNull(),
+  settingId: table.string(128).notNull(),
+  entryName: table.string(255).notNull(),
+})).unique('knb_model_catalog_uq_name', (columns) => [columns.modelName])
+
+const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
+  modelName: table.string(123).primaryKey(),
+  settingId: table.string(128).notNull(),
+  entryName: table.string(255),
+  temporarySource: table.string(1).notNull(),
+  status: table.string(16).notNull(),
+  error: table.string(2000),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+  updatedAt: table.timestamp(),
+}))
+  .check('knb_model_installs_status', "status IN ('QUEUED', 'RUNNING', 'INSTALLED', 'FAILED')")
+  .check('knb_model_installs_source', "temporary_source IN ('Y', 'N')")
+  .index('knb_model_installs_queue', (columns) => [columns.status, columns.createdAt])
+
 const knbVectors = odbTable('knb_chunk_vectors', (table) => ({
   chunkId: table.guid().primaryKey(),
 }))
@@ -119,6 +147,16 @@ GRANT CREATE TABLE TO ${schema};`
 }
 
 export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba', (pkg) => {
+  const incompleteModelInstall = (model: typeof aiModelCatalog.modelName) => {
+    const installation = knbModelInstalls.as('pending_install')
+    return cond.exists(
+      odbQuery()
+        .selectFrom(installation)
+        .select(installation.modelName)
+        .where(cond.eq(installation.modelName, model))
+        .where(cond.ne(installation.status, 'INSTALLED')),
+    )
+  }
   const log = pkg.proc(
     'log_output',
     { in: { message: odbType.string(4000) }, inOut: { output: odbType.string(4000) } },
@@ -609,7 +647,19 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 cond.and([cond.lte(offset, odbDbmsLob.getLength(text)), cond.eq(finished, false)]),
                 (chunking) => {
                   chunking.set(chunk, odbDbmsLob.substr(text, chunkSize, offset))
-                  chunking.call(odbAIModels.embed(model, odbOracle.toClob(chunk), embedding))
+                  chunking.ifThen(
+                    cond.eq(model, 'MULTILINGUAL_E5_SMALL'),
+                    (e5) =>
+                      e5.call(
+                        odbAIModels.embed(
+                          model,
+                          odbOracle.toClob(plsqlExpr.concat('passage: ', chunk)),
+                          embedding,
+                        ),
+                      ),
+                    (other) =>
+                      other.call(odbAIModels.embed(model, odbOracle.toClob(chunk), embedding)),
+                  )
                   chunking.ifThen(cond.isNull(embedding), (invalid) =>
                     invalid.raiseApplicationError(
                       -20001,
@@ -1035,7 +1085,22 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .into(activeModel)
           .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
       )
-      body.call(odbAIModels.listCatalog(after, limit, items))
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(aiModelCatalog)
+          .select([
+            aiModelCatalog.modelName,
+            aiModelCatalog.algorithm,
+            aiModelCatalog.miningFunction,
+          ])
+          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
+          .where(
+            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
+          )
+          .orderBy(aiModelCatalog.modelName)
+          .paginate({ cursor: after, limit }),
+      )
     },
   )
   defineService(listModels, {
@@ -1051,11 +1116,254 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   })
 
+  const listModelCatalog = pkg.proc(
+    'list_model_catalog',
+    {
+      in: { after: odbType.json(), limit: odbType.integer(), search: odbType.string(255) },
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { after, limit, search, items }, body }) => {
+      const catalog = knbModelCatalog.as('knb_model_catalog')
+      const settings = settingsStore.as('settings')
+      const installations = knbModelInstalls.as('installation')
+      const installedModels = aiModelCatalog.as('model')
+      const running = cond.exists(
+        odbQuery()
+          .selectFrom(installations)
+          .select(installations.modelName)
+          .where(cond.eq(installations.modelName, catalog.modelName))
+          .where(
+            cond.or([
+              cond.eq(installations.status, 'QUEUED'),
+              cond.eq(installations.status, 'RUNNING'),
+            ]),
+          ),
+      )
+      const installed = cond.exists(
+        odbQuery()
+          .selectFrom(installedModels)
+          .select(installedModels.modelName)
+          .where(cond.eq(installedModels.modelName, catalog.modelName)),
+      )
+      const failed = cond.exists(
+        odbQuery()
+          .selectFrom(installations)
+          .select(installations.modelName)
+          .where(cond.eq(installations.modelName, catalog.modelName))
+          .where(cond.eq(installations.status, 'FAILED')),
+      )
+      const configured = cond.exists(
+        odbQuery()
+          .selectFrom(settings)
+          .select(settings.id)
+          .where(cond.eq(settings.id, catalog.settingId))
+          .where(cond.isNotNull(settings.value)),
+      )
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(knbModelCatalog)
+          .select([
+            knbModelCatalog.id,
+            knbModelCatalog.modelName,
+            knbModelCatalog.label,
+            knbModelCatalog.languages,
+            knbModelCatalog.dimensions,
+            knbModelCatalog.sizeMb,
+            knbModelCatalog.license,
+          ])
+          .selectAs(
+            odbOracle.caseWhen(
+              running,
+              odbLiteral('INSTALLING'),
+              odbOracle.caseWhen(
+                installed,
+                odbOracle.caseWhen(
+                  failed,
+                  odbLiteral('FAILED'),
+                  odbLiteral('INSTALLED'),
+                  'VARCHAR2',
+                ),
+                odbOracle.caseWhen(
+                  configured,
+                  odbLiteral('AVAILABLE'),
+                  odbLiteral('UNAVAILABLE'),
+                  'VARCHAR2',
+                ),
+                'VARCHAR2',
+              ),
+              'VARCHAR2',
+            ),
+            resultField('availability', 'string', { nullable: false }),
+          )
+          .where(
+            cond.or([cond.isNull(search), cond.regexpLike(knbModelCatalog.label, search, 'i')]),
+          )
+          .orderBy(knbModelCatalog.id)
+          .paginate({ cursor: after, limit }),
+      )
+    },
+  )
+  defineService(listModelCatalog, {
+    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    method: 'GET',
+    path: '/models/catalog',
+    module: 'knoba',
+    basePath: '/knoba',
+    query: {
+      cursor: listModelCatalog.parameters.after,
+      limit: listModelCatalog.parameters.limit,
+      search: listModelCatalog.parameters.search,
+    },
+    response: { items: listModelCatalog.parameters.items },
+  })
+
+  const listModelInstalls = pkg.proc(
+    'list_model_installs',
+    {
+      in: { after: odbType.json(), limit: odbType.integer() },
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { after, limit, items }, body }) => {
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(knbModelInstalls)
+          .select([
+            knbModelInstalls.modelName,
+            knbModelInstalls.status,
+            knbModelInstalls.error,
+            knbModelInstalls.updatedAt,
+          ])
+          .orderBy(knbModelInstalls.modelName)
+          .paginate({ cursor: after, limit }),
+      )
+    },
+  )
+  defineService(listModelInstalls, {
+    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    method: 'GET',
+    path: '/models/installs',
+    module: 'knoba',
+    basePath: '/knoba',
+    query: {
+      cursor: listModelInstalls.parameters.after,
+      limit: listModelInstalls.parameters.limit,
+    },
+    response: { items: listModelInstalls.parameters.items },
+  })
+
   const installModel = pkg.proc(
     'install_model',
-    { in: { modelName: odbType.string(123), uri: odbType.string(4000) } },
-    ({ params: { modelName, uri }, body }) => {
-      body.call(odbAIModels.install(modelName, uri))
+    {
+      in: {
+        catalogId: odbType.string(64),
+        modelName: odbType.string(123),
+        uri: odbType.string(2000),
+      },
+    },
+    ({ params: { catalogId, modelName, uri }, body }) => {
+      const { name, settingId, entryName, temporarySource, existingStatus, count } = body.variables(
+        {
+          name: odbType.string(123),
+          settingId: odbType.string(128),
+          entryName: odbType.string(255),
+          temporarySource: odbType.string(1),
+          existingStatus: odbType.string(16),
+          count: odbType.integer(),
+        },
+      )
+      body.ifThen(
+        cond.isNotNull(catalogId),
+        (catalog) => {
+          catalog.ifThen(cond.or([cond.isNotNull(modelName), cond.isNotNull(uri)]), (invalid) =>
+            invalid.invalid('KNOBA_MODEL_SOURCE_INVALID'),
+          )
+          catalog.block((find) => {
+            const modelCatalog = knbModelCatalog.as('catalog')
+            const sourceSettings = settingsStore.as('settings')
+            find.query(
+              odbQuery()
+                .selectFrom(modelCatalog)
+                .join(sourceSettings, cond.eq(sourceSettings.id, modelCatalog.settingId))
+                .select([modelCatalog.modelName, modelCatalog.settingId, modelCatalog.entryName])
+                .into(name, settingId, entryName)
+                .where(cond.eq(modelCatalog.id, catalogId))
+                .where(cond.isNotNull(sourceSettings.value)),
+            )
+            find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_MODEL_UNAVAILABLE'))
+          })
+          catalog.set(temporarySource, odbLiteral('N'))
+        },
+        (custom) => {
+          validateModelInstallRequest(custom, modelName, uri, 'onnx')
+          custom.set(name, odbOracle.upper(modelName))
+          custom.set(
+            settingId,
+            plsqlExpr.concat(
+              'KNOBA_INSTALL_',
+              odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
+            ),
+          )
+          custom.set(temporarySource, odbLiteral('Y'))
+        },
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(aiModelCatalog)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(aiModelCatalog.modelName, name)),
+      )
+      body.ifThen(cond.gt(count, 0), (exists) => exists.conflict('KNOBA_MODEL_ALREADY_INSTALLED'))
+      body.block((queue) => {
+        queue.block((existing) => {
+          existing.query(
+            odbQuery()
+              .selectFrom(knbModelInstalls)
+              .select(knbModelInstalls.status)
+              .into(existingStatus)
+              .where(cond.eq(knbModelInstalls.modelName, name))
+              .forUpdate(),
+          )
+          existing.when('NO_DATA_FOUND', (missing) => missing.set(existingStatus, null))
+        })
+        queue.ifThen(
+          cond.or([cond.eq(existingStatus, 'QUEUED'), cond.eq(existingStatus, 'RUNNING')]),
+          (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'),
+        )
+        queue.ifThen(
+          cond.isNull(existingStatus),
+          (first) =>
+            first.insertInto(knbModelInstalls, {
+              modelName: name,
+              settingId,
+              entryName,
+              temporarySource,
+              status: 'QUEUED',
+            }),
+          (retry) =>
+            retry.query(
+              odbQuery()
+                .updateTable(knbModelInstalls)
+                .set({
+                  settingId,
+                  entryName,
+                  temporarySource,
+                  status: 'QUEUED',
+                  error: null,
+                  updatedAt: odbOracle.utcNow(),
+                })
+                .where(cond.eq(knbModelInstalls.modelName, name)),
+            ),
+        )
+        queue.ifThen(cond.eq(temporarySource, 'Y'), (custom) =>
+          custom.call(
+            odbSettings.write(settingId, uri, odbLiteral('{"secret":"Y","type":"string"}')),
+          ),
+        )
+        queue.when('DUP_VAL_ON_INDEX', (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'))
+      })
     },
   )
   defineService(installModel, {
@@ -1064,7 +1372,141 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     path: '/models',
     module: 'knoba',
     basePath: '/knoba',
-    body: { modelName: installModel.parameters.modelName, uri: installModel.parameters.uri },
+    body: {
+      catalogId: installModel.parameters.catalogId,
+      modelName: installModel.parameters.modelName,
+      uri: installModel.parameters.uri,
+    },
+  })
+
+  pkg.proc('install_model_job', {}, ({ body }) => {
+    const { handle, lockResult, uri, meta, embedding, count } = body.variables({
+      handle: odbType.string(128),
+      lockResult: odbType.number(),
+      uri: odbSettings.types.value,
+      meta: odbSettings.types.meta,
+      embedding: odbType.clob(),
+      count: odbType.integer(),
+    })
+    body.call(
+      odbDbmsLock.allocate(
+        plsqlExpr.concat(
+          'KNOBA_MODEL_INSTALL_',
+          odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('CURRENT_SCHEMA')),
+        ),
+        handle,
+      ),
+    )
+    body.set(lockResult, odbDbmsLock.request(handle))
+    body.ifThen(cond.eq(lockResult, 1), (busy) => busy.return())
+    body.ifThen(cond.ne(lockResult, 0), (failed) =>
+      failed.raiseApplicationError(
+        -20001,
+        odbLiteral('Unable to acquire the model installation lock'),
+      ),
+    )
+    body.query(
+      odbQuery()
+        .updateTable(knbModelInstalls)
+        .set({ status: 'QUEUED', updatedAt: odbOracle.utcNow() })
+        .where(cond.eq(knbModelInstalls.status, 'RUNNING')),
+    )
+    body.commit()
+    body.forQuery(
+      'installation',
+      odbQuery()
+        .selectFrom(knbModelInstalls)
+        .select([
+          knbModelInstalls.modelName,
+          knbModelInstalls.settingId,
+          knbModelInstalls.entryName,
+          knbModelInstalls.temporarySource,
+        ])
+        .where(cond.eq(knbModelInstalls.status, 'QUEUED'))
+        .orderBy(knbModelInstalls.createdAt)
+        .orderBy(knbModelInstalls.modelName),
+      (installation, loop) => {
+        const name = installation.column('model_name')
+        const source = installation.column('setting_id')
+        const entry = installation.column('entry_name')
+        const temporary = installation.column('temporary_source')
+        loop.query(
+          odbQuery()
+            .updateTable(knbModelInstalls)
+            .set({ status: 'RUNNING', error: null, updatedAt: odbOracle.utcNow() })
+            .where(cond.eq(knbModelInstalls.modelName, name)),
+        )
+        loop.commit()
+        loop.block((work) => {
+          work.query(
+            odbQuery()
+              .selectFrom(aiModelCatalog)
+              .select(odbOracle.count())
+              .into(count)
+              .where(cond.eq(aiModelCatalog.modelName, name))
+              .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
+          )
+          work.ifThen(cond.eq(count, 0), (load) => {
+            load.call(odbSettings.read(source, uri, meta))
+            load.ifThen(
+              cond.isNull(entry),
+              (onnx) => onnx.call(odbAIModels.install(name, uri)),
+              (zip) => zip.call(odbAIModels.installZip(name, uri, entry)),
+            )
+          })
+          work.call(odbAIModels.embed(name, odbLiteral('model installation test'), embedding))
+          work.ifThen(cond.isNull(embedding), (invalid) =>
+            invalid.raiseApplicationError(
+              -20001,
+              odbLiteral('Installed model returned no embedding'),
+            ),
+          )
+          work.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
+            temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
+          )
+          work.ifThen(cond.eq(temporary, 'Y'), (custom) => custom.call(odbSettings.remove(source)))
+          work.query(
+            odbQuery()
+              .updateTable(knbModelInstalls)
+              .set({ status: 'INSTALLED', error: null, updatedAt: odbOracle.utcNow() })
+              .where(cond.eq(knbModelInstalls.modelName, name)),
+          )
+          work.commit()
+          work.whenOthers((failed) => {
+            failed.rollback()
+            failed.ifThen(cond.eq(temporary, 'Y'), (custom) =>
+              custom.call(odbSettings.remove(source)),
+            )
+            failed.query(
+              odbQuery()
+                .updateTable(knbModelInstalls)
+                .set({
+                  status: 'FAILED',
+                  error:
+                    'Installation failed. Check the model, database grants and network access.',
+                  updatedAt: odbOracle.utcNow(),
+                })
+                .where(cond.eq(knbModelInstalls.modelName, name)),
+            )
+            failed.commit()
+            failed.raiseApplicationError(-20001, odbLiteral('Model installation failed'))
+          })
+        })
+      },
+    )
+    body.set(lockResult, odbDbmsLock.release(handle))
+    body.ifThen(cond.ne(lockResult, 0), (failed) =>
+      failed.raiseApplicationError(
+        -20001,
+        odbLiteral('Unable to release the model installation lock'),
+      ),
+    )
+    body.whenOthers((failed) => {
+      failed.ifThen(cond.eq(lockResult, 0), (locked) =>
+        locked.set(lockResult, odbDbmsLock.release(handle)),
+      )
+      failed.raise()
+    })
   })
 
   const selectModel = pkg.proc(
@@ -1079,7 +1521,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .select(odbOracle.count())
           .into(count)
           .where(cond.eq(aiModelCatalog.modelName, odbOracle.upper(modelName)))
-          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
+          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
+          .where(
+            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
+          ),
       )
       body.ifThen(cond.ne(count, 1), (missing) =>
         missing.raiseApplicationError(-20001, odbLiteral('Installed ONNX model not found')),
@@ -1124,7 +1569,18 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         (invalid) => invalid.invalid('KNOBA_SEARCH_INVALID'),
       )
       body.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), model, meta))
-      body.call(odbAIModels.embed(model, question, embedding))
+      body.ifThen(
+        cond.eq(model, 'MULTILINGUAL_E5_SMALL'),
+        (e5) =>
+          e5.call(
+            odbAIModels.embed(
+              model,
+              odbOracle.toClob(plsqlExpr.concat('query: ', question)),
+              embedding,
+            ),
+          ),
+        (other) => other.call(odbAIModels.embed(model, question, embedding)),
+      )
       body.openFor(
         items,
         odbQuery()
@@ -1172,6 +1628,8 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbDocuments)
   .install(knbChunks)
   .install(knbJobs)
+  .install(knbModelCatalog)
+  .install(knbModelInstalls)
   .install(knbVectorStorage)
   .install(knobaPackage)
   .install(odbAuth.role.seed({ name: 'knowledge-chat', description: 'Ask and discover knowledge' }))
@@ -1202,7 +1660,47 @@ export const migration = defineMigration('00000000000004_knoba', {
         value: 'DOC_MODEL',
         meta: { label: 'Knoba active embedding model', type: 'string' },
       },
+      {
+        id: 'KNOBA_MODEL_MINILM_L12_URL',
+        value: '',
+        meta: { label: 'Knoba MiniLM L12 model archive URL', type: 'string', secret: 'Y' },
+      },
+      {
+        id: 'KNOBA_MODEL_E5_SMALL_URL',
+        value: '',
+        meta: {
+          label: 'Knoba multilingual E5 small model archive URL',
+          type: 'string',
+          secret: 'Y',
+        },
+      },
     ),
+  )
+  .upQuery(
+    odbQuery().insertInto(knbModelCatalog).values({
+      id: 'all-minilm-l12-v2',
+      modelName: 'ALL_MINILM_L12_V2',
+      label: 'all-MiniLM-L12-v2',
+      languages: 'ENGLISH',
+      dimensions: 384,
+      sizeMb: 116.92,
+      license: 'Apache-2.0',
+      settingId: 'KNOBA_MODEL_MINILM_L12_URL',
+      entryName: 'all_MiniLM_L12_v2.onnx',
+    }),
+  )
+  .upQuery(
+    odbQuery().insertInto(knbModelCatalog).values({
+      id: 'multilingual-e5-small',
+      modelName: 'MULTILINGUAL_E5_SMALL',
+      label: 'multilingual-e5-small',
+      languages: 'MULTILINGUAL',
+      dimensions: 384,
+      sizeMb: 76.8,
+      license: 'MIT',
+      settingId: 'KNOBA_MODEL_E5_SMALL_URL',
+      entryName: 'multilingual_e5_small.onnx',
+    }),
   )
   .install(
     odbScheduler.seed({
@@ -1212,8 +1710,17 @@ export const migration = defineMigration('00000000000004_knoba', {
       description: 'Process queued Knoba document indexing jobs',
     }),
   )
+  .install(
+    odbScheduler.seed({
+      name: 'KNOBA_MODEL_INSTALL_JOB',
+      action: 'pck_knoba.install_model_job',
+      schedule: 'FREQ=MINUTELY;INTERVAL=1',
+      description: 'Install queued Knoba embedding models',
+    }),
+  )
   .upCall(odbScheduler.captureOutput(odbOracle.null()))
   .upCall(odbScheduler.enable(odbLiteral('KNOBA_INDEXING_JOB')))
+  .upCall(odbScheduler.enable(odbLiteral('KNOBA_MODEL_INSTALL_JOB')))
   .upQuery(
     odbQuery()
       .insertInto(knbJobs)

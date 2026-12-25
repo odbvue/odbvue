@@ -29,4 +29,14 @@ export const odbDbmsCloud = {
   getResponseText(response: PlsqlRenderable): PlsqlExpression<'CLOB'> {
     return new PlsqlExpression('CLOB', `DBMS_CLOUD.GET_RESPONSE_TEXT(${renderPlsql(response)})`)
   },
+
+  getObject(uri: PlsqlRenderable, endOffset: number): PlsqlExpression<'BLOB'> {
+    if (!Number.isSafeInteger(endOffset) || endOffset < 1) {
+      throw new Error('DBMS_CLOUD object limit must be a positive safe integer.')
+    }
+    return new PlsqlExpression(
+      'BLOB',
+      `DBMS_CLOUD.GET_OBJECT(credential_name => NULL, object_uri => ${renderPlsql(uri)}, startoffset => 0, endoffset => ${endOffset})`,
+    )
+  },
 }

@@ -2,7 +2,7 @@
 
 **Knoba** is an Oracle-native knowledge base module for OdbVue. Users can upload and organize documents, search their contents through AI-powered chat, and manage local AI models and indexing jobs.
 
-I'd keep the first version focused on three tabs:
+The first version has four tabs:
 
 **Knoba**
 
@@ -16,9 +16,13 @@ Sources
 
 Manage content
 
-Settings
+Reindexing
 
-Models & indexing
+Select a model and rebuild the index
+
+Models
+
+Install embedding models
 
 ## **1. Chat —&#x20;**`knowledge-chat`
 
@@ -50,7 +54,7 @@ _Important: local ONNX embedding and retrieval are already proven, but local LLM
 
 I'd distinguish **file storage** from **knowledge indexing**: a document may be uploaded successfully even when its indexing is pending or has failed.
 
-## **3. Settings —&#x20;**`knowledge-settings`
+## **3. Models and Reindexing —&#x20;**`knowledge-settings`
 
 | Story | Feature                                               | Priority |
 | ----- | ----------------------------------------------------- | -------- |
@@ -59,12 +63,12 @@ I'd distinguish **file storage** from **knowledge indexing**: a document may be 
 | T3    | Select the active embedding model                     | MVP      |
 | T4    | Configure chunk size, overlap and retrieval limits    | MVP      |
 | T5    | Start a background reindexing job                     | MVP      |
-| T6    | View job progress, status, failures and history       | MVP      |
+| T6    | View detailed job history in administration           | MVP      |
 | T7    | Configure local generation models when supported      | Later    |
 | T8    | Compare embedding models and retrieval quality        | Later    |
 | T9    | Configure indexing schedules and maintenance          | Later    |
 
-**Reindexing must be asynchronous.** The UI submits a job, receives its identifier, and shows progress. Changing the embedding model should flag the existing index as needing rebuilding rather than silently mixing incompatible embeddings.
+**Reindexing must be asynchronous.** The UI requests a job and shows whether reindexing is scheduled or running. Changing the embedding model queues a rebuild rather than silently mixing incompatible embeddings.
 
 ## **4. Roles and access control**
 
@@ -74,7 +78,7 @@ Your three roles are a good starting point.
 | -------------------- | -------------------------------------------------------------------- |
 | `knowledge-chat`     | Chat tab, search, view permitted source references                   |
 | `knowledge-sources`  | Sources tab, upload, download, delete, retry indexing                |
-| `knowledge-settings` | Settings tab, manage models, configure indexing, initiate reindexing |
+| `knowledge-settings` | Models and Reindexing tabs, manage models and initiate reindexing |
 
 Each tab should appear only when the user has its corresponding role. **Backend endpoints must enforce the same permissions**, independently of the UI.
 
@@ -187,14 +191,36 @@ Also at the end some Sandbox capability page would be nice.
 
 ## Current operation and limitations
 
-- The Knoba migration applies direct `EXECUTE` grants on `DBMS_CLOUD`, `DBMS_VECTOR` and
-  `DBMS_VECTOR_CHAIN`, plus `CREATE MINING MODEL` and `CREATE TABLE`, before
-  installing the model and Knoba packages. The migration account must be able
-  to grant these privileges. Fresh installations also receive them at bootstrap.
-- Install an embedding-compatible ONNX model from an HTTPS Oracle Object
-  Storage `.onnx` URL in Settings, then select it. Oracle needs network access
-  to the object; the current installer uses no database credential, so the URL
-  must itself permit access. Treat pre-authenticated URLs as secrets.
+- Bootstrap grants execute on `APEX_ZIP` and `SYS.DBMS_LOCK` for model
+  installation, in addition to the direct `DBMS_CLOUD`, `DBMS_VECTOR` and
+  `DBMS_VECTOR_CHAIN` grants and `CREATE MINING MODEL` and `CREATE TABLE`.
+  The migration account must be able to grant these privileges. The database
+  must provide the `APEX_ZIP.GET_DIR_ENTRIES` API and the
+  `DBMS_VECTOR.LOAD_ONNX_MODEL` BLOB overload.
+- The Models tab offers Oracle's prebuilt MiniLM-L12 and multilingual-E5-small
+  embedding models. Configure `KNOBA_MODEL_MINILM_L12_URL` and
+  `KNOBA_MODEL_E5_SMALL_URL` as secret settings with the corresponding ZIP
+  object URLs from [Oracle's model catalog](https://docs.oracle.com/en/database/oracle/oracle-database/26/vecse/import-pretrained-models-onnx-format-vector-generation-database.html).
+  They are unavailable until configured. The installer uses the configured
+  URL without a database credential, so the database must have network access
+  and the URL must itself permit access. Pre-authenticated URLs are secrets;
+  never put them in migration source, logs, or issue reports. Configure the
+  settings Vault master key in production; the local fallback is for development
+  only. Model licenses and sizes describe the upstream models; artifact
+  checksums have not been independently verified.
+- Advanced installation accepts an Oracle-compatible HTTPS Oracle Object
+  Storage `.onnx` URL. Its URL is encrypted temporarily and removed after
+  success or failure; interrupted work retains it until the next recovery run.
+  Model requests are queued and processed asynchronously by the
+  `KNOBA_MODEL_INSTALL_JOB` scheduler job, normally within a minute. Refresh
+  the installation table manually for status. A session-scoped lock prevents
+  overlapping workers across commits, duplicate requests are rejected, and
+  interrupted work is recovered. Catalog ZIP downloads and extracted model
+  entries are limited to 512 MiB each. Model loading is followed by a test
+  embedding, but deployment-specific installation and inference remain unverified.
+  A model left in Oracle after a failed test is excluded from selection; an
+  administrator must remove the failed model before retrying its installation.
+  Multilingual E5 uses the model's `passage:` and `query:` input prefixes.
 - Selecting a model queues a reindex. The scheduler processes one queued job
   per minute. A REINDEX job stays running until its child document jobs finish;
   child failures make the batch fail, and an empty batch completes immediately.
@@ -208,8 +234,9 @@ Also at the end some Sandbox capability page would be nice.
   the worker lock. The next worker recovers interrupted running jobs and cancels
   any legacy duplicate reindex requests, retaining one batch and its child jobs.
 - Chat shows a single warning when documents are not searchable. Sources shows
-  document status and failure details, with manual table refresh. Settings
-  identifies the active model and allows confirmed background reindexing.
+  document status and failure details, with manual table refresh. Reindexing
+  identifies the active model and provides confirmed model-selection and
+  background-reindex actions on the model rows.
   Status is loaded on tab entry and after relevant actions, without polling.
 - Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
