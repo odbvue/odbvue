@@ -70,6 +70,7 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   id: table.guid().primaryKey(),
   parentId: table.guid(),
   documentId: table.guid(),
+  modelName: table.string(128),
   jobType: table.string(16).notNull(),
   status: table.string(16).notNull().default('QUEUED'),
   progress: table.number().precision(5).notNull().default(0),
@@ -87,6 +88,12 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   .check('knb_jobs_chk_progress', 'progress BETWEEN 0 AND 100')
   .index('knb_jobs_ix_status', (columns) => [columns.status, columns.createdAt, columns.id])
   .index('knb_jobs_ix_parent', (columns) => [columns.parentId])
+  .index('knb_jobs_ix_model_reindex', (columns) => [
+    columns.modelName,
+    columns.jobType,
+    columns.createdAt,
+    columns.id,
+  ])
 
 const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   modelName: table.string(123).primaryKey(),
@@ -1064,7 +1071,13 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       body.ifThen(cond.gt(active, 0), (busy) => busy.conflict('KNOBA_REINDEX_ACTIVE'))
       body.set(id, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
       body.set(count, 1)
-      body.insertInto(knbJobs, { id, jobType: 'REINDEX', status: 'QUEUED', progress: 0 })
+      body.insertInto(knbJobs, {
+        id,
+        modelName: model,
+        jobType: 'REINDEX',
+        status: 'QUEUED',
+        progress: 0,
+      })
     },
   )
   defineService(reindex, {
@@ -1090,20 +1103,97 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .into(activeModel)
           .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
       )
+      const models = aiModelCatalog.as('m')
+      const installs = knbModelInstalls.as('i')
+      const jobs = knbJobs.as('j')
+      const newer = knbJobs.as('newer')
+      const name = odbOracle.caseWhen(
+        cond.isNotNull(models.modelName),
+        models.modelName,
+        installs.modelName,
+        'VARCHAR2',
+      )
+      const rows = odbTable('model_rows', (table) => ({
+        modelName: table.string(128).primaryKey(),
+        status: table.string(32).notNull(),
+        error: table.string(2000),
+      }))
+      const modelStatus = odbOracle.caseWhen(
+        cond.eq(installs.status, 'QUEUED'),
+        odbLiteral('INSTALL_QUEUED'),
+        odbOracle.caseWhen(
+          cond.eq(installs.status, 'RUNNING'),
+          odbLiteral('INSTALL_RUNNING'),
+          odbOracle.caseWhen(
+            cond.or([cond.eq(installs.status, 'FAILED'), cond.isNull(models.modelName)]),
+            odbLiteral('INSTALL_FAILED'),
+            odbOracle.caseWhen(
+              cond.eq(jobs.status, 'QUEUED'),
+              odbLiteral('REINDEX_QUEUED'),
+              odbOracle.caseWhen(
+                cond.eq(jobs.status, 'RUNNING'),
+                odbLiteral('REINDEX_RUNNING'),
+                odbOracle.caseWhen(
+                  cond.eq(jobs.status, 'COMPLETE'),
+                  odbLiteral('REINDEX_COMPLETE'),
+                  odbOracle.caseWhen(
+                    cond.or([cond.eq(jobs.status, 'FAILED'), cond.eq(jobs.status, 'CANCELLED')]),
+                    odbLiteral('REINDEX_FAILED'),
+                    odbLiteral('INSTALLED'),
+                    'VARCHAR2',
+                  ),
+                  'VARCHAR2',
+                ),
+                'VARCHAR2',
+              ),
+              'VARCHAR2',
+            ),
+            'VARCHAR2',
+          ),
+          'VARCHAR2',
+        ),
+        'VARCHAR2',
+      )
+      const source = odbQuery()
+        .selectFrom(models)
+        .fullJoin(
+          installs,
+          cond.and([
+            cond.eq(models.modelName, installs.modelName),
+            cond.eq(models.algorithm, 'ONNX'),
+          ]),
+        )
+        .leftJoin(jobs, cond.and([cond.eq(jobs.modelName, name), cond.eq(jobs.jobType, 'REINDEX')]))
+        .leftJoin(
+          newer,
+          cond.and([
+            cond.eq(newer.modelName, jobs.modelName),
+            cond.eq(newer.jobType, 'REINDEX'),
+            cond.or([
+              cond.gt(newer.createdAt, jobs.createdAt),
+              cond.and([cond.eq(newer.createdAt, jobs.createdAt), cond.gt(newer.id, jobs.id)]),
+            ]),
+          ]),
+        )
+        .selectAs(name, resultField('modelName', 'string', { nullable: false }))
+        .selectAs(modelStatus, resultField('status', 'string', { nullable: false }))
+        .selectAs(
+          odbOracle.caseWhen(
+            cond.and([cond.isNotNull(installs.status), cond.ne(installs.status, 'INSTALLED')]),
+            installs.error,
+            jobs.error,
+            'VARCHAR2',
+          ),
+          resultField('error', 'string'),
+        )
+        .where(cond.or([cond.isNull(models.modelName), cond.eq(models.algorithm, 'ONNX')]))
+        .where(cond.isNull(newer.id))
       body.openFor(
         items,
         odbQuery()
-          .selectFrom(aiModelCatalog)
-          .select([
-            aiModelCatalog.modelName,
-            aiModelCatalog.algorithm,
-            aiModelCatalog.miningFunction,
-          ])
-          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
-          .where(
-            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
-          )
-          .orderBy(aiModelCatalog.modelName)
+          .selectFromSubquery(rows, source)
+          .select([rows.modelName, rows.status, rows.error])
+          .orderBy(rows.modelName)
           .paginate({ cursor: after, limit }),
       )
     },
@@ -1516,7 +1606,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
 
   const selectModel = pkg.proc(
     'select_model',
-    { in: { modelName: odbType.string(123) }, out: { jobId: odbType.guid() } },
+    {
+      in: { modelName: odbType.string(128) },
+      out: { jobId: odbType.guid() },
+    },
     ({ params: { modelName, jobId }, body }) => {
       const { count } = body.variables({ count: odbType.integer() })
       body.call(reindex.invoke(jobId, count))
@@ -1533,6 +1626,12 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       )
       body.ifThen(cond.ne(count, 1), (missing) =>
         missing.raiseApplicationError(-20001, odbLiteral('Installed ONNX model not found')),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(knbJobs)
+          .set({ modelName: odbOracle.upper(modelName) })
+          .where(cond.eq(knbJobs.id, jobId)),
       )
       body.call(
         odbSettings.updateValue(odbLiteral('KNOBA_ACTIVE_MODEL'), odbOracle.upper(modelName)),

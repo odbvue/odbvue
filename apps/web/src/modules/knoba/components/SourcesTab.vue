@@ -1,23 +1,17 @@
 <template>
   <template v-if="active">
-    <v-card>
-      <v-card-text>
-        <v-file-input
-          v-model="files"
-          :label="t('knoba.uploadDocuments')"
-          multiple
-          prepend-icon="$mdiUpload"
-          show-size
-        />
-        <v-btn color="primary" :loading="uploading" :disabled="!files?.length" @click="upload">
-          {{ t('knoba.upload') }}
-        </v-btn>
-      </v-card-text>
-    </v-card>
+    <v-file-upload
+      v-model="files"
+      :title="t('knoba.uploadDocuments')"
+      density="compact"
+      multiple
+      show-size
+      :disabled="uploading"
+      @update:model-value="upload"
+    />
     <v-ov-table
       ref="documentsTable"
       class="mt-4"
-      title="knoba.documents"
       :options="documentTableOptions"
       @fetch="fetchDocuments"
       @action="documentAction"
@@ -43,7 +37,7 @@ defineProps<{ active: boolean }>()
 const { t } = useI18n()
 const http = useHttp()
 const ui = useUi()
-const files = ref<File[] | null>(null)
+const files = ref<File[]>([])
 const uploading = ref(false)
 const documentsTable = useTemplateRef('documentsTable')
 const showDocumentError = ref(false)
@@ -112,25 +106,28 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
   }
 }
 
-async function upload() {
-  if (!files.value?.length) return
+async function upload(selectedFiles: File[]) {
+  if (uploading.value || !selectedFiles.length) return
   uploading.value = true
   let uploaded = false
-  for (const file of files.value) {
-    const result = await ui.action('knoba.upload', async () => {
-      const response = await http.post('/knoba/documents', file, {
-        query: {
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          fileSize: file.size,
-        },
+  try {
+    for (const file of selectedFiles) {
+      const result = await ui.action('knoba.upload', async () => {
+        const response = await http.post('/knoba/documents', file, {
+          query: {
+            fileName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            fileSize: file.size,
+          },
+        })
+        if (response.error) throw response.error
       })
-      if (response.error) throw response.error
-    })
-    if (result.ok) uploaded = true
+      if (result.ok) uploaded = true
+    }
+  } finally {
+    uploading.value = false
+    files.value = []
   }
-  uploading.value = false
-  files.value = null
   if (uploaded) await documentsTable.value?.fetch('first')
 }
 </script>

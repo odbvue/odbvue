@@ -2031,8 +2031,8 @@ export interface components {
         };
         KnobaListModelsItemsItem: {
             modelName: string;
-            algorithm?: string | null;
-            miningFunction?: string | null;
+            status: string;
+            error?: string | null;
         };
         KnobaListModelsResponse: {
             items: components["schemas"]["KnobaListModelsItemsItem"][];

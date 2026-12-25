@@ -42,7 +42,7 @@ type OrderByClause = {
 }
 
 type JoinClause = {
-  keyword: 'JOIN' | 'LEFT JOIN'
+  keyword: 'JOIN' | 'LEFT JOIN' | 'FULL OUTER JOIN'
   table: string | NamedRef
   on: ExpressionNode
 }
@@ -206,6 +206,14 @@ export class SelectQueryBuilder<
     on: ((eb: ExpressionBuilder) => ExpressionNode) | SqlPredicate,
   ): SelectQueryBuilder<TTable | TJoin, TResult, THasSelection> {
     this.addJoin('LEFT JOIN', table, on)
+    return this as SelectQueryBuilder<TTable | TJoin, TResult, THasSelection>
+  }
+
+  fullJoin<TJoin extends Table<any>>(
+    table: TJoin,
+    on: ((eb: ExpressionBuilder) => ExpressionNode) | SqlPredicate,
+  ): SelectQueryBuilder<TTable | TJoin, TResult, THasSelection> {
+    this.addJoin('FULL OUTER JOIN', table, on)
     return this as SelectQueryBuilder<TTable | TJoin, TResult, THasSelection>
   }
 

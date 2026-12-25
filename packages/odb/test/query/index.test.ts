@@ -11,6 +11,20 @@ import {
 } from '../../src/schema/table.js'
 
 describe('odbQuery', () => {
+  it('renders typed full outer joins with schema qualification', () => {
+    const models = odbTable('models', (t) => ({ modelName: t.string().primaryKey() })).as('m')
+    const installs = odbTable('installs', (t) => ({ modelName: t.string().primaryKey() })).as('i')
+    const query = odbQuery()
+      .selectFrom(models)
+      .resolveSchema('APP')
+      .fullJoin(installs, cond.eq(models.modelName, installs.modelName))
+      .select([models.modelName, installs.modelName])
+    expect(query.toSQL()).toBe(
+      'SELECT m.model_name, i.model_name FROM APP.models m FULL OUTER JOIN APP.installs i ON m.model_name = i.model_name',
+    )
+    expect(query.compile().sql).toBe(query.toSQL())
+  })
+
   it('renders aliased updates with correlated existence checks and preserves update bindings', () => {
     const documents = odbTable('documents', (t) => ({
       id: t.guid().primaryKey(),

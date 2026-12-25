@@ -48,7 +48,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function setup(tab: 'sources' | 'reindexing' | 'models', locale: 'en' | 'de' | 'fr' = 'en') {
+async function setup(tab: 'sources' | 'models', locale: 'en' | 'de' | 'fr' = 'en') {
   get.mockResolvedValue({
     data: { readyCount: 1, unindexedCount: 0, reindexing: 0, indexingCount: 0 },
     error: null,
@@ -96,8 +96,7 @@ describe('Knoba tables', () => {
 
   it.each([
     ['sources', '/knoba/documents', true],
-    ['reindexing', '/knoba/models', false],
-    ['models', '/knoba/models/installs', false],
+    ['models', '/knoba/models', false],
   ] as const)(
     'forwards opaque cursors and completes %s table fetches',
     async (tab, url, searchable) => {

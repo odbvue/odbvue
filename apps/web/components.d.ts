@@ -17,7 +17,6 @@ declare module 'vue' {
     EmailsTable: typeof import('./src/modules/admin/components/EmailsTable.vue')['default']
     JsonNodeView: typeof import('./src/components/data/JsonNodeView.vue')['default']
     ModelsTab: typeof import('./src/modules/knoba/components/ModelsTab.vue')['default']
-    ReindexingTab: typeof import('./src/modules/knoba/components/ReindexingTab.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SourcesTab: typeof import('./src/modules/knoba/components/SourcesTab.vue')['default']

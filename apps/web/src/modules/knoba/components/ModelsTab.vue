@@ -1,10 +1,9 @@
 <template>
   <v-ov-table
-    ref="installsTable"
-    title="knoba.installations"
-    :options="installOptions"
-    @fetch="fetchInstalls"
-    @action="installAction"
+    ref="modelsTable"
+    :options="modelOptions"
+    @fetch="fetchModels"
+    @action="modelAction"
   />
   <v-ov-dialog v-model="showCatalog" :title="t('knoba.modelCatalog')" closeable scrollable>
     <template #content>
@@ -38,10 +37,13 @@
     </template>
   </v-ov-dialog>
   <v-ov-dialog
-    v-model="showError"
-    :title="t('knoba.modelInstallError')"
-    :content="installationError"
-    closeable
+    v-model="confirmReindex"
+    :title="t('knoba.startReindex')"
+    :content="t('knoba.confirmReindex', { model: selectedModel })"
+    :actions="['knoba.cancel', 'knoba.startReindex']"
+    action-cancel="knoba.cancel"
+    action-submit="knoba.startReindex"
+    @submit="reindex"
   />
 </template>
 
@@ -53,17 +55,32 @@ import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
+const props = defineProps<{
+  status?: components['schemas']['KnobaReadStatusResponse']
+  statusLoading: boolean
+}>()
+const emit = defineEmits<{ refreshStatus: [] }>()
 const { t } = useI18n()
 const http = useHttp()
 const ui = useUi()
-const installsTable = useTemplateRef('installsTable')
+const modelsTable = useTemplateRef('modelsTable')
 const showCatalog = ref(false)
 const showCustom = ref(false)
-const showError = ref(false)
-const installationError = ref('')
 const newModelName = ref('')
 const modelUri = ref('')
 const installing = ref(false)
+const activeModel = ref<string | null>(null)
+const selectedModel = ref('')
+const confirmReindex = ref(false)
+const working = ref(false)
+const busy = computed(
+  () =>
+    working.value ||
+    props.statusLoading ||
+    !props.status ||
+    !!props.status.reindexing ||
+    props.status.indexingCount > 0,
+)
 
 watch(showCatalog, (open) => {
   if (!open) {
@@ -72,30 +89,51 @@ watch(showCatalog, (open) => {
   }
 })
 
-const installOptions = computed<OvTableOptions>(() => ({
+const modelOptions = computed<OvTableOptions>(() => ({
   key: 'modelName',
   canRefresh: true,
   actions: [{ name: 'knoba.installModel', format: { text: 'knoba.installModel' } }],
   columns: [
-    { name: 'modelName', label: 'knoba.modelName' },
+    {
+      name: 'modelName',
+      label: 'knoba.modelName',
+      format: activeModel.value
+        ? {
+            rules: { type: 'equals', params: activeModel.value },
+            text: `${activeModel.value} (${t('knoba.activeModel')})`,
+          }
+        : undefined,
+    },
     {
       name: 'status',
       label: 'knoba.status',
       format: [
-        { rules: { type: 'equals', params: 'QUEUED' }, text: t('knoba.installQueued') },
-        { rules: { type: 'equals', params: 'RUNNING' }, text: t('knoba.installRunning') },
+        { rules: { type: 'equals', params: 'INSTALL_QUEUED' }, text: t('knoba.installQueued') },
+        { rules: { type: 'equals', params: 'INSTALL_RUNNING' }, text: t('knoba.installRunning') },
         { rules: { type: 'equals', params: 'INSTALLED' }, text: t('knoba.installComplete') },
-        { rules: { type: 'equals', params: 'FAILED' }, text: t('knoba.installFailed') },
+        { rules: { type: 'equals', params: 'INSTALL_FAILED' }, text: t('knoba.installFailed') },
+        { rules: { type: 'equals', params: 'REINDEX_QUEUED' }, text: t('knoba.reindexQueued') },
+        { rules: { type: 'equals', params: 'REINDEX_RUNNING' }, text: t('knoba.reindexRunning') },
+        { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, text: t('knoba.reindexComplete') },
+        { rules: { type: 'equals', params: 'REINDEX_FAILED' }, text: t('knoba.reindexFailed') },
       ],
+    },
+    { name: 'error', label: 'knoba.errorDetails' },
+    {
+      name: 'actions',
       actions: [
         {
-          name: 'knoba.modelInstallError',
-          title: 'knoba.modelInstallError',
-          key: 'error',
-          format: [
-            { rules: { type: 'required', params: true }, icon: '$mdiAlertCircleOutline' },
-            { hidden: true },
-          ],
+          name: 'knoba.startReindex',
+          title: 'knoba.startReindex',
+          key: 'status',
+          format: busy.value
+            ? [{ hidden: true }]
+            : [
+                { rules: { type: 'equals', params: 'INSTALLED' }, icon: '$mdiRefresh' },
+                { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, icon: '$mdiRefresh' },
+                { rules: { type: 'equals', params: 'REINDEX_FAILED' }, icon: '$mdiRefresh' },
+                { hidden: true },
+              ],
         },
       ],
     },
@@ -143,17 +181,19 @@ const catalogOptions = computed<OvTableOptions>(() => ({
   ],
 }))
 
-async function fetchInstalls({ cursor, limit, signal, complete }: OvTableFetchRequest) {
+async function fetchModels({ cursor, limit, signal, complete }: OvTableFetchRequest) {
   const result = await ui.action('knoba.models', async () => {
-    const { data, error } = await http.get<components['schemas']['KnobaListModelInstallsResponse']>(
-      '/knoba/models/installs',
+    const { data, error } = await http.get<components['schemas']['KnobaListModelsResponse']>(
+      '/knoba/models',
       { query: { cursor, limit }, signal },
     )
     if (signal.aborted) return
     if (error || !data) throw error ?? new Error('knoba.modelsError')
     return data
   })
+  if (result.ok && result.data) activeModel.value = result.data.activeModel
   complete(result.ok ? result.data : undefined)
+  if (!signal.aborted) emit('refreshStatus')
 }
 
 async function fetchCatalog({ cursor, limit, search, signal, complete }: OvTableFetchRequest) {
@@ -169,17 +209,44 @@ async function fetchCatalog({ cursor, limit, search, signal, complete }: OvTable
   complete(result.ok ? result.data : undefined)
 }
 
-function installAction(action: string, _rows: unknown, row?: unknown) {
-  if (action === 'knoba.installModel') showCatalog.value = true
+function modelAction(action: string, _rows: unknown, row?: unknown) {
+  if (action === 'knoba.installModel') {
+    showCatalog.value = true
+    return
+  }
+  if (action !== 'knoba.startReindex' || busy.value) return
   if (
-    action === 'knoba.modelInstallError' &&
     row &&
     typeof row === 'object' &&
-    'error' in row &&
-    typeof row.error === 'string'
+    'modelName' in row &&
+    typeof row.modelName === 'string' &&
+    'status' in row &&
+    (row.status === 'INSTALLED' ||
+      row.status === 'REINDEX_COMPLETE' ||
+      row.status === 'REINDEX_FAILED')
   ) {
-    installationError.value = row.error
-    showError.value = true
+    selectedModel.value = row.modelName
+    confirmReindex.value = true
+  } else {
+    ui.error('knoba.modelSelectError')
+  }
+}
+
+async function reindex() {
+  if (busy.value) return
+  working.value = true
+  try {
+    const result = await ui.action('knoba.reindex', async () => {
+      const { error } = await http.put('/knoba/models/active', { modelName: selectedModel.value })
+      if (error) throw error
+    })
+    if (result.ok) {
+      ui.success('knoba.reindexRequested')
+      emit('refreshStatus')
+      await modelsTable.value?.fetch()
+    }
+  } finally {
+    working.value = false
   }
 }
 
@@ -195,7 +262,7 @@ async function requestInstall(body: { catalogId: string } | { modelName: string;
   if (result.ok) {
     showCatalog.value = false
     ui.success('knoba.installRequested')
-    await installsTable.value?.fetch('first')
+    await modelsTable.value?.fetch('first')
   }
 }
 

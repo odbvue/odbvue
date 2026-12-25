@@ -31,6 +31,8 @@ runtime that must remain available to earlier migrations.
 ## Typed schema and query builder
 
 Return an object from `odbTable()` to expose typed columns. The same definition infers selected rows, required inserts, nullable values, defaults, and updates.
+Use `.fullJoin(table, condition)` when a result must include unmatched rows from
+both typed tables.
 
 ```ts
 import { odbQuery, odbTable } from '@odbvue/odb'

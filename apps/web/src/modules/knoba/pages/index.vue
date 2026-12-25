@@ -4,7 +4,6 @@
     <v-tabs v-model="tab" show-arrows>
       <v-tab v-if="canChat" value="chat">{{ t('knoba.chat') }}</v-tab>
       <v-tab v-if="canSources" value="sources">{{ t('knoba.sources') }}</v-tab>
-      <v-tab v-if="canSettings" value="reindexing">{{ t('knoba.reindexing') }}</v-tab>
       <v-tab v-if="canSettings" value="models">{{ t('knoba.models') }}</v-tab>
     </v-tabs>
 
@@ -17,16 +16,13 @@
         <SourcesTab :active="tab === 'sources'" />
       </v-window-item>
 
-      <v-window-item v-if="canSettings" value="reindexing">
-        <ReindexingTab
-          v-if="tab === 'reindexing'"
+      <v-window-item v-if="canSettings" value="models">
+        <ModelsTab
+          v-if="tab === 'models'"
           :status="indexingStatus"
           :status-loading="statusLoading"
           @refresh-status="loadStatus"
         />
-      </v-window-item>
-      <v-window-item v-if="canSettings" value="models">
-        <ModelsTab v-if="tab === 'models'" />
       </v-window-item>
     </v-window>
   </v-container>
@@ -41,7 +37,6 @@ import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import ChatTab from '../components/ChatTab.vue'
 import ModelsTab from '../components/ModelsTab.vue'
-import ReindexingTab from '../components/ReindexingTab.vue'
 import SourcesTab from '../components/SourcesTab.vue'
 
 definePage({
@@ -82,7 +77,7 @@ watch(
         : canSources.value
           ? 'sources'
           : canSettings.value
-            ? 'reindexing'
+            ? 'models'
             : undefined
     }
   },
@@ -107,10 +102,9 @@ async function loadStatus() {
 watch(
   tab,
   (value) => {
-    if (value === 'chat' || value === 'reindexing') {
+    if (value === 'chat' || value === 'models') {
       indexingStatus.value = undefined
-      if (value === 'chat') void loadStatus()
-      else statusRequest++
+      void loadStatus()
     }
   },
   { immediate: true },
