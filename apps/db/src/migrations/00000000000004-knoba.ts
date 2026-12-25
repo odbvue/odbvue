@@ -10,6 +10,7 @@ import {
   odbDbmsLob,
   odbDbmsOutput,
   odbDbmsUtility,
+  odbDbmsVector,
   odbEnv,
   odbJson,
   odbLiteral,
@@ -1331,17 +1332,17 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               running,
               odbLiteral('INSTALLING'),
               odbOracle.caseWhen(
-                installed,
+                failed,
+                odbLiteral('FAILED'),
                 odbOracle.caseWhen(
-                  failed,
-                  odbLiteral('FAILED'),
+                  installed,
                   odbLiteral('INSTALLED'),
-                  'VARCHAR2',
-                ),
-                odbOracle.caseWhen(
-                  configured,
-                  odbLiteral('AVAILABLE'),
-                  odbLiteral('UNAVAILABLE'),
+                  odbOracle.caseWhen(
+                    configured,
+                    odbLiteral('AVAILABLE'),
+                    odbLiteral('UNAVAILABLE'),
+                    'VARCHAR2',
+                  ),
                   'VARCHAR2',
                 ),
                 'VARCHAR2',
@@ -1462,14 +1463,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           custom.set(temporarySource, odbLiteral('Y'))
         },
       )
-      body.query(
-        odbQuery()
-          .selectFrom(aiModelCatalog)
-          .select(odbOracle.count())
-          .into(count)
-          .where(cond.eq(aiModelCatalog.modelName, name)),
-      )
-      body.ifThen(cond.gt(count, 0), (exists) => exists.conflict('KNOBA_MODEL_ALREADY_INSTALLED'))
       body.block((queue) => {
         queue.block((existing) => {
           existing.query(
@@ -1486,6 +1479,31 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           cond.or([cond.eq(existingStatus, 'QUEUED'), cond.eq(existingStatus, 'RUNNING')]),
           (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'),
         )
+        queue.query(
+          odbQuery()
+            .selectFrom(aiModelCatalog)
+            .select(odbOracle.count())
+            .into(count)
+            .where(cond.eq(aiModelCatalog.modelName, name)),
+        )
+        queue.ifThen(cond.gt(count, 0), (exists) => {
+          exists.query(
+            odbQuery()
+              .selectFrom(aiModelCatalog)
+              .select(odbOracle.count())
+              .into(count)
+              .where(cond.eq(aiModelCatalog.modelName, name))
+              .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
+          )
+          exists.ifThen(
+            cond.or([
+              cond.isNull(existingStatus),
+              cond.ne(existingStatus, 'FAILED'),
+              cond.eq(count, 0),
+            ]),
+            (conflict) => conflict.conflict('KNOBA_MODEL_ALREADY_INSTALLED'),
+          )
+        })
         queue.ifThen(
           cond.isNull(existingStatus),
           (first) =>
@@ -1547,6 +1565,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       output,
       failureCount,
       count,
+      createdModel,
     } = body.variables({
       handle: odbType.string(128),
       lockResult: odbType.number(),
@@ -1560,6 +1579,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       output: odbType.string(4000),
       failureCount: odbType.integer(),
       count: odbType.integer(),
+      createdModel: odbType.boolean(),
     })
     body.set(lockHeld, false)
     body.set(failureCount, 0)
@@ -1620,6 +1640,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         loop.set(embedding, null)
         loop.set(embeddingArray, null)
         loop.set(actualDimensions, null)
+        loop.set(createdModel, false)
         loop.set(error, installationError)
         loop.query(
           odbQuery()
@@ -1644,6 +1665,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               (onnx) => onnx.call(odbAIModels.install(name, uri)),
               (zip) => zip.call(odbAIModels.installZip(name, uri, entry)),
             )
+            load.set(createdModel, true)
           })
           work.set(error, odbLiteral('Installed model could not generate a test embedding.'))
           work.call(odbAIModels.embed(name, odbLiteral('model installation test'), embedding))
@@ -1696,6 +1718,34 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
             )
             failed.set(embedding, null)
+            failed.ifThen(cond.eq(createdModel, true), (owned) =>
+              owned.block((cleanup) => {
+                cleanup.query(
+                  odbQuery()
+                    .selectFrom(aiModelCatalog)
+                    .select(odbOracle.count())
+                    .into(count)
+                    .where(cond.eq(aiModelCatalog.modelName, name))
+                    .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
+                )
+                cleanup.ifThen(cond.gt(count, 0), (present) =>
+                  present.call(odbDbmsVector.dropModel(name)),
+                )
+                cleanup.whenOthers((removeFailed) =>
+                  removeFailed.set(
+                    error,
+                    odbOracle.substr(
+                      plsqlExpr.concat(
+                        error,
+                        ' Database model cleanup failed; retry will revalidate the retained model.',
+                      ),
+                      1,
+                      2000,
+                    ),
+                  ),
+                )
+              }),
+            )
             failed.ifThen(cond.eq(temporary, 'Y'), (custom) =>
               custom.call(odbSettings.remove(source)),
             )

@@ -1,7 +1,13 @@
 import { PlsqlStatement, renderPlsql, type PlsqlRenderable } from '../../schema/attribute.js'
 
-/** Typed model-loading operations provided by DBMS_VECTOR. */
+/** Typed model-loading and removal operations provided by DBMS_VECTOR. */
 export const odbDbmsVector = {
+  dropModel(modelName: PlsqlRenderable): PlsqlStatement {
+    return new PlsqlStatement(
+      `DBMS_VECTOR.DROP_ONNX_MODEL(model_name => ${renderPlsql(modelName)}, force => FALSE)`,
+    )
+  },
+
   loadModel(modelName: PlsqlRenderable, model: PlsqlRenderable): PlsqlStatement {
     return new PlsqlStatement(
       `DBMS_VECTOR.LOAD_ONNX_MODEL(model_name => ${renderPlsql(modelName)}, model_data => ${renderPlsql(model)})`,

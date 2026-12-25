@@ -1414,6 +1414,62 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).not.toContain('SQLERRM')
   })
 
+  it('removes only models successfully loaded by the failing attempt and records cleanup failures', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_model_job IS')
+    const worker = sql.slice(start, sql.indexOf('END install_model_job;', start))
+    const loading = worker.slice(
+      worker.indexOf('IF l_count = 0 THEN'),
+      worker.indexOf('pck_ai_models.embed('),
+    )
+    expect(worker).toContain('l_created_model := FALSE')
+    expect(loading).toContain('pck_ai_models.install_model(')
+    expect(loading).toContain('pck_ai_models.install_zip(')
+    expect(loading.indexOf('l_created_model := TRUE')).toBeGreaterThan(
+      loading.indexOf('pck_ai_models.install_zip('),
+    )
+    const failure = worker.slice(worker.indexOf('WHEN OTHERS THEN'), worker.indexOf('END LOOP;'))
+    expect(failure).toContain('IF l_created_model = TRUE THEN')
+    expect(failure).toContain(
+      "FROM user_mining_models WHERE model_name = installation.model_name AND algorithm = 'ONNX'",
+    )
+    expect(failure).toContain(
+      'DBMS_VECTOR.DROP_ONNX_MODEL(model_name => installation.model_name, force => FALSE)',
+    )
+    expect(failure).toContain(
+      'Database model cleanup failed; retry will revalidate the retained model.',
+    )
+    expect(failure.indexOf('DBMS_VECTOR.DROP_ONNX_MODEL')).toBeLessThan(
+      failure.indexOf("SET status = 'FAILED'"),
+    )
+    expect(failure).not.toMatch(/RAISE|RETURN;/)
+  })
+
+  it('allows retained ONNX models only for failed retries and keeps failed catalog entries retryable', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const body = sql.indexOf('PACKAGE BODY')
+    const start = sql.indexOf('PROCEDURE install_model(', body)
+    const install = sql.slice(start, sql.indexOf('END install_model;', start))
+    expect(install.indexOf('FOR UPDATE')).toBeLessThan(
+      install.indexOf('KNOBA_MODEL_ALREADY_INSTALLED'),
+    )
+    expect(install).toContain(
+      "FROM user_mining_models WHERE model_name = l_name AND algorithm = 'ONNX'",
+    )
+    expect(install).toContain(
+      "IF (l_existing_status IS NULL OR l_existing_status != 'FAILED' OR l_count = 0) THEN",
+    )
+    expect(install).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
+    expect(install).not.toContain('DROP_ONNX_MODEL')
+    const catalogStart = sql.indexOf('PROCEDURE list_model_catalog(', body)
+    const catalog = sql.slice(catalogStart, sql.indexOf('END list_model_catalog;', catalogStart))
+    expect(catalog).toMatch(
+      /installation.status = 'FAILED'\) THEN 'FAILED' ELSE CASE WHEN EXISTS .* THEN 'INSTALLED'/,
+    )
+  })
+
   it('bounds ZIP downloads and extracts only the named ONNX entry through typed Oracle APIs', async () => {
     const bootstrap = (await migrations['00000000000000-bootstrap']()).schema.toSQLUp()
     expect(bootstrap).toContain('GRANT EXECUTE ON APEX_ZIP TO ODBVUE')

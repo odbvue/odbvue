@@ -115,6 +115,23 @@ the worker requires a non-empty embedding array and compares its actual
 dimensions with the Knoba catalog entry. Custom models without catalog
 metadata still require a valid, non-empty embedding.
 
+On failure, Knoba drops an ONNX model only if the loader returned successfully
+in that attempt, confirming that the attempt created it. Removal is not forced.
+Models that existed before the attempt, or were left behind by an interrupted
+or failed loader, are retained because ownership cannot be established safely.
+A model-removal error is appended to the installation error; the row remains
+`FAILED` and other queued installs continue.
+
+Retry accepts an existing ONNX model only for a `FAILED` installation row.
+It loads from the submitted source when the model is absent; otherwise it
+revalidates the retained model without replacing it or using the new source.
+To replace a retained model, an administrator must remove it explicitly before
+retrying. Untracked, successfully installed, and non-ONNX name collisions
+remain conflicts. Failed models stay unavailable for selection until validation
+succeeds, and their catalog entries remain marked `FAILED` even after cleanup.
+Custom retries must resubmit their URI because temporary source settings are
+removed on success and failure.
+
 An individual model failure commits its `FAILED` status, cleans up its temporary
 embedding and custom source setting, and allows later queued models to run in
 the same invocation. Installation errors and job output use bounded, sanitized
@@ -123,8 +140,8 @@ The worker retains at most the last 4,000 bytes of failure output for the run;
 each installation's status and error remain available separately.
 If any model failed, the worker releases the lock before raising an aggregate
 error so Scheduler records the run as failed without undoing completed installs.
-Infrastructure failures, including failure-status persistence or cleanup errors,
-still propagate immediately.
+Infrastructure failures, including failure-status persistence or temporary
+resource cleanup errors, still propagate immediately.
 
 ## Admin dashboard statistics
 
