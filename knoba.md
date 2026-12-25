@@ -252,6 +252,9 @@ Also at the end some Sandbox capability page would be nice.
   identifies the active model and provides confirmed model-selection and
   background-reindex actions on the model rows.
   Status is loaded on tab entry and after relevant actions, without polling.
+  Starting a chat search clears previous passages. Failed searches keep the
+  question for retry and report an error without showing stale passages or a
+  misleading no-results notice.
 - Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
   failed document/job state, and let subsequent jobs run before failing the

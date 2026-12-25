@@ -282,6 +282,64 @@ describe('Knoba indexing feedback', () => {
   })
 
   it.each([
+    ['en', 'response'],
+    ['de', 'missing-data'],
+    ['fr', 'rejection'],
+  ] as const)(
+    'clears previous chat results while searching and after %s %s failures',
+    async (locale, failure) => {
+      const wrapper = await setup(locale)
+      const previous: components['schemas']['KnobaChatSearchItemsItem'] = {
+        id: 'previous',
+        documentId: 'document',
+        chunkIndex: 0,
+        content: 'Previous search passage',
+        fileName: 'previous.txt',
+        mimeType: 'text/plain',
+      }
+      post.mockResolvedValueOnce(response({ items: [previous] }))
+      await wrapper.find('textarea').setValue('first question')
+      await click(wrapper, messages[locale]['knoba.ask'])
+      expect(wrapper.text()).toContain(previous.content)
+
+      const pending = Promise.withResolvers<HttpResponse<never>>()
+      post.mockReturnValueOnce(pending.promise)
+      await wrapper.find('textarea').setValue('second question')
+      await click(wrapper, messages[locale]['knoba.ask'])
+      expect(wrapper.text()).not.toContain(previous.content)
+      expect(wrapper.text()).not.toContain(previous.fileName)
+      expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
+      const error = Object.assign(new Error('Search failed'), {
+        status: 500,
+        request: '/knoba/chat/search',
+      })
+      if (failure === 'rejection') {
+        pending.reject(error)
+      } else {
+        pending.resolve({
+          data: null,
+          error: failure === 'response' ? error : null,
+          status: failure === 'response' ? 500 : 200,
+          headers: null,
+        })
+      }
+      await flushPromises()
+      expect(notify).toHaveBeenCalledOnce()
+      expect(wrapper.text()).not.toContain(previous.content)
+      expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
+      expect(wrapper.find('textarea').element.value).toBe('second question')
+
+      post.mockResolvedValueOnce(
+        response({ items: [{ ...previous, id: 'current', content: 'Current search passage' }] }),
+      )
+      await click(wrapper, messages[locale]['knoba.ask'])
+      expect(wrapper.text()).toContain('Current search passage')
+      expect(wrapper.text()).not.toContain(previous.content)
+      expect(notify).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
     ['en', 'Indexing error', 'Make DOC_MODEL the active model and reindex all documents?'],
     [
       'de',

@@ -54,6 +54,7 @@ const chatWarning = computed(() =>
 
 async function search() {
   if (!question.value.trim()) return
+  results.value = []
   searched.value = false
   searching.value = true
   await ui.action('knoba.chat', async () => {
