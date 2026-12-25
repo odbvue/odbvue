@@ -230,14 +230,19 @@ Also at the end some Sandbox capability page would be nice.
   administrator must remove the failed model before retrying its installation.
   Both multilingual E5 models use metadata-defined `passage:` and `query:`
   input prefixes.
-- Selecting a model queues a reindex. The scheduler processes one queued job
-  per minute. A REINDEX job stays running until its child document jobs finish;
+- Selecting a model queues a reindex. The scheduler starts every minute and
+  processes queued jobs until the queue is empty or the `KNOBA_INDEX_BUDGET_SECONDS`
+  setting is reached (default 55 seconds; integer from 1 to 86400). The budget
+  is checked between jobs, so a single long job may exceed it. Remaining work
+  resumes on a later scheduler run. A REINDEX job stays running until its child
+  document jobs finish;
   child failures make the batch fail, and an empty batch completes immediately.
   Existing queued document jobs join the batch instead of being duplicated.
   Only documents with queued batch jobs are marked queued.
 - The active-model row is a global transaction lock acquired before choosing
-  work. Overlapping workers skip execution; reindex/model-change requests report
-  a conflict while a document is executing or another batch is active. There is
+  each job and released on its commit. Overlapping workers skip execution;
+  reindex/model-change requests report a conflict while a document is executing
+  or another batch is active. There is
   only one active reindex batch and one executing document job globally, including
   uploads. Job/document start states are published autonomously without releasing
   the worker lock. The next worker recovers interrupted running jobs and cancels
@@ -249,8 +254,9 @@ Also at the end some Sandbox capability page would be nice.
   Status is loaded on tab entry and after relevant actions, without polling.
 - Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
-  failed document/job state, and then fail the Scheduler run, so admin Jobs history
-  shows both failure status and captured output. Document contents are not logged.
+  failed document/job state, and let subsequent jobs run before failing the
+  Scheduler run, so admin Jobs history shows both failure status and captured
+  output. Document contents are not logged.
   Migration `00000000000004_knoba` creates batch/output storage and the worker,
   and enables future Scheduler output capture for schema-owned database jobs.
   These changes are part of the fresh-schema baseline; no separate upgrade

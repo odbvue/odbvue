@@ -445,6 +445,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       output,
       passagePrefix,
       queryPrefix,
+      budgetSeconds,
+      deadline,
+      foundWork,
+      failures,
     } = body.variables({
       owner: odbType.guid(),
       storage: odbType.guid(),
@@ -471,327 +475,393 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       output: odbType.string(4000),
       passagePrefix: odbType.string(64),
       queryPrefix: odbType.string(64),
+      budgetSeconds: odbType.number(),
+      deadline: odbType.timestamp(),
+      foundWork: odbType.boolean(),
+      failures: odbType.integer(),
     })
-    body.block((lock) => {
-      const busy = lock.exception('indexing_busy', -54)
-      lock.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
-          .into(model)
-          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL'))
-          .forUpdate({ nowait: true }),
-      )
-      lock.when(busy, (skipped) => {
-        skipped.call(
-          odbDbmsOutput.putLine(
-            odbLiteral('Skipped: another indexing operation holds the global lock.'),
-          ),
-        )
-        skipped.return()
-      })
-    })
-    body.call(recover.invoke())
-    body.forQuery(
-      'j',
+    body.query(
       odbQuery()
-        .selectFrom(knbJobs)
-        .select([knbJobs.id, knbJobs.documentId, knbJobs.jobType, knbJobs.output])
-        .where(cond.eq(knbJobs.status, 'QUEUED'))
-        .orderBy(knbJobs.createdAt)
-        .orderBy(knbJobs.id),
-      (job, loop) => {
-        const jobId = job.column('id')
-        const documentId = job.column('document_id')
-        loop.call(start.invoke(jobId, documentId))
-        loop.set(output, job.column('output'))
-        loop.call(log.invoke(plsqlExpr.concat(odbLiteral('Started job '), jobId), output))
-        loop.savepoint('index_start')
-        loop.block((work) => {
-          work.ifThen(
-            cond.eq(job.column('job_type'), 'REINDEX'),
-            (reindex) => {
-              const documents = knbDocuments.as('d')
-              const pending = knbJobs.as('q')
-              reindex.query(
-                odbQuery()
-                  .insertInto(knbJobs)
-                  .fromSelect(
-                    ['id', 'parentId', 'documentId', 'jobType', 'status', 'progress'],
+        .selectFrom(settingsStore)
+        .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
+        .into(budgetSeconds)
+        .where(cond.eq(settingsStore.id, 'KNOBA_INDEX_BUDGET_SECONDS')),
+    )
+    body.ifThen(
+      cond.or([
+        cond.isNull(budgetSeconds),
+        cond.lt(budgetSeconds, 1),
+        cond.gt(budgetSeconds, 86400),
+        cond.ne(budgetSeconds, odbOracle.trunc(budgetSeconds)),
+      ]),
+      (invalid) =>
+        invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba indexing time budget')),
+    )
+    body.set(
+      deadline,
+      plsqlExpr.add(odbOracle.utcNow(), plsqlExpr.interval(budgetSeconds, 'SECOND')),
+    )
+    body.set(foundWork, true).set(failures, 0)
+    body.while(
+      cond.and([cond.eq(foundWork, true), cond.lt(odbOracle.utcNow(), deadline)]),
+      (worker) => {
+        worker.block((lock) => {
+          const busy = lock.exception('indexing_busy', -54)
+          lock.query(
+            odbQuery()
+              .selectFrom(settingsStore)
+              .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+              .into(model)
+              .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL'))
+              .forUpdate({ nowait: true }),
+          )
+          lock.when(busy, (skipped) => {
+            skipped.call(
+              odbDbmsOutput.putLine(
+                odbLiteral('Skipped: another indexing operation holds the global lock.'),
+              ),
+            )
+            skipped.ifThen(cond.gt(failures, 0), (failed) =>
+              failed.raiseApplicationError(
+                -20001,
+                odbLiteral('One or more Knoba indexing jobs failed'),
+              ),
+            )
+            skipped.return()
+          })
+        })
+        worker.call(recover.invoke())
+        worker.set(foundWork, false)
+        worker.forQuery(
+          'j',
+          odbQuery()
+            .selectFrom(knbJobs)
+            .select([knbJobs.id, knbJobs.documentId, knbJobs.jobType, knbJobs.output])
+            .where(cond.eq(knbJobs.status, 'QUEUED'))
+            .orderBy(knbJobs.createdAt)
+            .orderBy(knbJobs.id)
+            .limit(1),
+          (job, loop) => {
+            const jobId = job.column('id')
+            const documentId = job.column('document_id')
+            loop
+              .set(foundWork, true)
+              .set(error, null)
+              .set(content, null)
+              .set(meta, null)
+              .set(text, null)
+              .set(embedding, null)
+            loop.call(start.invoke(jobId, documentId))
+            loop.set(output, job.column('output'))
+            loop.call(log.invoke(plsqlExpr.concat(odbLiteral('Started job '), jobId), output))
+            loop.savepoint('index_start')
+            loop.block((work) => {
+              work.ifThen(
+                cond.eq(job.column('job_type'), 'REINDEX'),
+                (reindex) => {
+                  const documents = knbDocuments.as('d')
+                  const pending = knbJobs.as('q')
+                  reindex.query(
                     odbQuery()
-                      .selectFrom(documents)
-                      .leftJoin(
-                        pending,
-                        cond.and([
-                          cond.eq(pending.documentId, documents.id),
-                          cond.or([
-                            cond.eq(pending.status, 'QUEUED'),
-                            cond.eq(pending.status, 'RUNNING'),
-                          ]),
-                        ]),
-                      )
-                      .select([
-                        odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
-                        jobId,
-                        documents.id,
-                        odbLiteral('INDEX'),
-                        odbLiteral('QUEUED'),
-                        odbLiteral(0),
-                      ])
-                      .where(cond.ne(documents.status, 'DELETED'))
-                      .where(cond.isNull(pending.id)),
-                  ),
-              )
-              const children = knbJobs.as('child')
-              reindex.query(
-                odbQuery()
-                  .updateTable(children)
-                  .set({ parentId: jobId })
-                  .where(cond.eq(children.jobType, 'INDEX'))
-                  .where(cond.eq(children.status, 'QUEUED'))
-                  .where(
-                    cond.exists(
-                      odbQuery()
-                        .selectFrom(documents)
-                        .select(documents.id)
-                        .where(cond.eq(documents.id, children.documentId))
-                        .where(cond.ne(documents.status, 'DELETED')),
-                    ),
-                  ),
-              )
-              reindex.query(
-                odbQuery()
-                  .updateTable(documents)
-                  .set({ status: 'QUEUED', error: null, updatedAt: odbOracle.utcNow() })
-                  .where(cond.ne(documents.status, 'DELETED'))
-                  .where(
-                    cond.exists(
-                      odbQuery()
-                        .selectFrom(children)
-                        .select(children.id)
-                        .where(cond.eq(children.documentId, documents.id))
-                        .where(cond.eq(children.parentId, jobId))
-                        .where(cond.eq(children.status, 'QUEUED')),
-                    ),
-                  ),
-              )
-              reindex.call(
-                log.invoke(
-                  odbLiteral('Reindex batch expanded; waiting for document jobs.'),
-                  output,
-                ),
-              )
-            },
-            (indexing) => {
-              indexing.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
-              indexing.query(
-                odbQuery()
-                  .selectFrom(knbDocuments)
-                  .select([knbDocuments.ownerId, knbDocuments.storageId])
-                  .into(owner, storage)
-                  .where(cond.eq(knbDocuments.id, documentId))
-                  .where(cond.ne(knbDocuments.status, 'DELETED'))
-                  .forUpdate(),
-              )
-              indexing.call(
-                log.invoke(plsqlExpr.concat(odbLiteral('Embedding model: '), model), output),
-              )
-              for (const [id, target] of [
-                ['KNOBA_CHUNK_SIZE', chunkSize],
-                ['KNOBA_CHUNK_OVERLAP', overlap],
-              ] as const) {
-                indexing.query(
-                  odbQuery()
-                    .selectFrom(settingsStore)
-                    .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 10, 1)))
-                    .into(target)
-                    .where(cond.eq(settingsStore.id, id)),
-                )
-              }
-              indexing.ifThen(
-                cond.or([
-                  cond.isNull(model),
-                  cond.isNull(chunkSize),
-                  cond.isNull(overlap),
-                  cond.lt(chunkSize, 1),
-                  cond.gt(chunkSize, 4000),
-                  cond.lt(overlap, 0),
-                  cond.gte(overlap, chunkSize),
-                ]),
-                (invalid) =>
-                  invalid.raiseApplicationError(
-                    -20001,
-                    odbLiteral('Invalid Knoba indexing configuration'),
-                  ),
-              )
-              indexing.call(odbStorage.read(owner, storage, name, mimeType, size, content, meta))
-              indexing.call(log.invoke(odbLiteral('Source loaded; extracting UTF-8 text.'), output))
-              indexing.ifThen(cond.ne(odbOracle.lower(mimeType), 'text/plain'), (invalid) =>
-                invalid.raiseApplicationError(
-                  -20001,
-                  odbLiteral('Only UTF-8 plain text documents are supported for indexing'),
-                ),
-              )
-              indexing.call(odbDbmsLob.createTemporary(text, true))
-              indexing.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
-              indexing.call(
-                odbDbmsLob.convertToClob(
-                  text,
-                  content,
-                  odbDbmsLob.LOBMAXSIZE,
-                  destOffset,
-                  srcOffset,
-                  odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
-                  langContext,
-                  warning,
-                ),
-              )
-              indexing.ifThen(
-                cond.or([cond.ne(warning, 0), cond.eq(odbDbmsLob.getLength(text), 0)]),
-                (invalid) =>
-                  invalid.raiseApplicationError(
-                    -20001,
-                    odbLiteral('Document is empty or not valid UTF-8'),
-                  ),
-              )
-              indexing.query(
-                odbQuery().deleteFrom(knbChunks).where(cond.eq(knbChunks.documentId, documentId)),
-              )
-              indexing.call(
-                log.invoke(odbLiteral('Generating document chunks and embeddings.'), output),
-              )
-              indexing.set(offset, 1).set(index, 0).set(finished, false)
-              indexing.while(
-                cond.and([cond.lte(offset, odbDbmsLob.getLength(text)), cond.eq(finished, false)]),
-                (chunking) => {
-                  chunking.set(chunk, odbDbmsLob.substr(text, chunkSize, offset))
-                  chunking.call(
-                    odbAIModels.embed(
-                      model,
-                      odbOracle.toClob(plsqlExpr.concat(passagePrefix, chunk)),
-                      embedding,
-                    ),
+                      .insertInto(knbJobs)
+                      .fromSelect(
+                        ['id', 'parentId', 'documentId', 'jobType', 'status', 'progress'],
+                        odbQuery()
+                          .selectFrom(documents)
+                          .leftJoin(
+                            pending,
+                            cond.and([
+                              cond.eq(pending.documentId, documents.id),
+                              cond.or([
+                                cond.eq(pending.status, 'QUEUED'),
+                                cond.eq(pending.status, 'RUNNING'),
+                              ]),
+                            ]),
+                          )
+                          .select([
+                            odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
+                            jobId,
+                            documents.id,
+                            odbLiteral('INDEX'),
+                            odbLiteral('QUEUED'),
+                            odbLiteral(0),
+                          ])
+                          .where(cond.ne(documents.status, 'DELETED'))
+                          .where(cond.isNull(pending.id)),
+                      ),
                   )
-                  chunking.ifThen(cond.isNull(embedding), (invalid) =>
-                    invalid.raiseApplicationError(
-                      -20001,
-                      odbLiteral('Model returned an empty embedding'),
-                    ),
-                  )
-                  chunking.set(chunkId, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
-                  chunking.insertInto(knbChunks, {
-                    id: chunkId,
-                    documentId,
-                    chunkIndex: index,
-                    content: chunk,
-                    modelName: model,
-                  })
-                  chunking.query(
+                  const children = knbJobs.as('child')
+                  reindex.query(
                     odbQuery()
-                      .insertInto('knb_chunk_vectors')
-                      .values({
-                        chunk_id: chunkId,
-                        embedding: plsqlExpr.call('VECTOR', 'TO_VECTOR', embedding),
-                      }),
-                  )
-                  chunking.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporary) =>
-                    temporary.call(odbDbmsLob.freeTemporary(embedding)),
-                  )
-                  chunking.set(index, plsqlExpr.add(index, 1))
-                  chunking.ifThen(
-                    cond.gt(
-                      plsqlExpr.add(offset, odbOracle.length(chunk)),
-                      odbDbmsLob.getLength(text),
-                    ),
-                    (last) => last.set(finished, true),
-                    (more) =>
-                      more.set(
-                        offset,
-                        plsqlExpr.add(
-                          offset,
-                          plsqlExpr.call(
-                            'NUMBER',
-                            'GREATEST',
-                            plsqlExpr.subtract(odbOracle.length(chunk), overlap),
-                            odbLiteral(1),
-                          ),
+                      .updateTable(children)
+                      .set({ parentId: jobId })
+                      .where(cond.eq(children.jobType, 'INDEX'))
+                      .where(cond.eq(children.status, 'QUEUED'))
+                      .where(
+                        cond.exists(
+                          odbQuery()
+                            .selectFrom(documents)
+                            .select(documents.id)
+                            .where(cond.eq(documents.id, children.documentId))
+                            .where(cond.ne(documents.status, 'DELETED')),
                         ),
                       ),
                   )
+                  reindex.query(
+                    odbQuery()
+                      .updateTable(documents)
+                      .set({ status: 'QUEUED', error: null, updatedAt: odbOracle.utcNow() })
+                      .where(cond.ne(documents.status, 'DELETED'))
+                      .where(
+                        cond.exists(
+                          odbQuery()
+                            .selectFrom(children)
+                            .select(children.id)
+                            .where(cond.eq(children.documentId, documents.id))
+                            .where(cond.eq(children.parentId, jobId))
+                            .where(cond.eq(children.status, 'QUEUED')),
+                        ),
+                      ),
+                  )
+                  reindex.call(
+                    log.invoke(
+                      odbLiteral('Reindex batch expanded; waiting for document jobs.'),
+                      output,
+                    ),
+                  )
+                },
+                (indexing) => {
+                  indexing.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
+                  indexing.query(
+                    odbQuery()
+                      .selectFrom(knbDocuments)
+                      .select([knbDocuments.ownerId, knbDocuments.storageId])
+                      .into(owner, storage)
+                      .where(cond.eq(knbDocuments.id, documentId))
+                      .where(cond.ne(knbDocuments.status, 'DELETED'))
+                      .forUpdate(),
+                  )
+                  indexing.call(
+                    log.invoke(plsqlExpr.concat(odbLiteral('Embedding model: '), model), output),
+                  )
+                  for (const [id, target] of [
+                    ['KNOBA_CHUNK_SIZE', chunkSize],
+                    ['KNOBA_CHUNK_OVERLAP', overlap],
+                  ] as const) {
+                    indexing.query(
+                      odbQuery()
+                        .selectFrom(settingsStore)
+                        .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 10, 1)))
+                        .into(target)
+                        .where(cond.eq(settingsStore.id, id)),
+                    )
+                  }
+                  indexing.ifThen(
+                    cond.or([
+                      cond.isNull(model),
+                      cond.isNull(chunkSize),
+                      cond.isNull(overlap),
+                      cond.lt(chunkSize, 1),
+                      cond.gt(chunkSize, 4000),
+                      cond.lt(overlap, 0),
+                      cond.gte(overlap, chunkSize),
+                    ]),
+                    (invalid) =>
+                      invalid.raiseApplicationError(
+                        -20001,
+                        odbLiteral('Invalid Knoba indexing configuration'),
+                      ),
+                  )
+                  indexing.call(
+                    odbStorage.read(owner, storage, name, mimeType, size, content, meta),
+                  )
+                  indexing.call(
+                    log.invoke(odbLiteral('Source loaded; extracting UTF-8 text.'), output),
+                  )
+                  indexing.ifThen(cond.ne(odbOracle.lower(mimeType), 'text/plain'), (invalid) =>
+                    invalid.raiseApplicationError(
+                      -20001,
+                      odbLiteral('Only UTF-8 plain text documents are supported for indexing'),
+                    ),
+                  )
+                  indexing.call(odbDbmsLob.createTemporary(text, true))
+                  indexing.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
+                  indexing.call(
+                    odbDbmsLob.convertToClob(
+                      text,
+                      content,
+                      odbDbmsLob.LOBMAXSIZE,
+                      destOffset,
+                      srcOffset,
+                      odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
+                      langContext,
+                      warning,
+                    ),
+                  )
+                  indexing.ifThen(
+                    cond.or([cond.ne(warning, 0), cond.eq(odbDbmsLob.getLength(text), 0)]),
+                    (invalid) =>
+                      invalid.raiseApplicationError(
+                        -20001,
+                        odbLiteral('Document is empty or not valid UTF-8'),
+                      ),
+                  )
+                  indexing.query(
+                    odbQuery()
+                      .deleteFrom(knbChunks)
+                      .where(cond.eq(knbChunks.documentId, documentId)),
+                  )
+                  indexing.call(
+                    log.invoke(odbLiteral('Generating document chunks and embeddings.'), output),
+                  )
+                  indexing.set(offset, 1).set(index, 0).set(finished, false)
+                  indexing.while(
+                    cond.and([
+                      cond.lte(offset, odbDbmsLob.getLength(text)),
+                      cond.eq(finished, false),
+                    ]),
+                    (chunking) => {
+                      chunking.set(chunk, odbDbmsLob.substr(text, chunkSize, offset))
+                      chunking.call(
+                        odbAIModels.embed(
+                          model,
+                          odbOracle.toClob(plsqlExpr.concat(passagePrefix, chunk)),
+                          embedding,
+                        ),
+                      )
+                      chunking.ifThen(cond.isNull(embedding), (invalid) =>
+                        invalid.raiseApplicationError(
+                          -20001,
+                          odbLiteral('Model returned an empty embedding'),
+                        ),
+                      )
+                      chunking.set(
+                        chunkId,
+                        odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
+                      )
+                      chunking.insertInto(knbChunks, {
+                        id: chunkId,
+                        documentId,
+                        chunkIndex: index,
+                        content: chunk,
+                        modelName: model,
+                      })
+                      chunking.query(
+                        odbQuery()
+                          .insertInto('knb_chunk_vectors')
+                          .values({
+                            chunk_id: chunkId,
+                            embedding: plsqlExpr.call('VECTOR', 'TO_VECTOR', embedding),
+                          }),
+                      )
+                      chunking.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporary) =>
+                        temporary.call(odbDbmsLob.freeTemporary(embedding)),
+                      )
+                      chunking.set(index, plsqlExpr.add(index, 1))
+                      chunking.ifThen(
+                        cond.gt(
+                          plsqlExpr.add(offset, odbOracle.length(chunk)),
+                          odbDbmsLob.getLength(text),
+                        ),
+                        (last) => last.set(finished, true),
+                        (more) =>
+                          more.set(
+                            offset,
+                            plsqlExpr.add(
+                              offset,
+                              plsqlExpr.call(
+                                'NUMBER',
+                                'GREATEST',
+                                plsqlExpr.subtract(odbOracle.length(chunk), overlap),
+                                odbLiteral(1),
+                              ),
+                            ),
+                          ),
+                      )
+                    },
+                  )
+                  indexing.query(
+                    odbQuery()
+                      .updateTable(knbDocuments)
+                      .set({
+                        status: 'READY',
+                        modelName: model,
+                        error: null,
+                        updatedAt: odbOracle.utcNow(),
+                      })
+                      .where(cond.eq(knbDocuments.id, documentId)),
+                  )
+                  indexing.call(odbDbmsLob.freeTemporary(text))
+                  indexing.call(
+                    log.invoke(plsqlExpr.concat(odbLiteral('Indexed chunks: '), index), output),
+                  )
                 },
               )
-              indexing.query(
+              work.query(
                 odbQuery()
-                  .updateTable(knbDocuments)
-                  .set({
-                    status: 'READY',
-                    modelName: model,
-                    error: null,
-                    updatedAt: odbOracle.utcNow(),
-                  })
-                  .where(cond.eq(knbDocuments.id, documentId)),
+                  .updateTable(knbJobs)
+                  .set({ status: 'COMPLETE', progress: 100, completedAt: odbOracle.utcNow() })
+                  .where(cond.eq(knbJobs.jobType, 'INDEX'))
+                  .where(cond.eq(knbJobs.id, jobId)),
               )
-              indexing.call(odbDbmsLob.freeTemporary(text))
-              indexing.call(
-                log.invoke(plsqlExpr.concat(odbLiteral('Indexed chunks: '), index), output),
-              )
-            },
-          )
-          work.query(
-            odbQuery()
-              .updateTable(knbJobs)
-              .set({ status: 'COMPLETE', progress: 100, completedAt: odbOracle.utcNow() })
-              .where(cond.eq(knbJobs.jobType, 'INDEX'))
-              .where(cond.eq(knbJobs.id, jobId)),
-          )
-          work.call(log.invoke(odbLiteral('Execution completed.'), output))
-          work.whenOthers((failed) => {
-            failed.set(error, odbOracle.substr(odbOracle.sqlerrm(), 1, 2000))
-            failed.call(log.invoke(error, output))
-            failed.call(odbDbmsOutput.putLine(odbDbmsUtility.formatErrorBacktrace()))
-            failed.set(
-              output,
-              odbOracle.substrb(
-                plsqlExpr.concat(
+              work.call(log.invoke(odbLiteral('Execution completed.'), output))
+              work.whenOthers((failed) => {
+                failed.set(error, odbOracle.substr(odbOracle.sqlerrm(), 1, 2000))
+                failed.set(failures, plsqlExpr.add(failures, 1))
+                failed.call(log.invoke(error, output))
+                failed.call(odbDbmsOutput.putLine(odbDbmsUtility.formatErrorBacktrace()))
+                failed.set(
                   output,
-                  odbOracle.substrb(odbDbmsUtility.formatErrorBacktrace(), 1, 4000),
-                ),
-                -4000,
-              ),
-            )
-            failed.rollback('index_start')
-            failed.query(
-              odbQuery()
-                .updateTable(knbJobs)
-                .set({ status: 'FAILED', error, completedAt: odbOracle.utcNow() })
-                .where(cond.eq(knbJobs.id, jobId)),
-            )
-            failed.ifThen(cond.isNotNull(documentId), (document) =>
-              document.query(
-                odbQuery()
-                  .updateTable(knbDocuments)
-                  .set({ status: 'FAILED', error, updatedAt: odbOracle.utcNow() })
-                  .where(cond.eq(knbDocuments.id, documentId)),
-              ),
-            )
-            for (const lob of [text, embedding]) {
-              failed.ifThen(cond.eq(odbDbmsLob.isTemporary(lob), 1), (temporary) =>
+                  odbOracle.substrb(
+                    plsqlExpr.concat(
+                      output,
+                      odbOracle.substrb(odbDbmsUtility.formatErrorBacktrace(), 1, 4000),
+                    ),
+                    -4000,
+                  ),
+                )
+                failed.rollback('index_start')
+                failed.query(
+                  odbQuery()
+                    .updateTable(knbJobs)
+                    .set({ status: 'FAILED', error, completedAt: odbOracle.utcNow() })
+                    .where(cond.eq(knbJobs.id, jobId)),
+                )
+                failed.ifThen(cond.isNotNull(documentId), (document) =>
+                  document.query(
+                    odbQuery()
+                      .updateTable(knbDocuments)
+                      .set({ status: 'FAILED', error, updatedAt: odbOracle.utcNow() })
+                      .where(cond.eq(knbDocuments.id, documentId)),
+                  ),
+                )
+                for (const lob of [text, embedding]) {
+                  failed.ifThen(cond.eq(odbDbmsLob.isTemporary(lob), 1), (temporary) =>
+                    temporary.call(odbDbmsLob.freeTemporary(lob)),
+                  )
+                }
+              })
+            })
+            for (const lob of [content, meta]) {
+              loop.ifThen(cond.eq(odbDbmsLob.isTemporary(lob), 1), (temporary) =>
                 temporary.call(odbDbmsLob.freeTemporary(lob)),
               )
             }
-          })
-        })
-        loop.query(
-          odbQuery().updateTable(knbJobs).set({ output }).where(cond.eq(knbJobs.id, jobId)),
+            loop.query(
+              odbQuery().updateTable(knbJobs).set({ output }).where(cond.eq(knbJobs.id, jobId)),
+            )
+            loop.call(refreshBatch.invoke())
+          },
         )
-        loop.call(refreshBatch.invoke())
-        loop.commit()
-        loop.ifThen(cond.isNotNull(error), (failed) => failed.raiseApplicationError(-20001, error))
-        loop.return()
+        worker.commit()
       },
     )
-    body.call(odbDbmsOutput.putLine(odbLiteral('No queued indexing jobs.')))
-    body.commit()
+    body.ifThen(cond.eq(foundWork, false), (empty) =>
+      empty.call(odbDbmsOutput.putLine(odbLiteral('No queued indexing jobs.'))),
+    )
+    body.ifThen(cond.gt(failures, 0), (failed) =>
+      failed.raiseApplicationError(-20001, odbLiteral('One or more Knoba indexing jobs failed')),
+    )
   })
 
   const status = pkg.proc(
@@ -1757,6 +1827,11 @@ export const migration = defineMigration('00000000000004_knoba', {
         id: 'KNOBA_RETRIEVAL_LIMIT',
         value: '5',
         meta: { label: 'Knoba retrieval limit', type: 'number' },
+      },
+      {
+        id: 'KNOBA_INDEX_BUDGET_SECONDS',
+        value: '55',
+        meta: { label: 'Knoba indexing time budget (seconds)', type: 'number' },
       },
       {
         id: 'KNOBA_ACTIVE_MODEL',

@@ -1078,13 +1078,45 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain("status = 'FAILED', error = l_error")
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_text)')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_embedding)')
-    expect(worker).toMatch(/COMMIT;\s+IF l_error IS NOT NULL THEN\s+raise_application_error/)
+    expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_content)')
+    expect(worker).toContain('DBMS_LOB.FREETEMPORARY(l_content)')
+    expect(worker).toContain('l_failures := l_failures + 1')
+    expect(worker).toMatch(
+      /COMMIT;\s+END LOOP;[\s\S]*IF l_failures > 0 THEN\s+raise_application_error/,
+    )
     expect(sql).toContain('KNOBA_FILE_SIZE_MISMATCH')
     const up = migration.compile().up().join('\n')
     expect(up).toContain('REFERENCES ODBVUE.knb_chunks(id) ON DELETE CASCADE')
     expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(
       up.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
     )
+  })
+
+  it('drains a freshly queried queue within a configurable budget, committing each job', async () => {
+    const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+    const outer = worker.indexOf('WHILE (l_found_work = TRUE')
+    const lock = worker.indexOf('FOR UPDATE NOWAIT', outer)
+    const recover = worker.indexOf('recover_index_jobs()', lock)
+    const query = worker.indexOf('FOR j IN', recover)
+    const commit = worker.indexOf('COMMIT;', query)
+    expect(outer).toBeGreaterThan(-1)
+    expect(lock).toBeGreaterThan(outer)
+    expect(recover).toBeGreaterThan(lock)
+    expect(query).toBeGreaterThan(recover)
+    expect(commit).toBeGreaterThan(query)
+    expect(worker).toContain('ORDER BY created_at ASC, id ASC FETCH FIRST 1 ROWS ONLY')
+    expect(worker).toContain("NUMTODSINTERVAL(l_budget_seconds, 'SECOND')")
+    expect(worker).toContain('l_budget_seconds < 1')
+    expect(worker).toContain('l_budget_seconds > 86400')
+    expect(worker).toContain('l_budget_seconds != TRUNC(l_budget_seconds)')
+    expect(worker).toMatch(/recover_index_jobs\(\);\s+l_found_work := FALSE;\s+FOR j IN/)
+    expect(worker).toMatch(/LOOP\s+l_found_work := TRUE;\s+l_error := NULL;/)
+    expect(worker).toMatch(/refresh_reindex\(\);\s+END LOOP;\s+COMMIT;\s+END LOOP;/)
+    expect(worker.slice(query, commit)).not.toContain('RETURN;')
+    expect(worker).toContain('One or more Knoba indexing jobs failed')
+    expect(migration.compile().up().join('\n')).toContain("'KNOBA_INDEX_BUDGET_SECONDS', '55'")
   })
 
   it('locks globally before choosing work and publishes recoverable running states without releasing that lock', async () => {
