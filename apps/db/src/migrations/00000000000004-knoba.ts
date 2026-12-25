@@ -11,6 +11,7 @@ import {
   odbDbmsOutput,
   odbDbmsUtility,
   odbEnv,
+  odbJson,
   odbLiteral,
   odbOracle,
   odbPackage,
@@ -1533,14 +1534,36 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
   })
 
   pkg.proc('install_model_job', {}, ({ body }) => {
-    const { handle, lockResult, uri, meta, embedding, count } = body.variables({
+    const {
+      handle,
+      lockResult,
+      lockHeld,
+      uri,
+      meta,
+      embedding,
+      embeddingArray,
+      actualDimensions,
+      error,
+      output,
+      failureCount,
+      count,
+    } = body.variables({
       handle: odbType.string(128),
       lockResult: odbType.number(),
+      lockHeld: odbType.boolean(),
       uri: odbSettings.types.value,
       meta: odbSettings.types.meta,
       embedding: odbType.clob(),
+      embeddingArray: odbJson.array,
+      actualDimensions: odbType.number(),
+      error: odbType.string(2000),
+      output: odbType.string(4000),
+      failureCount: odbType.integer(),
       count: odbType.integer(),
     })
+    body.set(lockHeld, false)
+    body.set(failureCount, 0)
+    body.set(output, null)
     body.call(
       odbDbmsLock.allocate(
         plsqlExpr.concat(
@@ -1558,6 +1581,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         odbLiteral('Unable to acquire the model installation lock'),
       ),
     )
+    body.set(lockHeld, true)
     body.query(
       odbQuery()
         .updateTable(knbModelInstalls)
@@ -1565,24 +1589,38 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         .where(cond.eq(knbModelInstalls.status, 'RUNNING')),
     )
     body.commit()
+    const pending = knbModelInstalls.as('pending')
+    const catalog = knbModelCatalog.as('catalog')
     body.forQuery(
       'installation',
       odbQuery()
-        .selectFrom(knbModelInstalls)
+        .selectFrom(pending)
+        .leftJoin(catalog, cond.eq(catalog.modelName, pending.modelName))
         .select([
-          knbModelInstalls.modelName,
-          knbModelInstalls.settingId,
-          knbModelInstalls.entryName,
-          knbModelInstalls.temporarySource,
+          pending.modelName,
+          pending.settingId,
+          pending.entryName,
+          pending.temporarySource,
+          catalog.dimensions,
         ])
-        .where(cond.eq(knbModelInstalls.status, 'QUEUED'))
-        .orderBy(knbModelInstalls.createdAt)
-        .orderBy(knbModelInstalls.modelName),
+        .where(cond.eq(pending.status, 'QUEUED'))
+        .orderBy(pending.createdAt)
+        .orderBy(pending.modelName),
       (installation, loop) => {
         const name = installation.column('model_name')
         const source = installation.column('setting_id')
         const entry = installation.column('entry_name')
         const temporary = installation.column('temporary_source')
+        const expectedDimensions = installation.column('dimensions')
+        const installationError = odbLiteral(
+          'Installation failed. Check the model, database grants and network access.',
+        )
+        loop.set(uri, null)
+        loop.set(meta, null)
+        loop.set(embedding, null)
+        loop.set(embeddingArray, null)
+        loop.set(actualDimensions, null)
+        loop.set(error, installationError)
         loop.query(
           odbQuery()
             .updateTable(knbModelInstalls)
@@ -1607,16 +1645,43 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               (zip) => zip.call(odbAIModels.installZip(name, uri, entry)),
             )
           })
+          work.set(error, odbLiteral('Installed model could not generate a test embedding.'))
           work.call(odbAIModels.embed(name, odbLiteral('model installation test'), embedding))
-          work.ifThen(cond.isNull(embedding), (invalid) =>
-            invalid.raiseApplicationError(
-              -20001,
-              odbLiteral('Installed model returned no embedding'),
-            ),
+          work.ifThen(cond.isNull(embedding), (invalid) => {
+            invalid.set(error, odbLiteral('Installed model returned no embedding.'))
+            invalid.raiseApplicationError(-20001, error)
+          })
+          work.set(error, odbLiteral('Installed model returned a malformed embedding.'))
+          work.set(embeddingArray, odbJson.parseArray(embedding))
+          work.set(actualDimensions, odbJson.getSize(embeddingArray))
+          work.ifThen(cond.lte(actualDimensions, 0), (invalid) => {
+            invalid.set(error, odbLiteral('Installed model returned an empty embedding.'))
+            invalid.raiseApplicationError(-20001, error)
+          })
+          work.ifThen(
+            cond.and([
+              cond.isNotNull(expectedDimensions),
+              cond.ne(actualDimensions, expectedDimensions),
+            ]),
+            (invalid) => {
+              invalid.set(
+                error,
+                plsqlExpr.concat(
+                  'Embedding dimensions mismatch. Expected ',
+                  odbOracle.toChar(expectedDimensions),
+                  '; received ',
+                  odbOracle.toChar(actualDimensions),
+                  '.',
+                ),
+              )
+              invalid.raiseApplicationError(-20001, error)
+            },
           )
+          work.set(error, installationError)
           work.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
             temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
           )
+          work.set(embedding, null)
           work.ifThen(cond.eq(temporary, 'Y'), (custom) => custom.call(odbSettings.remove(source)))
           work.query(
             odbQuery()
@@ -1627,6 +1692,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           work.commit()
           work.whenOthers((failed) => {
             failed.rollback()
+            failed.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
+              temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
+            )
+            failed.set(embedding, null)
             failed.ifThen(cond.eq(temporary, 'Y'), (custom) =>
               custom.call(odbSettings.remove(source)),
             )
@@ -1635,14 +1704,20 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 .updateTable(knbModelInstalls)
                 .set({
                   status: 'FAILED',
-                  error:
-                    'Installation failed. Check the model, database grants and network access.',
+                  error,
                   updatedAt: odbOracle.utcNow(),
                 })
                 .where(cond.eq(knbModelInstalls.modelName, name)),
             )
             failed.commit()
-            failed.raiseApplicationError(-20001, odbLiteral('Model installation failed'))
+            failed.set(failureCount, plsqlExpr.add(failureCount, 1))
+            failed.set(
+              output,
+              odbOracle.substrb(
+                plsqlExpr.concat(output, name, ': ', error, odbOracle.chr(10)),
+                -4000,
+              ),
+            )
           })
         })
       },
@@ -1654,10 +1729,27 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         odbLiteral('Unable to release the model installation lock'),
       ),
     )
-    body.whenOthers((failed) => {
-      failed.ifThen(cond.eq(lockResult, 0), (locked) =>
-        locked.set(lockResult, odbDbmsLock.release(handle)),
+    body.set(lockHeld, false)
+    body.ifThen(cond.gt(failureCount, 0), (failed) => {
+      failed.call(odbDbmsOutput.putLine(output))
+      failed.raiseApplicationError(
+        -20001,
+        plsqlExpr.concat(
+          odbOracle.toChar(failureCount),
+          ' model installation(s) failed. See installation statuses and job output.',
+        ),
       )
+    })
+    body.whenOthers((failed) => {
+      failed.rollback()
+      failed.ifThen(cond.eq(lockHeld, true), (locked) => {
+        locked.set(lockResult, odbDbmsLock.release(handle))
+        locked.ifThen(cond.ne(lockResult, 0), (releaseFailed) =>
+          releaseFailed.call(
+            odbDbmsOutput.putLine(odbLiteral('Unable to release the model installation lock')),
+          ),
+        )
+      })
       failed.raise()
     })
   })

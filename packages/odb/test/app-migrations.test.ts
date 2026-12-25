@@ -1361,6 +1361,59 @@ describe('app-owned ORDS migrations', () => {
     )
   })
 
+  it('validates actual embedding dimensions before completing catalog and custom installs', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_model_job IS')
+    const worker = sql.slice(start, sql.indexOf('END install_model_job;', start))
+    expect(worker).toContain(
+      'LEFT JOIN knb_model_catalog catalog ON catalog.model_name = pending.model_name',
+    )
+    expect(worker).toContain('catalog.dimensions')
+    expect(worker).toContain('l_embedding_array := JSON_ARRAY_T.PARSE(l_embedding)')
+    expect(worker).toContain('l_actual_dimensions := l_embedding_array.get_size()')
+    expect(worker).toContain('IF l_actual_dimensions <= 0 THEN')
+    expect(worker).toContain(
+      'installation.dimensions IS NOT NULL AND l_actual_dimensions != installation.dimensions',
+    )
+    expect(worker).toContain('Embedding dimensions mismatch. Expected ')
+    expect(worker).toContain('Installed model returned a malformed embedding.')
+    expect(worker.indexOf('l_actual_dimensions != installation.dimensions')).toBeLessThan(
+      worker.indexOf("SET status = 'INSTALLED'"),
+    )
+  })
+
+  it('commits individual installation failures and reports aggregate failure after releasing the lock', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_model_job IS')
+    const worker = sql.slice(start, sql.indexOf('END install_model_job;', start))
+    const failure = worker.slice(worker.indexOf('WHEN OTHERS THEN'), worker.indexOf('END LOOP;'))
+    expect(failure).toContain('ROLLBACK;')
+    expect(failure).toContain('DBMS_LOB.FREETEMPORARY(l_embedding)')
+    expect(failure).toContain('odb_settings.remove(installation.setting_id)')
+    expect(failure).toContain("SET status = 'FAILED', error = l_error")
+    expect(failure).toContain('COMMIT;')
+    expect(failure).toContain('l_failure_count := l_failure_count + 1')
+    expect(failure).toContain(
+      "l_output := SUBSTRB(l_output || installation.model_name || ': ' || l_error || CHR(10), -4000)",
+    )
+    expect(failure).not.toMatch(/RAISE|RETURN;/)
+    const completedLoop = worker.slice(worker.indexOf('END LOOP;'))
+    expect(completedLoop.indexOf('DBMS_LOCK.RELEASE(l_handle)')).toBeLessThan(
+      completedLoop.indexOf('IF l_failure_count > 0 THEN'),
+    )
+    expect(completedLoop.indexOf('l_lock_held := FALSE')).toBeLessThan(
+      completedLoop.indexOf('IF l_failure_count > 0 THEN'),
+    )
+    expect(completedLoop).toContain('IF l_lock_held = TRUE THEN')
+    expect(completedLoop).toContain('DBMS_OUTPUT.PUT_LINE(l_output)')
+    expect(worker).toContain('l_embedding := NULL')
+    expect(worker).toContain('l_embedding_array := NULL')
+    expect(worker).toContain('l_uri := NULL')
+    expect(worker).not.toContain('SQLERRM')
+  })
+
   it('bounds ZIP downloads and extracts only the named ONNX entry through typed Oracle APIs', async () => {
     const bootstrap = (await migrations['00000000000000-bootstrap']()).schema.toSQLUp()
     expect(bootstrap).toContain('GRANT EXECUTE ON APEX_ZIP TO ODBVUE')

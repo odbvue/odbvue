@@ -107,6 +107,25 @@ Review privileges and log retention for your deployment. Existing installations
 require an appropriate migration; editing bootstrap alone does not update them.
 See [Oracle DBMS_SCHEDULER](https://docs.oracle.com/en/database/oracle/oracle-database/19/arpls/DBMS_SCHEDULER.html).
 
+## Knoba model installations
+
+`KNOBA_MODEL_INSTALL_JOB` processes queued models under a schema-scoped lock
+that survives per-installation commits. Before marking a model `INSTALLED`,
+the worker requires a non-empty embedding array and compares its actual
+dimensions with the Knoba catalog entry. Custom models without catalog
+metadata still require a valid, non-empty embedding.
+
+An individual model failure commits its `FAILED` status, cleans up its temporary
+embedding and custom source setting, and allows later queued models to run in
+the same invocation. Installation errors and job output use bounded, sanitized
+diagnostics rather than database error text that could expose private URLs.
+The worker retains at most the last 4,000 bytes of failure output for the run;
+each installation's status and error remain available separately.
+If any model failed, the worker releases the lock before raising an aggregate
+error so Scheduler records the run as failed without undoing completed installs.
+Infrastructure failures, including failure-status persistence or cleanup errors,
+still propagate immediately.
+
 ## Admin dashboard statistics
 
 The admin migration enables `ADMIN_SCHEDULER_FAILURES_JOB` every five minutes.

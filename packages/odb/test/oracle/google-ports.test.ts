@@ -73,6 +73,7 @@ describe('Oracle ports used by Google OIDC', () => {
 
   it('renders typed JSON parsing, access, and type checks independently of package builders', () => {
     expectTypeOf(odbJson.parse('document')).toEqualTypeOf<PlsqlExpression<'JSON_OBJECT_T'>>()
+    expectTypeOf(odbJson.parseArray('document')).toEqualTypeOf<PlsqlExpression<'JSON_ARRAY_T'>>()
     expectTypeOf(odbJson.get('object', odbLiteral('key'))).toEqualTypeOf<
       PlsqlExpression<'JSON_ELEMENT_T'>
     >()
@@ -84,6 +85,7 @@ describe('Oracle ports used by Google OIDC', () => {
     >()
     expectTypeOf(odbJson.getKeys('object')).toEqualTypeOf<PlsqlExpression<'JSON_KEY_LIST'>>()
     expect(odbJson.parse('document').toSQL()).toBe('JSON_OBJECT_T.PARSE(document)')
+    expect(odbJson.parseArray('document').toSQL()).toBe('JSON_ARRAY_T.PARSE(document)')
     expect(odbJson.asObject('element').toSQL()).toBe('TREAT(element AS JSON_OBJECT_T)')
     expect(odbJson.onError('object', odbLiteral(1)).toSQL()).toBe('object.on_error(1)')
     expect(odbJson.has('object', odbLiteral("a'b")).toSQL()).toBe("object.has('a''b')")
