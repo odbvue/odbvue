@@ -1068,6 +1068,13 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain('q.id IS NULL')
     expect(worker).toContain('odb_storage.read(l_owner, l_storage')
     expect(worker).toContain('DBMS_LOB.CONVERTTOCLOB')
+    expect(worker).toContain('DBMS_VECTOR_CHAIN.UTL_TO_TEXT(l_content')
+    expect(worker).toContain(
+      'SELECT owner_id, storage_id, extracted_text INTO l_owner, l_storage, l_text',
+    )
+    expect(worker).toContain('IF l_text IS NULL THEN')
+    expect(worker).toContain('UPDATE knb_documents SET extracted_text = l_text')
+    expect(worker).toContain('Document contains no extractable text')
     expect(worker).toContain(
       'pck_ai_models.embed(l_model, TO_CLOB(l_passage_prefix || l_chunk), l_embedding)',
     )
@@ -1086,6 +1093,8 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).not.toContain('One or more Knoba indexing jobs failed')
     expect(worker).toMatch(/COMMIT;\s+END LOOP;/)
     expect(sql).toContain('KNOBA_FILE_SIZE_MISMATCH')
+    expect(sql).toContain('KNOBA_UNSUPPORTED_FILE_TYPE')
+    expect(sql).toContain('\\.(txt|md|csv|pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$')
     const up = migration.compile().up().join('\n')
     expect(up).toContain('REFERENCES ODBVUE.knb_chunks(id) ON DELETE CASCADE')
     expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(

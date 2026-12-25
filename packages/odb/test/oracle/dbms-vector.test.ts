@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { odbDbmsVector } from '../../src/oracle/index.js'
+import { odbDbmsVector, odbDbmsVectorChain } from '../../src/oracle/index.js'
 import { odbLiteral } from '../../src/schema/attribute.js'
 import { odbPackage, odbType } from '../../src/schema/package.js'
 
@@ -8,6 +8,17 @@ describe('typed ONNX model removal', () => {
     expect(odbDbmsVector.dropModel(odbLiteral("APP.MODEL'NAME")).toSQL()).toBe(
       "DBMS_VECTOR.DROP_ONNX_MODEL(model_name => 'APP.MODEL''NAME', force => FALSE)",
     )
+  })
+
+  describe('typed document extraction', () => {
+    it('renders binary plain text and HTML extraction with safe arguments', () => {
+      expect(odbDbmsVectorChain.toText(odbLiteral("a'b")).toSQL()).toBe(
+        `DBMS_VECTOR_CHAIN.UTL_TO_TEXT('a''b', JSON('{"plaintext":"true","format":"BINARY"}'))`,
+      )
+      expect(odbDbmsVectorChain.toText(odbLiteral('x'), { plaintext: false }).toSQL()).toBe(
+        `DBMS_VECTOR_CHAIN.UTL_TO_TEXT('x', JSON('{"plaintext":"false","format":"BINARY"}'))`,
+      )
+    })
   })
 
   it('composes model removal with typed procedure parameters and exception propagation', () => {

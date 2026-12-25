@@ -66,6 +66,7 @@
   "knoba.indexingStatus": "Wird indiziert",
   "knoba.indexed": "Indiziert",
   "errors.KNOBA_INDEXING_BUSY": "Ein Dokument wird gerade indiziert. Bitte nach dessen Abschluss erneut versuchen.",
+  "errors.KNOBA_UNSUPPORTED_FILE_TYPE": "Dieses Dokumentformat wird nicht unterstützt.",
   "errors.KNOBA_REINDEX_ACTIVE": "Eine Neuindizierung ist bereits eingereiht oder aktiv. Bitte den Abschluss der Dokumentaufträge abwarten.",
   "errors.KNOBA_MODEL_UNAVAILABLE": "Die Download-URL dieses Modells ist nicht konfiguriert.",
   "errors.KNOBA_MODEL_ALREADY_INSTALLED": "Ein Modell mit diesem Namen ist bereits installiert.",

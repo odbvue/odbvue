@@ -2,6 +2,18 @@
 
 **Knoba** is an Oracle-native knowledge base module for OdbVue. Users can upload and organize documents, search their contents through AI-powered chat, and manage local AI models and indexing jobs.
 
+Uploads accept TXT, Markdown, CSV, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX,
+HTML and RTF files. TXT, Markdown and CSV must be UTF-8. Other formats are
+extracted as plain text with `DBMS_VECTOR_CHAIN.UTL_TO_TEXT`, requiring Oracle
+Text (`CONTEXT`) and a direct execute grant on `DBMS_VECTOR_CHAIN`. The original
+file is retained, and successfully indexed text is cached for later reindexing.
+Scanned documents require OCR; encrypted or unsupported documents, and documents
+without extractable text, fail indexing with an error. Format support depends on
+the Oracle installation and version.
+
+This changes the Knoba baseline package; an existing deployment needs a package
+upgrade or redeployment because editing an applied migration does not rerun it.
+
 The first version has four tabs:
 
 **Knoba**

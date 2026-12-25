@@ -66,6 +66,7 @@
   "knoba.indexingStatus": "Indexation en cours",
   "knoba.indexed": "Indexé",
   "errors.KNOBA_INDEXING_BUSY": "Un document est en cours d'indexation. Réessayez une fois celle-ci terminée.",
+  "errors.KNOBA_UNSUPPORTED_FILE_TYPE": "Ce format de document n'est pas pris en charge.",
   "errors.KNOBA_REINDEX_ACTIVE": "Une réindexation est déjà en attente ou en cours. Attendez la fin de ses tâches documentaires.",
   "errors.KNOBA_MODEL_UNAVAILABLE": "L'URL de téléchargement de ce modèle n'est pas configurée.",
   "errors.KNOBA_MODEL_ALREADY_INSTALLED": "Un modèle portant ce nom est déjà installé.",

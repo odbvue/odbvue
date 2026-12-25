@@ -7,6 +7,7 @@
       multiple
       show-size
       :disabled="uploading"
+      accept=".txt,.md,.csv,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.htm,.rtf"
       @update:model-value="upload"
     />
     <v-ov-table
@@ -117,6 +118,10 @@ async function upload(selectedFiles: File[]) {
   let uploaded = false
   try {
     for (const file of selectedFiles) {
+      if (!/\.(txt|md|csv|pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$/i.test(file.name)) {
+        ui.error('errors.KNOBA_UNSUPPORTED_FILE_TYPE')
+        continue
+      }
       const result = await ui.action('knoba.upload', async () => {
         const response = await http.post('/knoba/documents', file, {
           query: {

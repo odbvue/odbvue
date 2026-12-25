@@ -66,6 +66,7 @@
   "knoba.indexingStatus": "Indexing",
   "knoba.indexed": "Indexed",
   "errors.KNOBA_INDEXING_BUSY": "A document is currently being indexed. Try again after it finishes.",
+  "errors.KNOBA_UNSUPPORTED_FILE_TYPE": "This document format is not supported.",
   "errors.KNOBA_REINDEX_ACTIVE": "A reindex batch is already queued or running. Wait for its document jobs to finish.",
   "errors.KNOBA_MODEL_UNAVAILABLE": "This model's download URL is not configured.",
   "errors.KNOBA_MODEL_ALREADY_INSTALLED": "A model with this name is already installed.",

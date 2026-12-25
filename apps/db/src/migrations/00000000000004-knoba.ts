@@ -11,6 +11,7 @@ import {
   odbDbmsOutput,
   odbDbmsUtility,
   odbDbmsVector,
+  odbDbmsVectorChain,
   odbEnv,
   odbJson,
   odbLiteral,
@@ -629,8 +630,12 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   indexing.query(
                     odbQuery()
                       .selectFrom(knbDocuments)
-                      .select([knbDocuments.ownerId, knbDocuments.storageId])
-                      .into(owner, storage)
+                      .select([
+                        knbDocuments.ownerId,
+                        knbDocuments.storageId,
+                        knbDocuments.extractedText,
+                      ])
+                      .into(owner, storage, text)
                       .where(cond.eq(knbDocuments.id, documentId))
                       .where(cond.ne(knbDocuments.status, 'DELETED'))
                       .forUpdate(),
@@ -666,40 +671,63 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                         odbLiteral('Invalid Knoba indexing configuration'),
                       ),
                   )
-                  indexing.call(
-                    odbStorage.read(owner, storage, name, mimeType, size, content, meta),
-                  )
-                  indexing.call(
-                    log.invoke(odbLiteral('Source loaded; extracting UTF-8 text.'), output),
-                  )
-                  indexing.ifThen(cond.ne(odbOracle.lower(mimeType), 'text/plain'), (invalid) =>
-                    invalid.raiseApplicationError(
-                      -20001,
-                      odbLiteral('Only UTF-8 plain text documents are supported for indexing'),
-                    ),
-                  )
-                  indexing.call(odbDbmsLob.createTemporary(text, true))
-                  indexing.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
-                  indexing.call(
-                    odbDbmsLob.convertToClob(
-                      text,
-                      content,
-                      odbDbmsLob.LOBMAXSIZE,
-                      destOffset,
-                      srcOffset,
-                      odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
-                      langContext,
-                      warning,
-                    ),
-                  )
-                  indexing.ifThen(
-                    cond.or([cond.ne(warning, 0), cond.eq(odbDbmsLob.getLength(text), 0)]),
-                    (invalid) =>
-                      invalid.raiseApplicationError(
-                        -20001,
-                        odbLiteral('Document is empty or not valid UTF-8'),
-                      ),
-                  )
+                  indexing.ifThen(cond.isNull(text), (extract) => {
+                    extract.call(
+                      odbStorage.read(owner, storage, name, mimeType, size, content, meta),
+                    )
+                    extract.call(log.invoke(odbLiteral('Source loaded; extracting text.'), output))
+                    extract.ifThen(
+                      cond.or([
+                        cond.regexpLike(odbOracle.lower(name), '\\.(txt|md|csv)$'),
+                        cond.and([
+                          cond.eq(odbOracle.lower(mimeType), 'text/plain'),
+                          cond.not(
+                            cond.regexpLike(
+                              odbOracle.lower(name),
+                              '\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$',
+                            ),
+                          ),
+                        ]),
+                      ]),
+                      (plain) => {
+                        plain.call(odbDbmsLob.createTemporary(text, true))
+                        plain.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
+                        plain.call(
+                          odbDbmsLob.convertToClob(
+                            text,
+                            content,
+                            odbDbmsLob.LOBMAXSIZE,
+                            destOffset,
+                            srcOffset,
+                            odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
+                            langContext,
+                            warning,
+                          ),
+                        )
+                        plain.ifThen(cond.ne(warning, 0), (invalid) =>
+                          invalid.raiseApplicationError(
+                            -20001,
+                            odbLiteral('Document is not valid UTF-8'),
+                          ),
+                        )
+                      },
+                      (rich) => rich.set(text, odbDbmsVectorChain.toText(content)),
+                    )
+                    extract.ifThen(
+                      cond.or([cond.isNull(text), cond.eq(odbDbmsLob.getLength(text), 0)]),
+                      (invalid) =>
+                        invalid.raiseApplicationError(
+                          -20001,
+                          odbLiteral('Document contains no extractable text'),
+                        ),
+                    )
+                    extract.query(
+                      odbQuery()
+                        .updateTable(knbDocuments)
+                        .set({ extractedText: text })
+                        .where(cond.eq(knbDocuments.id, documentId)),
+                    )
+                  })
                   indexing.query(
                     odbQuery()
                       .deleteFrom(knbChunks)
@@ -785,7 +813,9 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                       })
                       .where(cond.eq(knbDocuments.id, documentId)),
                   )
-                  indexing.call(odbDbmsLob.freeTemporary(text))
+                  indexing.ifThen(cond.eq(odbDbmsLob.isTemporary(text), 1), (temporary) =>
+                    temporary.call(odbDbmsLob.freeTemporary(text)),
+                  )
                   indexing.call(
                     log.invoke(plsqlExpr.concat(odbLiteral('Indexed chunks: '), index), output),
                   )
@@ -1023,6 +1053,18 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           cond.ne(fileSize, odbDbmsLob.getLength(content)),
         ]),
         (invalid) => invalid.invalid('KNOBA_FILE_SIZE_MISMATCH'),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(fileName),
+          cond.not(
+            cond.regexpLike(
+              odbOracle.lower(fileName),
+              '\\.(txt|md|csv|pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$',
+            ),
+          ),
+        ]),
+        (invalid) => invalid.invalid('KNOBA_UNSUPPORTED_FILE_TYPE'),
       )
       body.set(id, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
       body.set(storageId, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))

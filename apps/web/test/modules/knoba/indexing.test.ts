@@ -522,6 +522,19 @@ describe('Knoba indexing feedback', () => {
     expect(get).toHaveBeenCalledTimes(1)
   })
 
+  it('accepts supported document extensions and rejects unsupported drops', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'sources-tab')
+    const pdf = new File(['content'], 'document.PDF')
+    const image = new File(['content'], 'image.png', { type: 'image/png' })
+    wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [pdf, image])
+    await flushPromises()
+    expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', pdf, {
+      query: { fileName: 'document.PDF', mimeType: 'application/octet-stream', fileSize: 7 },
+    })
+    expect(notify).toHaveBeenCalledWith('errors.KNOBA_UNSUPPORTED_FILE_TYPE')
+  })
+
   it('completes an upload when switching away from and back to Sources', async () => {
     const pending = Promise.withResolvers<HttpResponse<never>>()
     post.mockReturnValueOnce(pending.promise)
