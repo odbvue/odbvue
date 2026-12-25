@@ -1960,6 +1960,7 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             updatedAt?: string | null;
+            searchStatus: string;
         };
         KnobaListDocumentsResponse: {
             items: components["schemas"]["KnobaListDocumentsItemsItem"][];
@@ -2003,6 +2004,7 @@ export interface components {
         };
         KnobaListModelsResponse: {
             items: components["schemas"]["KnobaListModelsItemsItem"][];
+            activeModel: string;
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };

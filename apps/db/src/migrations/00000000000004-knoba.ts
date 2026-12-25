@@ -14,6 +14,7 @@ import {
   odbOracle,
   odbPackage,
   odbQuery,
+  resultField,
   odbScheduler,
   odbSettings,
   odbStorage,
@@ -817,6 +818,14 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       out: { items: odbType.resultset() },
     },
     ({ params: { ownerId, after, limit, search, items }, body }) => {
+      const { model } = body.variables({ model: odbType.string(128) })
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+          .into(model)
+          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
+      )
       let query = odbQuery()
         .selectFrom(knbDocuments)
         .select([
@@ -829,6 +838,22 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           knbDocuments.createdAt,
           knbDocuments.updatedAt,
         ])
+        .selectAs(
+          odbOracle.caseWhen(
+            cond.and([
+              cond.eq(knbDocuments.status, 'READY'),
+              cond.or([
+                cond.isNull(model),
+                cond.isNull(knbDocuments.modelName),
+                cond.ne(knbDocuments.modelName, model),
+              ]),
+            ]),
+            odbLiteral('NOT_INDEXED'),
+            knbDocuments.status,
+            'VARCHAR2',
+          ),
+          resultField('searchStatus', 'string', { nullable: false }),
+        )
         .where(cond.eq(knbDocuments.ownerId, ownerId))
         .orderBy(knbDocuments.createdAt, 'desc')
         .orderBy(knbDocuments.id, 'desc')
@@ -1000,9 +1025,16 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     'list_models',
     {
       in: { after: odbType.json(), limit: odbType.integer() },
-      out: { items: odbType.resultset() },
+      out: { items: odbType.resultset(), activeModel: odbType.string(128) },
     },
-    ({ params: { after, limit, items }, body }) => {
+    ({ params: { after, limit, items, activeModel }, body }) => {
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
+          .into(activeModel)
+          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
+      )
       body.call(odbAIModels.listCatalog(after, limit, items))
     },
   )
@@ -1013,7 +1045,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     module: 'knoba',
     basePath: '/knoba',
     query: { cursor: listModels.parameters.after, limit: listModels.parameters.limit },
-    response: { items: listModels.parameters.items },
+    response: {
+      items: listModels.parameters.items,
+      activeModel: listModels.parameters.activeModel,
+    },
   })
 
   const installModel = pkg.proc(

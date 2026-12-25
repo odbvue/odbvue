@@ -1165,8 +1165,12 @@ describe('app-owned ORDS migrations', () => {
       'unindexedCount',
     )
     expect(doc.components.schemas.KnobaListJobsItemsItem?.properties).toHaveProperty('output')
+    expect(doc.components.schemas.KnobaListDocumentsItemsItem?.properties).toHaveProperty(
+      'searchStatus',
+    )
     const sql = knobaPackage.toSQLUp()
     expect(sql).toContain('d.model_name != l_model')
+    expect(sql).toContain('THEN \'NOT_INDEXED\' ELSE status END AS "searchStatus"')
     expect(sql).toContain("FROM knb_documents d WHERE d.status != 'DELETED'")
     const migration = (await load('00000000000004-knoba')).compile()
     const up = migration.up().join('\n')
@@ -1203,8 +1207,11 @@ describe('app-owned ORDS migrations', () => {
       .find((item) => item.effectivePattern === 'models' && item.effectiveMethod === 'GET')!
       .toNode()
     expect(list.params.map((parameter) => parameter.name)).toEqual(
-      expect.arrayContaining(['cursor', 'limit', 'items']),
+      expect.arrayContaining(['cursor', 'limit', 'items', 'activeModel']),
     )
+    expect(list.source).toContain("'activeModel' VALUE")
+    const doc = generateApplicationOpenApi(knobaPackage.application())
+    expect(doc.components.schemas.KnobaListModelsResponse?.properties).toHaveProperty('activeModel')
     const sql = (await load('00000000000004-knoba')).compile().up().join('\n')
     expect(sql).toContain('DBMS_VECTOR.LOAD_ONNX_MODEL_CLOUD')
     expect(sql).toContain('objectstorage[.]')

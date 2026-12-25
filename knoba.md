@@ -207,12 +207,11 @@ Also at the end some Sandbox capability page would be nice.
   uploads. Job/document start states are published autonomously without releasing
   the worker lock. The next worker recovers interrupted running jobs and cancels
   any legacy duplicate reindex requests, retaining one batch and its child jobs.
-- All Knoba tabs, including Chat, show knowledge-base indexing/reindexing and
-  unavailable-document feedback. Counts distinguish searchable documents for the
-  active model from queued, indexing, failed, and stale-model documents. Pending
-  work refreshes every five seconds while the page is visible; Refresh also
-  reloads the document and job tables.
-- Knoba job rows expose bounded execution diagnostics (up to 4,000 bytes),
+- Chat shows a single warning when documents are not searchable. Sources shows
+  document status and failure details, with manual table refresh. Settings
+  identifies the active model and allows confirmed background reindexing.
+  Status is loaded on tab entry and after relevant actions, without polling.
+- Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
   failed document/job state, and then fail the Scheduler run, so admin Jobs history
   shows both failure status and captured output. Document contents are not logged.
