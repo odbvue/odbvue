@@ -113,7 +113,7 @@ async function setup(locale: keyof typeof messages = 'en') {
           template:
             '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
-        VFileInput: true,
+        VFileUpload: true,
         VBtn: {
           props: ['disabled', 'loading'],
           template: '<button :disabled="disabled"><slot /></button>',
@@ -208,7 +208,7 @@ describe('Knoba indexing feedback', () => {
           VCardText: container,
           VAlert: container,
           VTextarea: true,
-          VFileInput: true,
+          VFileUpload: true,
           VOvTable: table,
           VOvDialog: true,
           ModelsTab: { template: '<div data-tab-content="models" />' },
@@ -238,12 +238,12 @@ describe('Knoba indexing feedback', () => {
       await tab(en['knoba.sources']).trigger('click')
       await flushPromises()
       const file = new File(['content'], 'document.txt', { type: 'text/plain' })
-      wrapper.findComponent({ name: 'VFileInput' }).vm.$emit('update:modelValue', [file])
+      wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
+      await flushPromises()
       await tab(en['knoba.models']).trigger('click')
       await tab(en['knoba.sources']).trigger('click')
       await flushPromises()
-      await click(wrapper, en['knoba.upload'])
-      expect(post).toHaveBeenCalledWith('/knoba/documents', file, {
+      expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', file, {
         query: { fileName: 'document.txt', mimeType: 'text/plain', fileSize: 7 },
       })
     }
@@ -346,7 +346,11 @@ describe('Knoba indexing feedback', () => {
       }
       const action = status.actions![0]!
       expect(OvActionFormat(null, action)).toMatchObject({ hidden: true })
-      expect(OvActionFormat('failure', action)).toMatchObject({ icon: '$mdiAlertCircleOutline' })
+      expect(OvActionFormat('failure', action)).toMatchObject({
+        icon: '$mdiAlert',
+        size: 'x-small',
+        color: 'warning',
+      })
       component.vm.$emit('action', 'knoba.documentError', [], { error: 'Embedding failed' })
       await flushPromises()
       expect(wrapper.find('.dialog').text()).toContain('Embedding failed')
@@ -377,6 +381,38 @@ describe('Knoba indexing feedback', () => {
         messages[locale]['knoba.documentError'],
       )
       cell.unmount()
+    },
+  )
+
+  it.each(['en', 'de', 'fr'] as const)(
+    'shows model error details from the status in %s',
+    async (locale) => {
+      const wrapper = await setup(locale)
+      const component = await enterReindexing(wrapper)
+      const options = component.props('options') as OvTableOptions
+      expect(options.columns.some((column) => column.name === 'error')).toBe(false)
+      const status = options.columns.find((column) => column.name === 'status')!
+      const action = status.actions![0]!
+      expect(OvActionFormat(null, action)).toMatchObject({ hidden: true })
+      expect(OvActionFormat('', action)).toMatchObject({ hidden: true })
+      expect(
+        OvActionFormat(
+          'failure',
+          action,
+          undefined,
+          (key) => messages[locale][key as keyof typeof en] ?? key,
+        ),
+      ).toMatchObject({
+        icon: '$mdiAlert',
+        size: 'x-small',
+        color: 'warning',
+        title: messages[locale]['knoba.errorDetails'],
+        'aria-label': messages[locale]['knoba.errorDetails'],
+      })
+      component.vm.$emit('action', 'knoba.errorDetails', [], { error: 'Installation failed' })
+      await flushPromises()
+      expect(wrapper.find('.dialog').text()).toContain(messages[locale]['knoba.errorDetails'])
+      expect(wrapper.find('.dialog').text()).toContain('Installation failed')
     },
   )
 
@@ -419,9 +455,8 @@ describe('Knoba indexing feedback', () => {
     const wrapper = await setup()
     await click(wrapper, 'sources-tab')
     const file = new File(['content'], 'document.txt', { type: 'text/plain' })
-    wrapper.findComponent({ name: 'VFileInput' }).vm.$emit('update:modelValue', [file])
+    wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
     await flushPromises()
-    await click(wrapper, en['knoba.upload'])
     expect(post).toHaveBeenCalledWith('/knoba/documents', file, {
       query: { fileName: 'document.txt', mimeType: 'text/plain', fileSize: 7 },
     })
@@ -429,18 +464,23 @@ describe('Knoba indexing feedback', () => {
     expect(get).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves selected files when switching away from Sources', async () => {
+  it('completes an upload when switching away from and back to Sources', async () => {
+    const pending = Promise.withResolvers<HttpResponse<never>>()
+    post.mockReturnValueOnce(pending.promise)
     const wrapper = await setup()
     await click(wrapper, 'sources-tab')
     const file = new File(['content'], 'document.txt', { type: 'text/plain' })
-    wrapper.findComponent({ name: 'VFileInput' }).vm.$emit('update:modelValue', [file])
+    wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
     await flushPromises()
     await click(wrapper, 'models-tab')
     await click(wrapper, 'sources-tab')
-    await click(wrapper, en['knoba.upload'])
-    expect(post).toHaveBeenCalledWith('/knoba/documents', file, {
+    expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', file, {
       query: { fileName: 'document.txt', mimeType: 'text/plain', fileSize: 7 },
     })
+    expect(refetch).not.toHaveBeenCalled()
+    pending.resolve({ data: null, error: null, status: 204, headers: null })
+    await flushPromises()
+    expect(refetch).toHaveBeenCalledExactlyOnceWith('first')
   })
 
   it('reports a rejected reindex without success or unrelated refreshes', async () => {

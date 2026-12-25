@@ -37,6 +37,12 @@
     </template>
   </v-ov-dialog>
   <v-ov-dialog
+    v-model="showModelError"
+    :title="t('knoba.errorDetails')"
+    :content="modelError"
+    closeable
+  />
+  <v-ov-dialog
     v-model="confirmReindex"
     :title="t('knoba.startReindex')"
     :content="t('knoba.confirmReindex', { model: selectedModel })"
@@ -71,6 +77,8 @@ const modelUri = ref('')
 const installing = ref(false)
 const activeModel = ref<string | null>(null)
 const selectedModel = ref('')
+const showModelError = ref(false)
+const modelError = ref('')
 const confirmReindex = ref(false)
 const working = ref(false)
 const busy = computed(
@@ -117,8 +125,23 @@ const modelOptions = computed<OvTableOptions>(() => ({
         { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, text: t('knoba.reindexComplete') },
         { rules: { type: 'equals', params: 'REINDEX_FAILED' }, text: t('knoba.reindexFailed') },
       ],
+      actions: [
+        {
+          name: 'knoba.errorDetails',
+          title: 'knoba.errorDetails',
+          key: 'error',
+          format: [
+            {
+              rules: { type: 'required', params: true },
+              icon: '$mdiAlert',
+              size: 'x-small',
+              color: 'warning',
+            },
+            { hidden: true },
+          ],
+        },
+      ],
     },
-    { name: 'error', label: 'knoba.errorDetails' },
     {
       name: 'actions',
       actions: [
@@ -212,6 +235,13 @@ async function fetchCatalog({ cursor, limit, search, signal, complete }: OvTable
 function modelAction(action: string, _rows: unknown, row?: unknown) {
   if (action === 'knoba.installModel') {
     showCatalog.value = true
+    return
+  }
+  if (action === 'knoba.errorDetails') {
+    if (row && typeof row === 'object' && 'error' in row && typeof row.error === 'string') {
+      modelError.value = row.error
+      showModelError.value = true
+    }
     return
   }
   if (action !== 'knoba.startReindex' || busy.value) return

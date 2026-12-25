@@ -64,7 +64,12 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
           title: 'knoba.documentError',
           key: 'error',
           format: [
-            { rules: { type: 'required', params: true }, icon: '$mdiAlertCircleOutline' },
+            {
+              rules: { type: 'required', params: true },
+              icon: '$mdiAlert',
+              size: 'x-small',
+              color: 'warning',
+            },
             { hidden: true },
           ],
         },
