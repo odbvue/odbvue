@@ -448,7 +448,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       budgetSeconds,
       deadline,
       foundWork,
-      failures,
     } = body.variables({
       owner: odbType.guid(),
       storage: odbType.guid(),
@@ -478,7 +477,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       budgetSeconds: odbType.number(),
       deadline: odbType.timestamp(),
       foundWork: odbType.boolean(),
-      failures: odbType.integer(),
     })
     body.query(
       odbQuery()
@@ -501,7 +499,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       deadline,
       plsqlExpr.add(odbOracle.utcNow(), plsqlExpr.interval(budgetSeconds, 'SECOND')),
     )
-    body.set(foundWork, true).set(failures, 0)
+    body.set(foundWork, true)
     body.while(
       cond.and([cond.eq(foundWork, true), cond.lt(odbOracle.utcNow(), deadline)]),
       (worker) => {
@@ -519,12 +517,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             skipped.call(
               odbDbmsOutput.putLine(
                 odbLiteral('Skipped: another indexing operation holds the global lock.'),
-              ),
-            )
-            skipped.ifThen(cond.gt(failures, 0), (failed) =>
-              failed.raiseApplicationError(
-                -20001,
-                odbLiteral('One or more Knoba indexing jobs failed'),
               ),
             )
             skipped.return()
@@ -807,7 +799,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               work.call(log.invoke(odbLiteral('Execution completed.'), output))
               work.whenOthers((failed) => {
                 failed.set(error, odbOracle.substr(odbOracle.sqlerrm(), 1, 2000))
-                failed.set(failures, plsqlExpr.add(failures, 1))
                 failed.call(log.invoke(error, output))
                 failed.call(odbDbmsOutput.putLine(odbDbmsUtility.formatErrorBacktrace()))
                 failed.set(
@@ -858,9 +849,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     )
     body.ifThen(cond.eq(foundWork, false), (empty) =>
       empty.call(odbDbmsOutput.putLine(odbLiteral('No queued indexing jobs.'))),
-    )
-    body.ifThen(cond.gt(failures, 0), (failed) =>
-      failed.raiseApplicationError(-20001, odbLiteral('One or more Knoba indexing jobs failed')),
     )
   })
 

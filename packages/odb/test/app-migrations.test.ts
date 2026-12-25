@@ -1076,14 +1076,15 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain("status = 'READY', model_name = l_model")
     expect(worker).toContain('ROLLBACK TO index_start')
     expect(worker).toContain("status = 'FAILED', error = l_error")
+    expect(worker).toContain("UPDATE knb_documents SET status = 'FAILED', error = l_error")
+    expect(worker).toContain('WHERE id = j.document_id')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_text)')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_embedding)')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_content)')
     expect(worker).toContain('DBMS_LOB.FREETEMPORARY(l_content)')
-    expect(worker).toContain('l_failures := l_failures + 1')
-    expect(worker).toMatch(
-      /COMMIT;\s+END LOOP;[\s\S]*IF l_failures > 0 THEN\s+raise_application_error/,
-    )
+    expect(worker).not.toContain('l_failures')
+    expect(worker).not.toContain('One or more Knoba indexing jobs failed')
+    expect(worker).toMatch(/COMMIT;\s+END LOOP;/)
     expect(sql).toContain('KNOBA_FILE_SIZE_MISMATCH')
     const up = migration.compile().up().join('\n')
     expect(up).toContain('REFERENCES ODBVUE.knb_chunks(id) ON DELETE CASCADE')
@@ -1115,7 +1116,7 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toMatch(/LOOP\s+l_found_work := TRUE;\s+l_error := NULL;/)
     expect(worker).toMatch(/refresh_reindex\(\);\s+END LOOP;\s+COMMIT;\s+END LOOP;/)
     expect(worker.slice(query, commit)).not.toContain('RETURN;')
-    expect(worker).toContain('One or more Knoba indexing jobs failed')
+    expect(worker).not.toContain('One or more Knoba indexing jobs failed')
     expect(migration.compile().up().join('\n')).toContain("'KNOBA_INDEX_BUDGET_SECONDS', '55'")
   })
 
