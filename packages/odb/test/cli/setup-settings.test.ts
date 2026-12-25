@@ -155,6 +155,18 @@ const storageFileSettings = {
   s3_default_hot_days: '0',
   s3_sync_batch_size: '10',
 }
+const modelCatalogEntry = {
+  model_name: 'MULTILINGUAL_E5_SMALL',
+  label: 'multilingual-e5-small',
+  languages: 'MULTILINGUAL',
+  dimensions: 384,
+  size_mb: 76.8,
+  license: 'MIT',
+  entry_name: 'multilingual_e5_small.onnx',
+  passage_prefix: 'passage: ',
+  query_prefix: 'query: ',
+  url: 'https://objectstorage.us-ashburn-1.oraclecloud.com/p/test-token/n/example/b/models/o/model.zip',
+}
 const completeSettingsFile = Object.fromEntries(
   Object.entries(settings).map(([key, value]) => [
     key.startsWith('auth_') || key === 'app_public_url' ? key : `smtp_${key}`,
@@ -522,6 +534,86 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     )
     expect(state.connection.execute).toHaveBeenCalledOnce()
     expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('imports model metadata and secret URLs with bound values and exact HTTPS ACLs', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: { 'multilingual-e5-small': modelCatalogEntry },
+      }),
+    )
+    await runSetupSettings('settings.json')
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql).toContain(
+      'APP.knb_catalog_setup.configure(:model_0_id, :model_0_model_name, :model_0_label, :model_0_languages, :model_0_dimensions, :model_0_size_mb, :model_0_license, :model_0_entry_name, :model_0_passage_prefix, :model_0_query_prefix, :model_0_url)',
+    )
+    expect(sql).toContain('APP.odb_acl.add_http(:model_0_host, 443)')
+    expect(sql).not.toContain(modelCatalogEntry.url)
+    expect(values).toMatchObject({
+      model_0_id: 'multilingual-e5-small',
+      ...Object.fromEntries(
+        Object.entries(modelCatalogEntry).map(([key, value]) => [`model_0_${key}`, value]),
+      ),
+      model_0_host: 'objectstorage.us-ashburn-1.oraclecloud.com',
+    })
+    expect(values).not.toHaveProperty('knoba_model_catalog')
+    expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('imports multiple models atomically and supplies empty optional prefixes', async () => {
+    const { passage_prefix: _passage, query_prefix: _query, ...withoutPrefixes } = modelCatalogEntry
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: {
+          small: modelCatalogEntry,
+          another: { ...withoutPrefixes, model_name: 'ANOTHER_MODEL' },
+        },
+      }),
+    )
+    await runSetupSettings('settings.json')
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql.match(/knb_catalog_setup\.configure\(/g)).toHaveLength(2)
+    expect(values).toMatchObject({
+      model_1_id: 'another',
+      model_1_model_name: 'ANOTHER_MODEL',
+      model_1_passage_prefix: '',
+      model_1_query_prefix: '',
+    })
+    expect(state.connection.execute).toHaveBeenCalledOnce()
+    expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('rolls back catalog setup if database configuration fails', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: { small: modelCatalogEntry },
+      }),
+    )
+    state.connection.execute.mockRejectedValueOnce(new Error('catalog configuration failed'))
+    await expect(runSetupSettings('settings.json')).rejects.toThrow('catalog configuration failed')
+    expect(state.connection.rollback).toHaveBeenCalledOnce()
+    expect(state.connection.commit).not.toHaveBeenCalled()
+    expect(state.success).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { 'Invalid ID': modelCatalogEntry },
+    { model: { ...modelCatalogEntry, url: 'https://example.com/model.zip' } },
+    { model: { ...modelCatalogEntry, url: `${modelCatalogEntry.url}?token=secret` } },
+    { model: { ...modelCatalogEntry, dimensions: 0 } },
+    { model: { ...modelCatalogEntry, entry_name: '../model.onnx' } },
+    { model: { ...modelCatalogEntry, query_prefix: null } },
+    { one: modelCatalogEntry, two: modelCatalogEntry },
+    { model: { ...modelCatalogEntry, unexpected: true } },
+  ])('rejects invalid model catalog entries before connecting', async (knoba_model_catalog) => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({ ...completeSettingsFile, knoba_model_catalog }),
+    )
+    await expect(runSetupSettings('settings.json')).rejects.toThrow()
+    expect(state.connected).not.toHaveBeenCalled()
   })
 
   it('rejects incomplete named credentials before connecting instead of partially importing', async () => {

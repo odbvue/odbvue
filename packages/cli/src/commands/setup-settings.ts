@@ -43,6 +43,12 @@ endpoint table using the Settings master key. Reimport a name to rotate credenti
 changing its location requires a new name. Omitted names and old ACLs are retained.
 S3_DEFAULT may select an existing name without importing credentials or changing ACLs.
 The old flat S3_ENDPOINT/REGION/BUCKET/credential/PREFIX keys are not accepted.
+Optional knoba_model_catalog maps IDs to model_name, label, languages, dimensions,
+size_mb, license, entry_name, url, and optional passage_prefix and query_prefix.
+IDs use lowercase letters/digits and hyphens. URLs must be Oracle Object Storage
+ZIP URLs; they are bound and encrypted. Setup grants exact-host HTTPS ACLs.
+Omitted models are retained. Model names, dimensions and prefixes cannot change
+for an existing ID. Keep the settings file private.
 AUTH_LDAP_ENABLED accepts true/false; omitted file values preserve the current policy.
 Interactive setup offers LDAP disabled by default. When enabled, supply AUTH_LDAP_HOST,
 AUTH_LDAP_PORT (default 389), AUTH_LDAP_BASE_DN, AUTH_LDAP_LOGIN_ATTRIBUTE (uid),

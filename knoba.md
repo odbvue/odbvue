@@ -74,10 +74,10 @@ I'd distinguish **file storage** from **knowledge indexing**: a document may be 
 
 Your three roles are a good starting point.
 
-| Role                 | Access                                                               |
-| -------------------- | -------------------------------------------------------------------- |
-| `knowledge-chat`     | Chat tab, search, view permitted source references                   |
-| `knowledge-sources`  | Sources tab, upload, download, delete, retry indexing                |
+| Role                 | Access                                                            |
+| -------------------- | ----------------------------------------------------------------- |
+| `knowledge-chat`     | Chat tab, search, view permitted source references                |
+| `knowledge-sources`  | Sources tab, upload, download, delete, retry indexing             |
 | `knowledge-settings` | Models and Reindexing tabs, manage models and initiate reindexing |
 
 Each tab should appear only when the user has its corresponding role. **Backend endpoints must enforce the same permissions**, independently of the UI.
@@ -197,11 +197,19 @@ Also at the end some Sandbox capability page would be nice.
   The migration account must be able to grant these privileges. The database
   must provide the `APEX_ZIP.GET_DIR_ENTRIES` API and the
   `DBMS_VECTOR.LOAD_ONNX_MODEL` BLOB overload.
-- The Models tab offers Oracle's prebuilt MiniLM-L12 and multilingual-E5-small
-  embedding models. Configure `KNOBA_MODEL_MINILM_L12_URL` and
-  `KNOBA_MODEL_E5_SMALL_URL` as secret settings with the corresponding ZIP
-  object URLs from [Oracle's model catalog](https://docs.oracle.com/en/database/oracle/oracle-database/26/vecse/import-pretrained-models-onnx-format-vector-generation-database.html).
-  They are unavailable until configured. The installer uses the configured
+- The Models tab lists the catalog imported from the optional
+  `knoba_model_catalog` object in a private `ov ss` settings file. Each
+  lowercase hyphenated ID maps to an object with `model_name`, `label`,
+  `languages`, `dimensions`, `size_mb`, `license`, `entry_name` and `url`;
+  `passage_prefix` and `query_prefix` are optional. Supply the published ZIP
+  URLs from [Oracle's model catalog](https://docs.oracle.com/en/database/oracle/oracle-database/26/vecse/import-pretrained-models-onnx-format-vector-generation-database.html)
+  along with their model metadata and exact archive entry names. Setup creates
+  or updates entries and secret URL settings and grants exact-host HTTPS ACLs.
+  Omitted entries are unchanged. An existing ID's model name, dimensions and
+  prefixes are immutable to avoid invalidating existing embeddings; use a new
+  ID and model name for a different configuration. The catalog is empty until
+  settings are imported.
+  The installer uses the configured
   URL without a database credential, so the database must have network access
   and the URL must itself permit access. Pre-authenticated URLs are secrets;
   never put them in migration source, logs, or issue reports. Configure the
@@ -216,11 +224,12 @@ Also at the end some Sandbox capability page would be nice.
   the installation table manually for status. A session-scoped lock prevents
   overlapping workers across commits, duplicate requests are rejected, and
   interrupted work is recovered. Catalog ZIP downloads and extracted model
-  entries are limited to 512 MiB each. Model loading is followed by a test
+  entries are limited to 1.5 GiB each. Model loading is followed by a test
   embedding, but deployment-specific installation and inference remain unverified.
   A model left in Oracle after a failed test is excluded from selection; an
   administrator must remove the failed model before retrying its installation.
-  Multilingual E5 uses the model's `passage:` and `query:` input prefixes.
+  Both multilingual E5 models use metadata-defined `passage:` and `query:`
+  input prefixes.
 - Selecting a model queues a reindex. The scheduler processes one queued job
   per minute. A REINDEX job stays running until its child document jobs finish;
   child failures make the batch fail, and an empty batch completes immediately.

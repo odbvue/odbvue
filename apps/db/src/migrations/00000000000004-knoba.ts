@@ -26,6 +26,7 @@ import {
   validateModelInstallRequest,
   type Package,
 } from '@odbvue/odb'
+import { knbCatalogSetup, knbModelCatalog } from '../knoba-model-catalog.js'
 
 const knbDocuments = odbTable('knb_documents', (table) => ({
   id: table.guid().primaryKey(),
@@ -87,18 +88,6 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   .index('knb_jobs_ix_status', (columns) => [columns.status, columns.createdAt, columns.id])
   .index('knb_jobs_ix_parent', (columns) => [columns.parentId])
 
-const knbModelCatalog = odbTable('knb_model_catalog', (table) => ({
-  id: table.string(64).primaryKey(),
-  modelName: table.string(123).notNull(),
-  label: table.string(128).notNull(),
-  languages: table.string(128).notNull(),
-  dimensions: table.number().precision(10).notNull(),
-  sizeMb: table.number().notNull(),
-  license: table.string(64).notNull(),
-  settingId: table.string(128).notNull(),
-  entryName: table.string(255).notNull(),
-})).unique('knb_model_catalog_uq_name', (columns) => [columns.modelName])
-
 const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   modelName: table.string(123).primaryKey(),
   settingId: table.string(128).notNull(),
@@ -157,6 +146,23 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         .where(cond.ne(installation.status, 'INSTALLED')),
     )
   }
+  const modelPrefixes = pkg.proc(
+    'model_prefixes',
+    {
+      in: { modelName: odbType.string(128) },
+      out: { passage: odbType.string(64), query: odbType.string(64) },
+    },
+    ({ params: { modelName, passage, query }, body }) => {
+      body.query(
+        odbQuery()
+          .selectFrom(knbModelCatalog)
+          .select([knbModelCatalog.passagePrefix, knbModelCatalog.queryPrefix])
+          .into(passage, query)
+          .where(cond.eq(knbModelCatalog.modelName, modelName)),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.set(passage, null).set(query, null))
+    },
+  )
   const log = pkg.proc(
     'log_output',
     { in: { message: odbType.string(4000) }, inOut: { output: odbType.string(4000) } },
@@ -430,6 +436,8 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       error,
       finished,
       output,
+      passagePrefix,
+      queryPrefix,
     } = body.variables({
       owner: odbType.guid(),
       storage: odbType.guid(),
@@ -454,6 +462,8 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       error: odbType.string(2000),
       finished: odbType.boolean(),
       output: odbType.string(4000),
+      passagePrefix: odbType.string(64),
+      queryPrefix: odbType.string(64),
     })
     body.block((lock) => {
       const busy = lock.exception('indexing_busy', -54)
@@ -566,6 +576,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               )
             },
             (indexing) => {
+              indexing.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
               indexing.query(
                 odbQuery()
                   .selectFrom(knbDocuments)
@@ -647,18 +658,12 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 cond.and([cond.lte(offset, odbDbmsLob.getLength(text)), cond.eq(finished, false)]),
                 (chunking) => {
                   chunking.set(chunk, odbDbmsLob.substr(text, chunkSize, offset))
-                  chunking.ifThen(
-                    cond.eq(model, 'MULTILINGUAL_E5_SMALL'),
-                    (e5) =>
-                      e5.call(
-                        odbAIModels.embed(
-                          model,
-                          odbOracle.toClob(plsqlExpr.concat('passage: ', chunk)),
-                          embedding,
-                        ),
-                      ),
-                    (other) =>
-                      other.call(odbAIModels.embed(model, odbOracle.toClob(chunk), embedding)),
+                  chunking.call(
+                    odbAIModels.embed(
+                      model,
+                      odbOracle.toClob(plsqlExpr.concat(passagePrefix, chunk)),
+                      embedding,
+                    ),
                   )
                   chunking.ifThen(cond.isNull(embedding), (invalid) =>
                     invalid.raiseApplicationError(
@@ -1554,10 +1559,12 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       const chunks = knbChunks.as('c')
       const documents = knbDocuments.as('d')
       const vectors = knbVectors.as('v')
-      const { model, meta, embedding } = body.variables({
+      const { model, meta, embedding, passagePrefix, queryPrefix } = body.variables({
         model: odbSettings.types.value,
         meta: odbSettings.types.meta,
         embedding: odbType.clob(),
+        passagePrefix: odbType.string(64),
+        queryPrefix: odbType.string(64),
       })
       body.ifThen(
         cond.or([
@@ -1569,17 +1576,13 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         (invalid) => invalid.invalid('KNOBA_SEARCH_INVALID'),
       )
       body.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), model, meta))
-      body.ifThen(
-        cond.eq(model, 'MULTILINGUAL_E5_SMALL'),
-        (e5) =>
-          e5.call(
-            odbAIModels.embed(
-              model,
-              odbOracle.toClob(plsqlExpr.concat('query: ', question)),
-              embedding,
-            ),
-          ),
-        (other) => other.call(odbAIModels.embed(model, question, embedding)),
+      body.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
+      body.call(
+        odbAIModels.embed(
+          model,
+          odbOracle.toClob(plsqlExpr.concat(queryPrefix, question)),
+          embedding,
+        ),
       )
       body.openFor(
         items,
@@ -1629,6 +1632,7 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbChunks)
   .install(knbJobs)
   .install(knbModelCatalog)
+  .install(knbCatalogSetup)
   .install(knbModelInstalls)
   .install(knbVectorStorage)
   .install(knobaPackage)
@@ -1660,47 +1664,7 @@ export const migration = defineMigration('00000000000004_knoba', {
         value: 'DOC_MODEL',
         meta: { label: 'Knoba active embedding model', type: 'string' },
       },
-      {
-        id: 'KNOBA_MODEL_MINILM_L12_URL',
-        value: '',
-        meta: { label: 'Knoba MiniLM L12 model archive URL', type: 'string', secret: 'Y' },
-      },
-      {
-        id: 'KNOBA_MODEL_E5_SMALL_URL',
-        value: '',
-        meta: {
-          label: 'Knoba multilingual E5 small model archive URL',
-          type: 'string',
-          secret: 'Y',
-        },
-      },
     ),
-  )
-  .upQuery(
-    odbQuery().insertInto(knbModelCatalog).values({
-      id: 'all-minilm-l12-v2',
-      modelName: 'ALL_MINILM_L12_V2',
-      label: 'all-MiniLM-L12-v2',
-      languages: 'ENGLISH',
-      dimensions: 384,
-      sizeMb: 116.92,
-      license: 'Apache-2.0',
-      settingId: 'KNOBA_MODEL_MINILM_L12_URL',
-      entryName: 'all_MiniLM_L12_v2.onnx',
-    }),
-  )
-  .upQuery(
-    odbQuery().insertInto(knbModelCatalog).values({
-      id: 'multilingual-e5-small',
-      modelName: 'MULTILINGUAL_E5_SMALL',
-      label: 'multilingual-e5-small',
-      languages: 'MULTILINGUAL',
-      dimensions: 384,
-      sizeMb: 76.8,
-      license: 'MIT',
-      settingId: 'KNOBA_MODEL_E5_SMALL_URL',
-      entryName: 'multilingual_e5_small.onnx',
-    }),
   )
   .install(
     odbScheduler.seed({

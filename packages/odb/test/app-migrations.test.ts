@@ -1034,7 +1034,9 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain("d.status = 'READY'")
     expect(sql).toContain('JOIN knb_chunk_vectors v ON v.chunk_id = c.id')
     expect(sql).toContain('c.model_name = l_model')
-    expect(sql).toContain('pck_ai_models.embed(l_model, p_question, l_embedding)')
+    expect(sql).toContain(
+      'pck_ai_models.embed(l_model, TO_CLOB(l_query_prefix || p_question), l_embedding)',
+    )
     expect(sql).toContain('VECTOR_DISTANCE(v.embedding, TO_VECTOR(l_embedding), COSINE)')
     expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_question))')
     const endpoint = compileApplicationEndpoints(knobaPackage.application())
@@ -1066,7 +1068,9 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain('q.id IS NULL')
     expect(worker).toContain('odb_storage.read(l_owner, l_storage')
     expect(worker).toContain('DBMS_LOB.CONVERTTOCLOB')
-    expect(worker).toContain('pck_ai_models.embed(l_model, TO_CLOB(l_chunk), l_embedding)')
+    expect(worker).toContain(
+      'pck_ai_models.embed(l_model, TO_CLOB(l_passage_prefix || l_chunk), l_embedding)',
+    )
     expect(worker).toContain('INSERT INTO knb_chunk_vectors')
     expect(worker).toContain('DELETE FROM knb_chunks WHERE document_id = j.document_id')
     expect(worker).toContain("status = 'READY', model_name = l_model")
@@ -1270,8 +1274,16 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('settings.id = knb_model_catalog.setting_id')
     expect(sql).toContain('pending_install.model_name = user_mining_models.model_name')
     expect(sql).toContain("pending_install.status != 'INSTALLED'")
-    expect(sql).toContain("'passage: ' || l_chunk")
-    expect(sql).toContain("'query: ' || p_question")
+    expect(sql).toContain('l_passage_prefix || l_chunk')
+    expect(sql).toContain('l_query_prefix || p_question')
+    const prefixes = sql.slice(
+      sql.indexOf('PROCEDURE model_prefixes(', sql.indexOf('PACKAGE BODY')),
+      sql.indexOf('END model_prefixes;'),
+    )
+    expect(prefixes).toContain('SELECT passage_prefix, query_prefix')
+    expect(prefixes).toContain('WHEN NO_DATA_FOUND THEN')
+    expect(prefixes).toContain('p_passage := NULL')
+    expect(prefixes).toContain('p_query := NULL')
   })
 
   it('qualifies the catalog installation lookup when both tables have an id', async () => {
@@ -1291,11 +1303,11 @@ describe('app-owned ORDS migrations', () => {
     const body = sql.indexOf('PROCEDURE install_zip(', start + 1)
     const install = sql.slice(body, sql.indexOf('END install_zip;', body))
     expect(install).toContain('DBMS_CLOUD.GET_OBJECT(')
-    expect(install).toContain('endoffset => 536870912')
-    expect(install).toContain('DBMS_LOB.GETLENGTH(l_archive) > 536870912')
+    expect(install).toContain('endoffset => 1610612736')
+    expect(install).toContain('DBMS_LOB.GETLENGTH(l_archive) > 1610612736')
     expect(install).toContain('APEX_ZIP.GET_DIR_ENTRIES(l_archive)')
     expect(install).toContain('l_entries.EXISTS(p_entry_name) = FALSE')
-    expect(install).toContain('l_entries(p_entry_name).uncompressed_length > 536870912')
+    expect(install).toContain('l_entries(p_entry_name).uncompressed_length > 1610612736')
     expect(install).toContain('APEX_ZIP.GET_FILE_CONTENT(l_archive, l_entries(p_entry_name))')
     expect(install).toContain(
       'DBMS_LOB.GETLENGTH(l_model) != l_entries(p_entry_name).uncompressed_length',
@@ -1304,16 +1316,31 @@ describe('app-owned ORDS migrations', () => {
     expect(install).not.toContain('SQLERRM')
   })
 
-  it('emits each Knoba catalog seed as a separate deployment statement', async () => {
+  it('creates an empty catalog with a transactional, secret-backed configuration procedure', async () => {
     const sql = emitMigrationSql((await load('00000000000004-knoba')).compile().up())
     const statements = splitSqlStatements(sql)
     const seeds = statements.filter((statement) =>
       statement.startsWith('INSERT INTO ODBVUE.knb_model_catalog '),
     )
-    expect(seeds).toHaveLength(2)
-    expect(seeds[0]).toContain("'all-minilm-l12-v2'")
-    expect(seeds[0]).not.toContain("'multilingual-e5-small'")
-    expect(seeds[1]).toContain("'multilingual-e5-small'")
+    expect(seeds).toHaveLength(0)
+    expect(sql).not.toContain("'multilingual-e5-base'")
+    expect(sql).toContain('CREATE OR REPLACE PACKAGE ODBVUE.KNB_CATALOG_SETUP_BLUE')
+    expect(sql).toContain('KNOBA_CATALOG_IDENTITY_IMMUTABLE')
+    expect(sql).toContain('odb_settings.write(l_setting_id, p_uri')
+    expect(sql).toContain('{"secret":"Y","type":"string"}')
+    const setup = sql.slice(
+      sql.indexOf(
+        'PROCEDURE configure(',
+        sql.indexOf('PACKAGE BODY ODBVUE.KNB_CATALOG_SETUP_BLUE'),
+      ),
+      sql.indexOf('END configure;', sql.indexOf('PACKAGE BODY ODBVUE.KNB_CATALOG_SETUP_BLUE')),
+    )
+    expect(setup).toContain('FOR UPDATE')
+    expect(setup).toContain("UPPER(REPLACE(p_id, '-', '_'))")
+    expect(setup).toContain('l_old_dimensions != p_dimensions')
+    expect(setup).toContain('NVL(l_old_passage, CHR(1))')
+    expect(setup).toContain('NVL(l_old_query, CHR(1))')
+    expect(setup).not.toContain('COMMIT;')
     expect(
       statements.filter((statement) => statement.startsWith('INSERT INTO ODBVUE.knb_index_jobs ')),
     ).toHaveLength(1)
@@ -1391,7 +1418,7 @@ describe('app-owned ORDS migrations', () => {
       ['pck_app'],
       ['pck_sandbox'],
       ['pck_admin'],
-      ['pck_ai_models', 'pck_knoba'],
+      ['pck_ai_models', 'knb_catalog_setup', 'pck_knoba'],
     ])
     const up = compiled.map((migration) => migration.up().join('\n'))
     for (const [index, marker] of [

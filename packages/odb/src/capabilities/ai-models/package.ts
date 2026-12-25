@@ -141,7 +141,7 @@ export const odbAIModels = odbPackage('pck_ai_models', (pkg) => {
         model: odbType.blob(),
         entries: odbZip.entriesType,
       })
-      const maxBytes = 536870912
+      const maxBytes = 1610612736
       validateModelInstallRequest(body, modelName, uri, 'zip')
       body.ifThen(
         cond.or([

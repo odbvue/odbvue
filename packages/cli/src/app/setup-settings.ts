@@ -10,6 +10,7 @@ import {
   odbStorage,
   withConnection,
 } from '@odbvue/odb'
+import { knbCatalogSetup } from '@odbvue/db'
 
 import { SecretsStore } from '../adapters/secrets-store.js'
 import { ConfigStore } from '../adapters/config-store.js'
@@ -23,6 +24,19 @@ type S3EndpointConfig = {
   access_key_id: string
   secret_access_key: string
   prefix: string
+}
+
+type ModelCatalogEntry = {
+  model_name: string
+  label: string
+  languages: string
+  dimensions: number
+  size_mb: number
+  license: string
+  entry_name: string
+  passage_prefix: string
+  query_prefix: string
+  url: string
 }
 
 type SetupSettings = {
@@ -57,6 +71,7 @@ type SetupSettings = {
   s3_default?: string
   s3_default_hot_days?: string | number
   s3_sync_batch_size?: string | number
+  knoba_model_catalog?: Record<string, ModelCatalogEntry>
 }
 
 const hostValid = (value: unknown) =>
@@ -107,6 +122,95 @@ const storagePrefixValid = (value: unknown) =>
   (value === '' || (/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes('..')))
 const storageNameValid = (value: unknown) =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value)
+const modelTextValid = (field: unknown, length: number, optional = false): field is string =>
+  typeof field === 'string' &&
+  field.length <= length &&
+  (optional || field.trim().length > 0) &&
+  [...field].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127)
+const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(
+      'Invalid setting: knoba_model_catalog must be an object of model configurations',
+    )
+  }
+  const result: Record<string, ModelCatalogEntry> = {}
+  const names = new Set<string>()
+  for (const [id, entry] of Object.entries(value)) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length > 64) {
+      throw new Error('Invalid Knoba model catalog ID')
+    }
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Invalid Knoba model catalog configuration: ${id}`)
+    }
+    const config: Record<string, unknown> = {}
+    const fields = new Set([
+      'model_name',
+      'label',
+      'languages',
+      'dimensions',
+      'size_mb',
+      'license',
+      'entry_name',
+      'passage_prefix',
+      'query_prefix',
+      'url',
+    ])
+    for (const [key, field] of Object.entries(entry)) {
+      const normalized = key.toLowerCase()
+      if (!fields.has(normalized) || Object.hasOwn(config, normalized)) {
+        throw new Error(`Unknown or duplicate Knoba model catalog field: ${id}.${key}`)
+      }
+      config[normalized] = field
+    }
+    const { model_name, label, languages, dimensions, size_mb, license, entry_name, url } = config
+    const passage_prefix = config.passage_prefix === undefined ? '' : config.passage_prefix
+    const query_prefix = config.query_prefix === undefined ? '' : config.query_prefix
+    if (
+      typeof model_name !== 'string' ||
+      !/^[A-Za-z][A-Za-z0-9_$#]{0,122}$/.test(model_name) ||
+      !modelTextValid(label, 128) ||
+      !modelTextValid(languages, 128) ||
+      typeof dimensions !== 'number' ||
+      !Number.isInteger(dimensions) ||
+      dimensions < 1 ||
+      dimensions > 65535 ||
+      typeof size_mb !== 'number' ||
+      !Number.isFinite(size_mb) ||
+      size_mb <= 0 ||
+      size_mb > 1000000 ||
+      !modelTextValid(license, 64) ||
+      typeof entry_name !== 'string' ||
+      entry_name.length > 255 ||
+      !/^[A-Za-z0-9_.-]+[.]onnx$/i.test(entry_name) ||
+      !modelTextValid(passage_prefix, 64, true) ||
+      !modelTextValid(query_prefix, 64, true) ||
+      typeof url !== 'string' ||
+      url.length > 2000 ||
+      !/^https:\/\/([a-z0-9-]+\.)*objectstorage\.[a-z0-9-]+\.(oraclecloud\.com|oci\.customer-oci\.com)\/[^\s?#]*\.zip$/i.test(
+        url,
+      )
+    ) {
+      throw new Error(
+        `Invalid Knoba model catalog configuration: ${id}; no settings or ACLs were changed`,
+      )
+    }
+    if (names.has(model_name.toUpperCase())) throw new Error(`Duplicate Knoba model name: ${id}`)
+    names.add(model_name.toUpperCase())
+    result[id] = {
+      model_name,
+      label,
+      languages,
+      dimensions,
+      size_mb,
+      license,
+      entry_name,
+      passage_prefix,
+      query_prefix,
+      url,
+    }
+  }
+  return result
+}
 const parseS3Endpoints = (value: unknown): Record<string, S3EndpointConfig> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid setting: s3 must be an object of named endpoint configurations')
@@ -317,6 +421,13 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
     }
     for (const [key, value] of Object.entries(values)) {
       const normalized = key.toLowerCase()
+      if (normalized === 'knoba_model_catalog') {
+        if (Object.hasOwn(fileSettings, normalized)) {
+          throw new Error(`Duplicate setting key (case-insensitive): ${key}`)
+        }
+        fileSettings[normalized] = parseModelCatalog(value)
+        continue
+      }
       if (normalized === 's3') {
         if (Object.hasOwn(fileSettings, 's3')) {
           throw new Error(`Duplicate setting key (case-insensitive): ${key}`)
@@ -664,6 +775,21 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       ),
     ),
     ...(settings.s3_default ? [odbStorage.useS3(':s3_default')] : []),
+    ...Object.keys(settings.knoba_model_catalog ?? {}).map((_, index) =>
+      knbCatalogSetup.configure(
+        `:model_${index}_id`,
+        `:model_${index}_model_name`,
+        `:model_${index}_label`,
+        `:model_${index}_languages`,
+        `:model_${index}_dimensions`,
+        `:model_${index}_size_mb`,
+        `:model_${index}_license`,
+        `:model_${index}_entry_name`,
+        `:model_${index}_passage_prefix`,
+        `:model_${index}_query_prefix`,
+        `:model_${index}_url`,
+      ),
+    ),
     ...authWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
   ]
     .map((call) => `  ${schema}.${call.toSQL()};`)
@@ -688,12 +814,25 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       return `  ${schema}.${odbAcl.addHttp(`:s3_${index}_host`, `:s3_${index}_port`).toSQL()};`
     })
     .join('\n')
+  const modelBindings: Record<string, string | number> = {}
+  const modelEntries = Object.entries(settings.knoba_model_catalog ?? {})
+  const modelAcl = modelEntries
+    .map(([id, entry], index) => {
+      modelBindings[`model_${index}_id`] = id
+      for (const [key, field] of Object.entries(entry)) {
+        modelBindings[`model_${index}_${key}`] = field
+      }
+      modelBindings[`model_${index}_host`] = new URL(entry.url).hostname
+      return `  ${schema}.${odbAcl.addHttp(`:model_${index}_host`, 443).toSQL()};`
+    })
+    .join('\n')
 
   const sql = `BEGIN
 ${writes}
   ${schema}.${odbAcl.addSmtp(':host', ':port').toSQL()};
 ${googleAcl}
 ${storageAcl}
+${modelAcl}
 ${settings.auth_ldap_enabled ? `  ${schema}.${odbAcl.addLdap(':auth_ldap_host', ':ldap_port').toSQL()};` : ''}
 END;`
 
@@ -711,6 +850,7 @@ END;`
         ...googleBindings,
         ...(settings.auth_ldap_enabled ? { ldap_port: settings.auth_ldap_port } : {}),
         ...storageBindings,
+        ...modelBindings,
         port_value: String(settings.port),
         jwt_secret: auth_jwt_secret ?? randomBytes(32).toString('hex'),
         jwt_expiration: String(auth_jwt_expiration_seconds),
