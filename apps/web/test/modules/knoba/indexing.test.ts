@@ -579,7 +579,11 @@ describe('Knoba indexing feedback', () => {
     const component = await enterReindexing(wrapper)
     const options = component.props('options') as OvTableOptions
     const model = options.columns.find((column) => column.name === 'modelName')!
-    expect(OvFieldFormat('DOC_MODEL', model.format).text).toBe('DOC_MODEL (Active)')
+    const active = options.columns.find((column) => column.name === 'activeModel')!
+    expect(model.format).toBeUndefined()
+    expect(active.key).toBe('modelName')
+    expect(OvFieldFormat('DOC_MODEL', active.format).text).toBe('Active')
+    expect(OvFieldFormat('OTHER_MODEL', active.format).text).toBe('')
     const actions = options.columns.find((column) => column.name === 'actions')!.actions!
     expect(OvActionFormat('INSTALL_QUEUED', actions[0]!)).toMatchObject({ hidden: true })
     expect(OvActionFormat('REINDEX_COMPLETE', actions[0]!)).not.toHaveProperty('hidden')
@@ -611,7 +615,7 @@ describe('Knoba indexing feedback', () => {
       expect(OvActionFormat(state, actions[0]!)).toMatchObject({ hidden: true })
     }
     for (const state of ['INSTALLED', 'REINDEX_COMPLETE', 'REINDEX_FAILED']) {
-      expect(OvActionFormat(state, actions[0]!)).not.toHaveProperty('hidden')
+      expect(OvActionFormat(state, actions[0]!)).toMatchObject({ icon: '$mdiDatabaseSync' })
     }
     component.vm.$emit('action', 'knoba.startReindex', [], {
       modelName: 'QUEUED_MODEL',
@@ -665,6 +669,25 @@ describe('Knoba indexing feedback', () => {
       const wrapper = await setup(locale)
       await click(wrapper, 'models-tab')
       const installations = wrapper.findComponent(table)
+      const active = (installations.props('options') as OvTableOptions).columns.find(
+        (column) => column.name === 'activeModel',
+      )!
+      expect(active.label).toBe('knoba.activeModel')
+      expect(OvFieldFormat('DOC_MODEL', active.format).text).toBe('')
+      get.mockResolvedValueOnce(response({ items: [], activeModel: 'DOC_MODEL' }))
+      installations.vm.$emit('fetch', {
+        limit: 5,
+        signal: new AbortController().signal,
+        complete: vi.fn<OvTableFetchRequest['complete']>(),
+      })
+      await flushPromises()
+      const activeAfterFetch = (installations.props('options') as OvTableOptions).columns.find(
+        (column) => column.name === 'activeModel',
+      )!
+      expect(OvFieldFormat('DOC_MODEL', activeAfterFetch.format).text).toBe(
+        messages[locale]['knoba.activeModel'],
+      )
+      expect(OvFieldFormat('OTHER_MODEL', activeAfterFetch.format).text).toBe('')
       const status = (installations.props('options') as OvTableOptions).columns.find(
         (column) => column.name === 'status',
       )!
@@ -707,6 +730,12 @@ describe('Knoba indexing feedback', () => {
       expect(OvFieldFormat('MULTILINGUAL', details[0]!.format).text).toBe(
         messages[locale]['knoba.multilingual'],
       )
+      const cell = mount(
+        { render: renderViewItem('DOC_MODEL', { ...activeAfterFetch, label: undefined }) },
+        { global: { stubs: { VChip: { template: '<span><slot /></span>' } } } },
+      )
+      expect(cell.text()).toBe(messages[locale]['knoba.activeModel'])
+      cell.unmount()
     },
   )
 

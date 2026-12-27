@@ -104,15 +104,22 @@ const modelOptions = computed<OvTableOptions>(() => ({
     { name: 'knoba.installModel', format: { text: 'knoba.installModel', prependIcon: '$mdiPlus' } },
   ],
   columns: [
+    { name: 'modelName', label: 'knoba.modelName' },
     {
-      name: 'modelName',
-      label: 'knoba.modelName',
-      format: activeModel.value
-        ? {
-            rules: { type: 'equals', params: activeModel.value },
-            text: `${activeModel.value} (${t('knoba.activeModel')})`,
-          }
-        : undefined,
+      name: 'activeModel',
+      key: 'modelName',
+      label: 'knoba.activeModel',
+      format: [
+        ...(activeModel.value
+          ? [
+              {
+                rules: { type: 'equals' as const, params: activeModel.value },
+                text: t('knoba.activeModel'),
+              },
+            ]
+          : []),
+        { text: '' },
+      ],
     },
     {
       name: 'status',
@@ -156,9 +163,9 @@ const modelOptions = computed<OvTableOptions>(() => ({
           format: busy.value
             ? [{ hidden: true }]
             : [
-                { rules: { type: 'equals', params: 'INSTALLED' }, icon: '$mdiRefresh' },
-                { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, icon: '$mdiRefresh' },
-                { rules: { type: 'equals', params: 'REINDEX_FAILED' }, icon: '$mdiRefresh' },
+                { rules: { type: 'equals', params: 'INSTALLED' }, icon: '$mdiDatabaseSync' },
+                { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, icon: '$mdiDatabaseSync' },
+                { rules: { type: 'equals', params: 'REINDEX_FAILED' }, icon: '$mdiDatabaseSync' },
                 { hidden: true },
               ],
         },

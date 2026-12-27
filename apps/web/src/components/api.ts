@@ -299,6 +299,7 @@ export type OvFormOptions = {
 
 export type OvTableColumn = {
   name: string
+  key?: string
   label?: string
   format?: OvFormat | OvFormat[]
   actions?: OvAction[]

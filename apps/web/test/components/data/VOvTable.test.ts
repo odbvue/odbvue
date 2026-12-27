@@ -876,6 +876,46 @@ describe('VOvTable', () => {
     expect(wrapper.text()).toContain('blocked')
   })
 
+  it.each([false, true])(
+    'renders a column from another field (mobile: %s)',
+    async (alwaysMobile) => {
+      const originalWidth = window.innerWidth
+      window.innerWidth = 1440
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      const wrapper = mountTable(
+        {
+          key: 'name',
+          alwaysMobile,
+          itemsPerPage: 2,
+          mobileItemsPerPage: 2,
+          columns: [
+            { name: 'name' },
+            {
+              name: 'selected',
+              key: 'name',
+              format: [
+                { rules: { type: 'equals', params: 'Alice' }, text: 'Selected' },
+                { text: '' },
+              ],
+            },
+          ],
+        },
+        sampleData.slice(0, 2),
+      )
+      try {
+        expect(wrapper.text()).toContain('Alice')
+        expect(wrapper.text()).toContain('Bob')
+        expect(wrapper.text().match(/Selected/g)).toHaveLength(1)
+        expect(wrapper.find('thead th').exists()).toBe(!alwaysMobile)
+      } finally {
+        wrapper.unmount()
+        window.innerWidth = originalWidth
+        window.dispatchEvent(new Event('resize'))
+      }
+    },
+  )
+
   it('renders search bar when search option is set', () => {
     const wrapper = mountTable({ ...baseOptions, search: { placeholder: 'Search...' } }, sampleData)
     const input = wrapper.find('input')

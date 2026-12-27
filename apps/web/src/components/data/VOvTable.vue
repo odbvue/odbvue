@@ -168,7 +168,7 @@
                       <component
                         :is="
                           renderViewItem(
-                            item[column.name],
+                            item[column.key],
                             columnViewOptions.get(column.name),
                             item,
                             {
@@ -229,7 +229,7 @@
                     <component
                       :is="
                         renderViewItem(
-                          item[column.name],
+                          item[column.key],
                           columnViewOptions.get(column.name),
                           item,
                           {
@@ -648,6 +648,7 @@ const columns = computed(() => {
     const { name, label } = column
     return {
       name,
+      key: column.key ?? name,
       title: t(label || name),
       align: column.align || options.align ? `text-${column.align || options.align}` : '',
       class: [

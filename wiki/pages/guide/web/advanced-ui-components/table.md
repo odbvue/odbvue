@@ -116,7 +116,9 @@ ui.success('settings.saved')
 
 - `key`: row identity field.
 - `stateKey`: optional stable, unique `sessionStorage` key, e.g. `'admin.audit'`.
-- `columns`: array of `{ name, label, format, actions, actionFormat, maxLength, align }`.
+- `columns`: array of `{ name, key, label, format, actions, actionFormat, maxLength, align }`.
+  Each column has a unique `name`; optional `key` selects the row field to display and
+  defaults to `name`. This allows multiple columns to display or format the same field.
 - `expand`: optional `OvViewOptions` for expandable row details. Item labels are display text,
   so translate them before passing the options. The `expand` slot overrides this view.
 - `search`: optional search label, placeholder, and default value.
