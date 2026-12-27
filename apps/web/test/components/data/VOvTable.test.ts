@@ -1,17 +1,22 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
 import { mdiPencil } from '@mdi/js'
 import {
   VAutocomplete,
   VBtn,
   VChip,
   VDialog,
+  VDefaultsProvider,
+  VListItem,
   VOverlay,
   VProgressLinear,
   VTextField,
 } from 'vuetify/components'
 import VOvForm from '@/components/forms/VOvForm.vue'
 import VOvTable from '@/components/data/VOvTable.vue'
+import VOvView from '@/components/data/VOvView.vue'
+import VOvDialog from '@/components/overlays/VOvDialog.vue'
 import { globalPlugins } from '../../support/components.setup'
 import type {
   OvFormSelectionField,
@@ -19,6 +24,7 @@ import type {
   OvTableData,
   OvTableFetchRequest,
   OvTablePage,
+  OvActionComplete,
 } from '@/components'
 import type { HttpResponse } from '@/capabilities/http/core'
 import { useUi } from '@/capabilities/ui'
@@ -931,6 +937,298 @@ describe('VOvTable', () => {
       sampleData,
     )
     expect(wrapper.html()).toContain('button')
+  })
+
+  it.each([false, true])(
+    'uses consistent row and footer sizing (mobile: %s)',
+    async (alwaysMobile) => {
+      const wrapper = mount(VOvTable, {
+        props: {
+          options: {
+            key: 'name',
+            alwaysMobile,
+            columns: [
+              {
+                name: 'name',
+                actions: [
+                  { name: 'rowText' },
+                  { name: 'rowIcon', format: { icon: '$mdiRefresh' } },
+                  { name: 'rowSmall', format: { size: 'small' } },
+                  { name: 'rowCompact', format: { icon: '$mdiPlus', density: 'compact' } },
+                  { name: 'rowGrouped', group: true },
+                ],
+              },
+            ],
+            actions: [
+              { name: 'text' },
+              { name: 'labeled', format: { prependIcon: '$mdiPlus' } },
+              { name: 'icon', format: { icon: '$mdiPlus' } },
+              { name: 'small', format: { size: 'small' } },
+              { name: 'compact', format: { icon: '$mdiPlus', density: 'compact' } },
+              { name: 'grouped', group: true },
+            ],
+          },
+          onFetch: ({ complete }: OvTableFetchRequest) =>
+            complete({ items: [{ name: 'Alice' }], nextCursor: 'next' }),
+        },
+        global: { plugins: globalPlugins },
+      })
+      try {
+        await flushPromises()
+        const buttons = wrapper.findAllComponents(VBtn)
+        const action = (name: string) =>
+          buttons.find((button) => button.attributes('name') === name)!
+        const icon = (name: string) => buttons.find((button) => button.props('icon') === name)!
+        expect(action('text').classes()).toContain('v-btn--size-default')
+        expect(action('labeled').classes()).toContain('v-btn--size-default')
+        expect(action('icon').classes()).toContain('v-btn--size-default')
+        expect(action('icon').classes()).toContain('v-btn--density-comfortable')
+        expect(action('small').classes()).toContain('v-btn--size-small')
+        expect(action('compact').classes()).toContain('v-btn--density-compact')
+        expect(action('rowText').classes()).toContain('v-btn--size-default')
+        expect(action('rowIcon').classes()).toContain('v-btn--size-default')
+        expect(action('rowIcon').classes()).toContain('v-btn--density-comfortable')
+        expect(action('rowSmall').classes()).toContain('v-btn--size-small')
+        expect(action('rowCompact').classes()).toContain('v-btn--density-compact')
+        const groupedButtons = buttons.filter(
+          (button) => button.props('icon') === '$mdiDotsVertical',
+        )
+        expect(groupedButtons).toHaveLength(2)
+        for (const button of groupedButtons) {
+          expect(button.classes()).toContain('v-btn--size-default')
+          expect(button.classes()).toContain('v-btn--density-comfortable')
+        }
+        for (const name of [
+          '$mdiRefresh',
+          '$mdiChevronLeft',
+          '$mdiChevronRight',
+          '$mdiDotsVertical',
+        ]) {
+          expect(icon(name).classes()).toContain('v-btn--size-default')
+          expect(icon(name).classes()).toContain('v-btn--density-comfortable')
+        }
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
+
+  it.each([
+    {
+      name: 'table-level',
+      defaults: { VOvTable: { VTable: { VBtn: { size: 'small', density: 'compact' } } } },
+      size: 'small',
+    },
+    { name: 'global', defaults: { VBtn: { density: 'compact' } }, size: 'default' },
+  ])('respects $name button defaults', async ({ defaults, size }) => {
+    const host = defineComponent({
+      setup: () => () =>
+        h(
+          VDefaultsProvider,
+          { defaults },
+          {
+            default: () =>
+              h(VOvTable, {
+                options: {
+                  key: 'name',
+                  columns: [
+                    { name: 'name', actions: [{ name: 'row', format: { icon: '$mdiPlus' } }] },
+                  ],
+                  actions: ['add'],
+                },
+                onFetch: ({ complete }: OvTableFetchRequest) =>
+                  complete({ items: [{ name: 'Alice' }] }),
+              }),
+          },
+        ),
+    })
+    const wrapper = mount(host, { global: { plugins: globalPlugins } })
+    try {
+      await flushPromises()
+      const buttons = wrapper.findAllComponents(VBtn)
+      const action = buttons.find((button) => button.attributes('name') === 'add')!
+      const refresh = buttons.find((button) => button.props('icon') === '$mdiRefresh')!
+      const row = buttons.find((button) => button.attributes('name') === 'row')!
+      expect(action.classes()).toContain(`v-btn--size-${size}`)
+      expect(refresh.classes()).toContain(`v-btn--size-${size}`)
+      expect(row.classes()).toContain(`v-btn--size-${size}`)
+      expect(action.classes()).toContain('v-btn--density-compact')
+      expect(refresh.classes()).toContain('v-btn--density-compact')
+      expect(row.classes()).toContain('v-btn--density-compact')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['table', 'row'] as const)(
+    'shows prepend icons for grouped %s actions',
+    async (location) => {
+      const action = {
+        name: 'install',
+        group: true,
+        format: { text: 'Install model', prependIcon: '$mdiPlus' },
+      }
+      const wrapper = mount(VOvTable, {
+        attachTo: document.body,
+        props: {
+          options: {
+            key: 'name',
+            columns: [{ name: 'name', actions: location === 'row' ? [action] : undefined }],
+            actions: location === 'table' ? [action] : undefined,
+          },
+          onFetch: ({ complete }: OvTableFetchRequest) => complete({ items: [{ name: 'Alice' }] }),
+        },
+        global: { plugins: globalPlugins },
+      })
+      try {
+        await flushPromises()
+        const menu = wrapper
+          .findAllComponents(VBtn)
+          .find((button) => button.props('icon') === '$mdiDotsVertical')!
+        await menu.trigger('click')
+        await flushPromises()
+        expect(wrapper.getComponent(VListItem).props()).toMatchObject({
+          title: 'Install model',
+          prependIcon: '$mdiPlus',
+        })
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'expands details and preserves row actions (mobile: %s)',
+    async (alwaysMobile) => {
+      const wrapper = mount(VOvTable, {
+        props: {
+          options: {
+            key: 'name',
+            alwaysMobile,
+            columns: [
+              { name: 'name' },
+              {
+                name: 'actions',
+                actions: [{ name: 'edit', title: 'Edit record', format: { icon: '$edit' } }],
+              },
+            ],
+          },
+          items: [{ name: 'Alice' }],
+          onFetch: ({ complete }: OvTableFetchRequest) => complete({ items: [{ name: 'Alice' }] }),
+        },
+        slots: { expand: '<div>Model details</div>' },
+        global: { plugins: globalPlugins },
+      })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Model details')
+      await wrapper.get('button[aria-label="Edit record"]').trigger('click')
+      expect(wrapper.text()).not.toContain('Model details')
+      await wrapper.get('button[aria-expanded="false"]').trigger('click')
+      expect(wrapper.text()).toContain('Model details')
+      await wrapper.get('button[aria-label="Edit record"]').trigger('click')
+      expect(wrapper.emitted('action')?.[0]?.[0]).toBe('edit')
+      expect(wrapper.text()).toContain('Model details')
+      await wrapper.get('button[aria-expanded="true"]').trigger('click')
+      expect(wrapper.text()).not.toContain('Model details')
+      wrapper.unmount()
+    },
+  )
+
+  it.each([false, true])(
+    'renders configured row details with VOvView (mobile: %s)',
+    async (alwaysMobile) => {
+      const items = [{ name: 'Alice', language: 'ENGLISH', license: 'MIT' }]
+      const wrapper = mount(VOvTable, {
+        props: {
+          options: {
+            key: 'name',
+            alwaysMobile,
+            columns: [{ name: 'name' }],
+            expand: {
+              items: [
+                {
+                  name: 'language',
+                  label: 'Language',
+                  format: [{ rules: { type: 'equals', params: 'ENGLISH' }, text: 'English' }],
+                },
+                { name: 'license', label: 'License' },
+              ],
+            },
+          },
+          onFetch: ({ complete }: OvTableFetchRequest) => complete({ items }),
+        },
+        global: { plugins: globalPlugins },
+      })
+      await flushPromises()
+      expect(wrapper.findComponent(VOvView).exists()).toBe(false)
+      await wrapper.get('button[aria-expanded="false"]').trigger('click')
+      const view = wrapper.getComponent(VOvView)
+      expect(view.text()).toContain('Language')
+      expect(view.text()).toContain('English')
+      expect(view.text()).toContain('MIT')
+      await wrapper.get('button[aria-expanded="true"]').trigger('click')
+      expect(wrapper.findComponent(VOvView).exists()).toBe(false)
+      wrapper.unmount()
+    },
+  )
+
+  it('prefers the custom expand slot over configured details', async () => {
+    const wrapper = mount(VOvTable, {
+      props: {
+        options: {
+          key: 'name',
+          columns: [{ name: 'name' }],
+          expand: { items: [{ name: 'name' }] },
+        },
+        onFetch: ({ complete }: OvTableFetchRequest) => complete({ items: [{ name: 'Alice' }] }),
+      },
+      slots: { expand: '<div>Custom details</div>' },
+      global: { plugins: globalPlugins },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-expanded="false"]').trigger('click')
+    expect(wrapper.text()).toContain('Custom details')
+    expect(wrapper.findComponent(VOvView).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('forwards expanded view details and action completion', async () => {
+    const item = { name: 'Alice', description: 'Long description' }
+    const onFetch = vi.fn<(request: OvTableFetchRequest) => void>(({ complete }) =>
+      complete({ items: [item] }),
+    )
+    const wrapper = mount(VOvTable, {
+      props: {
+        options: {
+          key: 'name',
+          columns: [{ name: 'name' }],
+          expand: { items: [{ name: 'description', label: 'Description', maxLength: 3 }] },
+        },
+        onFetch,
+      },
+      global: { plugins: globalPlugins },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-expanded="false"]').trigger('click')
+    const view = wrapper.getComponent(VOvView)
+    view.vm.$emit('details', 'Description', 'Long description')
+    await flushPromises()
+    expect(wrapper.getComponent(VOvDialog).props()).toMatchObject({
+      title: 'Description',
+      content: 'Long description',
+      modelValue: true,
+    })
+    const done = vi.fn<OvActionComplete>()
+    const formData = { description: 'Updated' }
+    view.vm.$emit('action', 'edit', item, formData, done)
+    const [name, rows, submitted, complete] = wrapper.emitted('action')![0]!
+    expect([name, rows, submitted]).toEqual(['edit', [item], formData])
+    expect(complete).toBeTypeOf('function')
+    ;(complete as OvActionComplete)({ status: 'success', refetch: true })
+    await flushPromises()
+    expect(done).toHaveBeenCalledOnce()
+    expect(onFetch).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 
   it('prefills an ordinary row form and keeps a write-only draft out of rows after refetch', async () => {

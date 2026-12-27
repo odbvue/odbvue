@@ -16,7 +16,7 @@
           <v-table>
             <thead>
               <tr v-if="!mobile && !options.alwaysMobile">
-                <th v-if="$slots.expand" style="width: 32px" />
+                <th v-if="hasExpand" style="width: 32px" />
                 <th v-for="column in columns" :key="column.name" :class="column.class">
                   {{ column.title }}
                 </th>
@@ -135,19 +135,97 @@
             <tbody v-if="!mobile && !options.alwaysMobile">
               <template v-for="item in page" :key="String(item[options.key])">
                 <tr
-                  :class="{ 'cursor-pointer': $slots.expand }"
-                  @click="$slots.expand && toggleExpand(String(item[options.key]))"
+                  :class="{ 'cursor-pointer': hasExpand }"
+                  @click="handleExpandRowClick($event, String(item[options.key]))"
                 >
-                  <td v-if="$slots.expand" style="width: 32px">
-                    <v-icon size="x-small">
-                      {{
+                  <td v-if="hasExpand" style="width: 32px">
+                    <v-btn
+                      :icon="
                         expandedRows.has(String(item[options.key]))
                           ? '$mdiChevronDown'
                           : '$mdiChevronRight'
-                      }}
-                    </v-icon>
+                      "
+                      :aria-label="
+                        t(
+                          expandedRows.has(String(item[options.key]))
+                            ? 'collapseDetails'
+                            : 'expandDetails',
+                        )
+                      "
+                      :aria-expanded="expandedRows.has(String(item[options.key]))"
+                      size="x-small"
+                      variant="text"
+                      @click.stop="toggleExpand(String(item[options.key]))"
+                    />
                   </td>
-                  <td v-for="column in columns" :key="column.name" :class="column.class">
+                  <td
+                    v-for="column in columns"
+                    :key="column.name"
+                    class="ov-table-action-cell"
+                    :class="column.class"
+                  >
+                    <v-defaults-provider :defaults="actionButtonDefaults">
+                      <component
+                        :is="
+                          renderViewItem(
+                            item[column.name],
+                            columnViewOptions.get(column.name),
+                            item,
+                            {
+                              maxLength: options.maxLength,
+                              actionFormat: options.actionFormat,
+                              t,
+                              locale,
+                            } as OvViewOptions,
+                            (eventName: string, ...args: unknown[]) => {
+                              eventName === 'details'
+                                ? showDialog(
+                                    args[0] as string,
+                                    args[1] as string,
+                                    columnViewOptions.get(column.name)?.format as
+                                      | OvFormat
+                                      | OvFormat[],
+                                  )
+                                : handleRowAction(column.name, args[0] as string, item[options.key])
+                            },
+                            { iconDensity: actionIconDensity },
+                          )
+                        "
+                      />
+                    </v-defaults-provider>
+                  </td>
+                </tr>
+                <tr v-if="hasExpand && expandedRows.has(String(item[options.key]))">
+                  <td :colspan="expandColspan" class="pa-0">
+                    <slot name="expand" :item="item">
+                      <v-ov-view
+                        v-if="expandedViewOptions"
+                        :data="item"
+                        :options="expandedViewOptions"
+                        :t="t"
+                        @details="handleExpandedDetails"
+                        @action="
+                          (name, _data, formData, complete) =>
+                            handleExpandedAction(name, item, formData, complete)
+                        "
+                      />
+                    </slot>
+                  </td>
+                </tr>
+              </template>
+              <tr v-for="n in emptyRowsCount" :key="n">
+                <td v-if="hasExpand" />
+                <td v-for="column in columns" :key="column.name" />
+              </tr>
+              <tr>
+                <td :colspan="colspan" class="h-0"></td>
+              </tr>
+            </tbody>
+
+            <tbody v-else v-for="item in page" :key="String(item[options.key])">
+              <tr v-for="column in columns" :key="column.name">
+                <td :colspan="colspan" class="ov-table-action-cell" :class="column.class">
+                  <v-defaults-provider :defaults="actionButtonDefaults">
                     <component
                       :is="
                         renderViewItem(
@@ -171,52 +249,50 @@
                                 )
                               : handleRowAction(column.name, args[0] as string, item[options.key])
                           },
+                          { iconDensity: actionIconDensity },
                         )
                       "
                     />
-                  </td>
-                </tr>
-                <tr v-if="$slots.expand && expandedRows.has(String(item[options.key]))">
-                  <td :colspan="expandColspan" class="pa-0">
-                    <slot name="expand" :item="item" />
-                  </td>
-                </tr>
-              </template>
-              <tr v-for="n in emptyRowsCount" :key="n">
-                <td v-for="column in columns" :key="column.name" />
+                  </v-defaults-provider>
+                </td>
               </tr>
-              <tr>
-                <td :colspan="colspan" class="h-0"></td>
-              </tr>
-            </tbody>
-
-            <tbody v-else v-for="item in page" :key="String(item[options.key])">
-              <tr v-for="column in columns" :key="column.name">
-                <td :colspan="colspan" :class="column.class">
-                  <component
-                    :is="
-                      renderViewItem(
-                        item[column.name],
-                        columnViewOptions.get(column.name),
-                        item,
-                        {
-                          maxLength: options.maxLength,
-                          actionFormat: options.actionFormat,
-                          t,
-                          locale,
-                        } as OvViewOptions,
-                        (eventName: string, ...args: unknown[]) => {
-                          eventName === 'details'
-                            ? showDialog(
-                                args[0] as string,
-                                args[1] as string,
-                                columnViewOptions.get(column.name)?.format as OvFormat | OvFormat[],
-                              )
-                            : handleRowAction(column.name, args[0] as string, item[options.key])
-                        },
-                      )
+              <tr v-if="hasExpand">
+                <td :colspan="colspan">
+                  <v-btn
+                    :prepend-icon="
+                      expandedRows.has(String(item[options.key]))
+                        ? '$mdiChevronDown'
+                        : '$mdiChevronRight'
                     "
-                  />
+                    :aria-expanded="expandedRows.has(String(item[options.key]))"
+                    variant="text"
+                    @click="toggleExpand(String(item[options.key]))"
+                  >
+                    {{
+                      t(
+                        expandedRows.has(String(item[options.key]))
+                          ? 'collapseDetails'
+                          : 'expandDetails',
+                      )
+                    }}
+                  </v-btn>
+                </td>
+              </tr>
+              <tr v-if="hasExpand && expandedRows.has(String(item[options.key]))">
+                <td :colspan="colspan" class="pa-0">
+                  <slot name="expand" :item="item">
+                    <v-ov-view
+                      v-if="expandedViewOptions"
+                      :data="item"
+                      :options="expandedViewOptions"
+                      :t="t"
+                      @details="handleExpandedDetails"
+                      @action="
+                        (name, _data, formData, complete) =>
+                          handleExpandedAction(name, item, formData, complete)
+                      "
+                    />
+                  </slot>
                 </td>
               </tr>
               <tr>
@@ -226,61 +302,71 @@
 
             <tfoot>
               <tr>
-                <td :colspan="colspan" class="border-none">
-                  <v-row no-gutters>
-                    <v-col cols="8">
-                      <v-btn
-                        v-if="hasPrevPage || hasNextPage"
-                        icon="$mdiChevronLeft"
-                        :title="t('previous')"
-                        :disabled="busy || !hasPrevPage"
-                        @click="fetch('prev')"
-                      />
-                      <v-btn
-                        v-if="hasPrevPage || hasNextPage"
-                        icon="$mdiChevronRight"
-                        :title="t('next')"
-                        :disabled="busy || !hasNextPage"
-                        @click="fetch('next')"
-                      />
-                    </v-col>
-                    <v-col cols="4" class="text-right">
-                      <v-btn
-                        v-if="canRefresh"
-                        icon="$mdiRefresh"
-                        :title="t('refresh')"
-                        :disabled="busy"
-                        @click="fetch()"
-                      />
-                      <v-btn
-                        v-for="action in actions.regular"
-                        :key="action.name"
-                        v-bind="action.props"
-                        :title="action.title || action.text || t(action.name)"
-                        @click="handleTableAction(action.name)"
-                      />
-                      <v-btn
-                        v-if="actions.grouped.length"
-                        icon="$mdiDotsVertical"
-                        variant="text"
-                        size="small"
-                      >
-                        <v-icon icon="$mdiDotsVertical" />
-                        <v-menu activator="parent">
-                          <v-list density="compact">
-                            <v-list-item
-                              v-for="action in actions.grouped"
-                              :key="action.name"
-                              :prepend-icon="(action.props.icon as string) || undefined"
-                              :title="action.title || action.text || t(action.name)"
-                              link
-                              @click="handleTableAction(action.name)"
-                            />
-                          </v-list>
-                        </v-menu>
-                      </v-btn>
-                    </v-col>
-                  </v-row>
+                <td :colspan="colspan" class="border-none ov-table-action-cell">
+                  <v-defaults-provider :defaults="actionButtonDefaults">
+                    <v-row no-gutters>
+                      <v-col cols="8">
+                        <v-btn
+                          v-if="hasPrevPage || hasNextPage"
+                          icon="$mdiChevronLeft"
+                          :density="actionIconDensity"
+                          :title="t('previous')"
+                          :disabled="busy || !hasPrevPage"
+                          @click="fetch('prev')"
+                        />
+                        <v-btn
+                          v-if="hasPrevPage || hasNextPage"
+                          icon="$mdiChevronRight"
+                          :density="actionIconDensity"
+                          :title="t('next')"
+                          :disabled="busy || !hasNextPage"
+                          @click="fetch('next')"
+                        />
+                      </v-col>
+                      <v-col cols="4" class="text-right">
+                        <v-btn
+                          v-if="canRefresh"
+                          icon="$mdiRefresh"
+                          :density="actionIconDensity"
+                          :title="t('refresh')"
+                          :disabled="busy"
+                          @click="fetch()"
+                        />
+                        <v-btn
+                          v-for="action in actions.regular"
+                          :key="action.name"
+                          :density="action.props.icon ? actionIconDensity : undefined"
+                          v-bind="action.props"
+                          :title="action.title || action.text || t(action.name)"
+                          @click="handleTableAction(action.name)"
+                        />
+                        <v-btn
+                          v-if="actions.grouped.length"
+                          icon="$mdiDotsVertical"
+                          variant="text"
+                          :density="actionIconDensity"
+                        >
+                          <v-icon icon="$mdiDotsVertical" />
+                          <v-menu activator="parent">
+                            <v-list density="compact">
+                              <v-list-item
+                                v-for="action in actions.grouped"
+                                :key="action.name"
+                                :prepend-icon="
+                                  (action.props.prependIcon as string) ||
+                                  (action.props.icon as string) ||
+                                  undefined
+                                "
+                                :title="action.title || action.text || t(action.name)"
+                                link
+                                @click="handleTableAction(action.name)"
+                              />
+                            </v-list>
+                          </v-menu>
+                        </v-btn>
+                      </v-col>
+                    </v-row>
+                  </v-defaults-provider>
                 </td>
               </tr>
             </tfoot>
@@ -293,7 +379,7 @@
         closeable
         scrollable
         copyable
-        :title="dialogTitle ? t(dialogTitle) : ''"
+        :title="dialogTitle ? (translateDialogTitle ? t(dialogTitle) : dialogTitle) : ''"
         :content="dialogContent"
         :content-format="dialogContentFormat"
       />
@@ -352,6 +438,7 @@ import { ref, computed, onMounted, watch, inject, useSlots, onBeforeUnmount, typ
 import { useDisplay } from 'vuetify'
 import VOvDialog from '../overlays/VOvDialog.vue'
 import VOvForm from '../forms/VOvForm.vue'
+import VOvView from './VOvView.vue'
 import {
   VBtn,
   VCard,
@@ -400,7 +487,7 @@ const { t, locale } = useI18n()
 type DefaultsRecord = Record<string, Record<string, unknown> | undefined>
 
 function isDefaultsRecord(value: unknown): value is DefaultsRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return isRecord(value)
 }
 
 function mergeDefaults(
@@ -463,6 +550,26 @@ const defaults = computed(() => {
     fallbackDefaults,
     isDefaultsRecord(componentDefaults) ? componentDefaults : undefined,
   )
+})
+
+const tableButtonOverrides = computed(() => {
+  const componentDefaults = injectedDefaults?.value?.VOvTable
+  const buttonDefaults = componentDefaults?.VTable?.VBtn
+  return isRecord(buttonDefaults) ? buttonDefaults : undefined
+})
+const actionButtonDefaults = computed(() => ({
+  VBtn: { size: tableButtonOverrides.value?.size ?? 'default' },
+}))
+const actionIconDensity = computed(() => {
+  const inherited = injectedDefaults?.value
+  const inheritedTableButton = inherited?.VTable?.VBtn
+  const tableDensity = isRecord(inheritedTableButton) ? inheritedTableButton.density : undefined
+  const density =
+    tableButtonOverrides.value?.density ??
+    tableDensity ??
+    inherited?.VBtn?.density ??
+    inherited?.global?.density
+  return density === undefined ? 'comfortable' : undefined
 })
 
 const {
@@ -546,7 +653,6 @@ const columns = computed(() => {
       class: [
         column.align || options.align ? `text-${column.align || options.align}` : '',
         column.actions ? `text-no-wrap` : '',
-        column.actions ? `w-0` : '',
       ],
     }
   })
@@ -608,11 +714,18 @@ const dialog = ref(false)
 const dialogTitle = ref('')
 const dialogContent = ref('')
 const dialogContentFormat = ref<OvFormat | OvFormat[]>()
+const translateDialogTitle = ref(true)
 
-function showDialog(dialogTitleText: string, content: string, format?: OvFormat | OvFormat[]) {
+function showDialog(
+  dialogTitleText: string,
+  content: string,
+  format?: OvFormat | OvFormat[],
+  translateTitle = true,
+) {
   dialogTitle.value = dialogTitleText
   dialogContent.value = content
   dialogContentFormat.value = format
+  translateDialogTitle.value = translateTitle
   dialog.value = true
 }
 
@@ -642,11 +755,53 @@ const formDialogActions = computed(() => {
 
 const searchValue = ref(options.search?.value || '')
 const openSortMenu = ref<string | null>(null)
-const colspan = computed(() => (mobile.value ? 2 : options.columns.length + (slots.expand ? 1 : 0)))
+const hasExpand = computed(() => !!slots.expand || !!options.expand)
+const expandedViewOptions = computed(() =>
+  options.expand ? { ...options.expand, t: options.expand.t ?? t } : undefined,
+)
+const colspan = computed(() =>
+  mobile.value || options.alwaysMobile ? 2 : options.columns.length + (hasExpand.value ? 1 : 0),
+)
 
 // expand
 const expandedRows = ref(new Set<string>())
 const expandColspan = computed(() => options.columns.length + 1)
+
+function handleExpandRowClick(event: MouseEvent, key: string) {
+  if (
+    !hasExpand.value ||
+    (event.target instanceof Element && event.target.closest('button, a, input, select, textarea'))
+  )
+    return
+  toggleExpand(key)
+}
+
+function handleExpandedDetails(name: string, value: string) {
+  const field = options.expand?.items.find((item) => (item.label ?? item.name) === name)
+  showDialog(name, value, field?.format, false)
+}
+
+function handleExpandedAction(
+  name: string,
+  item: OvTableData,
+  actionData?: unknown,
+  complete?: OvActionComplete,
+) {
+  if (busy.value) {
+    complete?.({ status: 'error' })
+    return
+  }
+  emits(
+    'action',
+    name,
+    localData.value,
+    complete ? actionData : item,
+    completeOnce((result) => {
+      complete?.(result)
+      onActionWithoutFormComplete(result)
+    }),
+  )
+}
 
 function toggleExpand(key: string) {
   if (expandedRows.value.has(key)) {
@@ -1300,5 +1455,9 @@ th {
 }
 .cursor-pointer {
   cursor: pointer;
+}
+.ov-table-action-cell
+  :deep(.v-btn--icon.v-btn--size-default > .v-btn__content > .v-icon--size-default) {
+  --v-icon-size-multiplier: 0.75;
 }
 </style>

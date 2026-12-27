@@ -687,13 +687,24 @@ describe('Knoba indexing feedback', () => {
       installations.vm.$emit('action', 'knoba.installModel', [])
       await flushPromises()
       const catalog = wrapper.findAllComponents(table)[1]!
-      const languages = (catalog.props('options') as OvTableOptions).columns.find(
-        (column) => column.name === 'languages',
-      )!
-      expect(OvFieldFormat('ENGLISH', languages.format).text).toBe(
+      expect(
+        (catalog.props('options') as OvTableOptions).columns.map((column) => column.name),
+      ).toEqual(['label', 'availability', 'actions'])
+      const actions = (catalog.props('options') as OvTableOptions).columns[2]!
+      expect(actions.align).toBe('right')
+      expect(OvActionFormat('AVAILABLE', actions.actions![0]!)).not.toHaveProperty('hidden', true)
+      expect(OvActionFormat('INSTALLED', actions.actions![0]!)).toHaveProperty('hidden', true)
+      const details = (catalog.props('options') as OvTableOptions).expand!.items
+      expect(details.map(({ label }) => label)).toEqual([
+        messages[locale]['knoba.languages'],
+        messages[locale]['knoba.dimensions'],
+        messages[locale]['knoba.modelSize'],
+        messages[locale]['knoba.license'],
+      ])
+      expect(OvFieldFormat('ENGLISH', details[0]!.format).text).toBe(
         messages[locale]['knoba.english'],
       )
-      expect(OvFieldFormat('MULTILINGUAL', languages.format).text).toBe(
+      expect(OvFieldFormat('MULTILINGUAL', details[0]!.format).text).toBe(
         messages[locale]['knoba.multilingual'],
       )
     },

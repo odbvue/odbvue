@@ -177,6 +177,16 @@ describe('OvActionFormat', () => {
     expect(result.text).toBe('save')
   })
 
+  it('keeps the translated text when an action has a prepend icon', () => {
+    const result = OvActionFormat(
+      undefined,
+      { name: 'install', format: { text: 'install', prependIcon: '$mdiPlus' } },
+      undefined,
+      (key) => (key === 'install' ? 'Install model' : key),
+    )
+    expect(result).toMatchObject({ text: 'Install model', prependIcon: '$mdiPlus' })
+  })
+
   it('hides text when icon is present', () => {
     const result = OvActionFormat(undefined, {
       name: 'edit',

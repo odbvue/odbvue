@@ -16,6 +16,8 @@
   "filter": "Filtrer",
   "search": "Rechercher",
   "refresh": "Actualiser",
+  "expandDetails": "Afficher les détails",
+  "collapseDetails": "Masquer les détails",
   "previous": "Précédent",
   "next": "Suivant",
   "attributes": "Attributs",

@@ -11,5 +11,6 @@
   "descending": "descending",
   "left": "left",
   "right": "right",
-  "Phone": "Phone"
+  "Phone": "Phone",
+  "delete": "delete"
 }

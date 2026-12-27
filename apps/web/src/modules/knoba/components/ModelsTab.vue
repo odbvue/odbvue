@@ -100,7 +100,9 @@ watch(showCatalog, (open) => {
 const modelOptions = computed<OvTableOptions>(() => ({
   key: 'modelName',
   canRefresh: true,
-  actions: [{ name: 'knoba.installModel', format: { text: 'knoba.installModel' } }],
+  actions: [
+    { name: 'knoba.installModel', format: { text: 'knoba.installModel', prependIcon: '$mdiPlus' } },
+  ],
   columns: [
     {
       name: 'modelName',
@@ -144,6 +146,8 @@ const modelOptions = computed<OvTableOptions>(() => ({
     },
     {
       name: 'actions',
+      label: 'knoba.actions',
+      align: 'right',
       actions: [
         {
           name: 'knoba.startReindex',
@@ -166,19 +170,24 @@ const modelOptions = computed<OvTableOptions>(() => ({
 const catalogOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   search: { placeholder: 'knoba.searchModels' },
+  expand: {
+    cols: 2,
+    items: [
+      {
+        name: 'languages',
+        label: t('knoba.languages'),
+        format: [
+          { rules: { type: 'equals', params: 'ENGLISH' }, text: t('knoba.english') },
+          { rules: { type: 'equals', params: 'MULTILINGUAL' }, text: t('knoba.multilingual') },
+        ],
+      },
+      { name: 'dimensions', label: t('knoba.dimensions') },
+      { name: 'sizeMb', label: t('knoba.modelSize') },
+      { name: 'license', label: t('knoba.license') },
+    ],
+  },
   columns: [
     { name: 'label', label: 'knoba.modelName' },
-    {
-      name: 'languages',
-      label: 'knoba.languages',
-      format: [
-        { rules: { type: 'equals', params: 'ENGLISH' }, text: t('knoba.english') },
-        { rules: { type: 'equals', params: 'MULTILINGUAL' }, text: t('knoba.multilingual') },
-      ],
-    },
-    { name: 'dimensions', label: 'knoba.dimensions' },
-    { name: 'sizeMb', label: 'knoba.modelSize' },
-    { name: 'license', label: 'knoba.license' },
     {
       name: 'availability',
       label: 'knoba.availability',
@@ -189,6 +198,11 @@ const catalogOptions = computed<OvTableOptions>(() => ({
         { rules: { type: 'equals', params: 'FAILED' }, text: t('knoba.installFailed') },
         { text: t('knoba.needsConfiguration') },
       ],
+    },
+    {
+      name: 'actions',
+      label: 'knoba.actions',
+      align: 'right',
       actions: [
         {
           name: 'knoba.installModel',

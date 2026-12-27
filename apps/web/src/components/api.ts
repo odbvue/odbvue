@@ -65,6 +65,7 @@ export type OvFormat = {
   rules?: OvRule | OvRule[]
   text?: string
   icon?: string
+  prependIcon?: string
   color?: string
   variant?: 'flat' | 'outlined' | 'plain' | 'text' | 'elevated' | 'tonal'
   density?: 'compact' | 'default' | 'comfortable'
@@ -334,6 +335,8 @@ export type OvTableOptions = {
   /** Opt-in sessionStorage key for query preferences (never rows or cursors). */
   stateKey?: string
   columns: OvTableColumn[]
+  /** Read-only row details rendered with VOvView; the expand slot takes precedence. */
+  expand?: OvViewOptions
   columnFormat?: OvFormat | OvFormat[]
   search?: {
     value?: string
@@ -478,6 +481,7 @@ export const OvFieldFormat = (value: unknown, format?: OvFormat | OvFormat[]) =>
   return Object.fromEntries(
     Object.entries({
       icon: fmt.icon,
+      prependIcon: fmt.prependIcon,
       text: fmt.text,
       color: fmt.color,
       class: fmt.class,
@@ -559,6 +563,7 @@ export const renderViewItem = (
   data?: OvViewData,
   options?: OvViewOptions,
   onEmit?: (event: string, ...args: unknown[]) => void,
+  actionButtonDefaults?: { iconDensity?: OvFormat['density'] },
 ) => {
   return () => {
     let displayValue = value
@@ -762,6 +767,9 @@ export const renderViewItem = (
       if (!result.hidden) {
         children.push(
           h(VBtn, {
+            ...('icon' in result.props && result.props.icon
+              ? { density: actionButtonDefaults?.iconDensity }
+              : {}),
             ...result.props,
             ...(result.isNavigationAction
               ? {}
@@ -784,7 +792,9 @@ export const renderViewItem = (
             VBtn,
             {
               variant: 'text',
-              size: 'small',
+              ...(actionButtonDefaults
+                ? { density: actionButtonDefaults.iconDensity }
+                : { size: 'small' }),
               icon: '$mdiDotsVertical',
             },
             {
@@ -803,7 +813,9 @@ export const renderViewItem = (
                             menuItems.map((mi) => {
                               const p = mi.props as Record<string, unknown>
                               return h(VListItem as Component, {
-                                ...(p.icon ? { prependIcon: p.icon as string } : {}),
+                                ...(p.prependIcon || p.icon
+                                  ? { prependIcon: (p.prependIcon || p.icon) as string }
+                                  : {}),
                                 title:
                                   (p.text as string) ||
                                   options?.t?.(mi.actionObj.name) ||

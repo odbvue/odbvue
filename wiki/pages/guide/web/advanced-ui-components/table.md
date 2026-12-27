@@ -117,6 +117,8 @@ ui.success('settings.saved')
 - `key`: row identity field.
 - `stateKey`: optional stable, unique `sessionStorage` key, e.g. `'admin.audit'`.
 - `columns`: array of `{ name, label, format, actions, actionFormat, maxLength, align }`.
+- `expand`: optional `OvViewOptions` for expandable row details. Item labels are display text,
+  so translate them before passing the options. The `expand` slot overrides this view.
 - `search`: optional search label, placeholder, and default value.
 - `filter`: optional `OvFormOptions` used for the filter dialog. Set `filterUtc: true`
   on individual `datetime` fields to keep local times in the form and chips but
@@ -152,8 +154,17 @@ ui.success('settings.saved')
   errors appear under the relevant input, and invalid submissions do not fetch.
 - On mobile, the table switches to a stacked layout and uses `mobileItemsPerPage` when provided.
 - Column and action formatting use `OvFieldFormat` and `OvActionFormat` under the hood.
+- Use `format.prependIcon` to show an icon alongside an action's text; `format.icon`
+  creates an icon-only action.
+- Row and footer actions use Vuetify's default button size; icon-only controls use
+  comfortable density so their height matches text actions, with smaller glyphs to
+  match labeled action icons. Explicit action formatting and table-level button
+  defaults can override button size and density.
 - Use an action's `key` to select the row field tested by `format` rules, with a final `{ hidden: true }` fallback to hide nonmatching actions. Use `form` to open an editor initialized from the row. For write-only fields, use a separate field name and call `complete({ status: 'success', refetch: true })` after saving to reload from the server instead of copying submitted values into the table.
-- Row expansion only appears when the `expand` slot is provided.
+- Row expansion appears when `options.expand` or the `expand` slot is provided.
+- Expanded view actions use the table's `action` event. For form actions, the third
+  argument is the submitted data; otherwise it is the row. Complete form actions as
+  usual; `{ status: 'success', refetch: true }` refreshes the table.
 - Enable remote sorting only when the fetch handler and endpoint implement the requested ordering.
   name: 'add',
   format: { icon: '$mdiPlus', text: 'Add' },
