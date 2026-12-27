@@ -409,6 +409,10 @@ describe('Knoba indexing feedback', () => {
         size: 'x-small',
         color: 'warning',
       })
+      const actions = options.columns.find((column) => column.name === 'actions')!.actions!
+      expect(actions.find((item) => item.name === 'knoba.retryDocument')).toMatchObject({
+        format: { icon: '$mdiRedo' },
+      })
       component.vm.$emit('action', 'knoba.documentError', [], { error: 'Embedding failed' })
       await flushPromises()
       expect(wrapper.find('.dialog').text()).toContain('Embedding failed')
@@ -615,7 +619,7 @@ describe('Knoba indexing feedback', () => {
       expect(OvActionFormat(state, actions[0]!)).toMatchObject({ hidden: true })
     }
     for (const state of ['INSTALLED', 'REINDEX_COMPLETE', 'REINDEX_FAILED']) {
-      expect(OvActionFormat(state, actions[0]!)).toMatchObject({ icon: '$mdiDatabaseSync' })
+      expect(OvActionFormat(state, actions[0]!)).toMatchObject({ icon: '$mdiRedo' })
     }
     component.vm.$emit('action', 'knoba.startReindex', [], {
       modelName: 'QUEUED_MODEL',

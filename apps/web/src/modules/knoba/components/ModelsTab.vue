@@ -163,9 +163,9 @@ const modelOptions = computed<OvTableOptions>(() => ({
           format: busy.value
             ? [{ hidden: true }]
             : [
-                { rules: { type: 'equals', params: 'INSTALLED' }, icon: '$mdiDatabaseSync' },
-                { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, icon: '$mdiDatabaseSync' },
-                { rules: { type: 'equals', params: 'REINDEX_FAILED' }, icon: '$mdiDatabaseSync' },
+                { rules: { type: 'equals', params: 'INSTALLED' }, icon: '$mdiRedo' },
+                { rules: { type: 'equals', params: 'REINDEX_COMPLETE' }, icon: '$mdiRedo' },
+                { rules: { type: 'equals', params: 'REINDEX_FAILED' }, icon: '$mdiRedo' },
                 { hidden: true },
               ],
         },

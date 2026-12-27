@@ -115,7 +115,7 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
         {
           name: 'knoba.retryDocument',
           title: 'knoba.retryDocument',
-          format: { icon: '$mdiRefresh' },
+          format: { icon: '$mdiRedo' },
         },
         {
           name: 'knoba.deleteDocument',
