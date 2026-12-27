@@ -3,6 +3,15 @@ import { Column } from '../../src/schema/column.js'
 import { odbTable } from '../../src/schema/table.js'
 
 describe('odbTable', () => {
+  it('creates session-private staging tables with rows preserved across commits', () => {
+    const tokens = odbTable('VOCAB_STAGE', (table) => ({
+      token: table.string(4000).notNull(),
+    })).globalTemporary('preserve')
+    expect(tokens.toSQLUp({ schema: 'APP' })).toContain(
+      'CREATE GLOBAL TEMPORARY TABLE APP.VOCAB_STAGE (\n  token VARCHAR2(4000 CHAR) NOT NULL\n) ON COMMIT PRESERVE ROWS;',
+    )
+  })
+
   it('emits typed foreign keys with schema-qualified tables and delete actions', () => {
     const users = odbTable('APP_USERS', (table) => ({
       id: table.guid().primaryKey(),

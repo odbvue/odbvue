@@ -1,16 +1,22 @@
 import { readFile } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
+import { dirname, resolve } from 'node:path'
 import prompts, { type PromptObject } from 'prompts'
 
 import {
   authJwtSettings,
+  cond,
   odbAcl,
+  odbBlock,
   odbLiteral,
+  odbQuery,
   odbSettings,
   odbStorage,
+  odbTable,
+  splitSqlStatements,
   withConnection,
 } from '@odbvue/odb'
-import { knbCatalogSetup } from '@odbvue/db'
+import { knbCatalogSetup, knbVocabularyStage } from '@odbvue/db'
 
 import { SecretsStore } from '../adapters/secrets-store.js'
 import { ConfigStore } from '../adapters/config-store.js'
@@ -31,12 +37,86 @@ type ModelCatalogEntry = {
   label: string
   languages: string
   dimensions: number
+  distance_metric: string
+  max_input_bytes: number | null
+  vocabulary_file: string | null
+  vocabulary_format: 'xlm' | 'bert' | null
+  vocabulary_cased: boolean | null
+  max_input_tokens: number | null
   size_mb: number
   license: string
   entry_name: string
   passage_prefix: string
   query_prefix: string
   url: string
+}
+
+type PreparedVocabulary = {
+  name: string
+  format: 'xlm' | 'bert'
+  cased: boolean
+  tokens: string[]
+}
+
+const prepareVocabulary = async (
+  file: string,
+  model: ModelCatalogEntry,
+): Promise<PreparedVocabulary | undefined> => {
+  if (model.vocabulary_file === null) return undefined
+  if (model.vocabulary_format === null || model.vocabulary_cased === null) {
+    throw new Error('Incomplete model vocabulary configuration')
+  }
+  const contents = await readFile(resolve(dirname(file), model.vocabulary_file), 'utf-8')
+  let tokens: unknown[]
+  if (model.vocabulary_format === 'xlm') {
+    const data: unknown = JSON.parse(contents)
+    if (
+      data === null ||
+      typeof data !== 'object' ||
+      !('model' in data) ||
+      data.model === null ||
+      typeof data.model !== 'object' ||
+      !('type' in data.model) ||
+      data.model.type !== 'Unigram' ||
+      !('vocab' in data.model) ||
+      !Array.isArray(data.model.vocab)
+    ) {
+      throw new Error('Invalid SentencePiece tokenizer vocabulary')
+    }
+    tokens = data.model.vocab.map((entry: unknown) =>
+      Array.isArray(entry) && entry.length >= 1 ? entry[0] : null,
+    )
+  } else {
+    tokens = contents.split(/\r?\n/)
+    if (tokens.at(-1) === '') tokens.pop()
+  }
+  if (
+    tokens.length === 0 ||
+    tokens.length > 500000 ||
+    !tokens.every(
+      (token): token is string =>
+        typeof token === 'string' &&
+        token.length > 0 &&
+        Buffer.byteLength(token, 'utf8') <= 4000 &&
+        !token.includes('\0') &&
+        !token.includes('\r') &&
+        !token.includes('\n'),
+    ) ||
+    new Set(tokens).size !== tokens.length
+  ) {
+    throw new Error('Invalid or duplicate model vocabulary tokens')
+  }
+  const digest = createHash('sha256')
+    .update(JSON.stringify([model.vocabulary_format, model.vocabulary_cased, tokens]))
+    .digest('hex')
+    .slice(0, 32)
+    .toUpperCase()
+  return {
+    name: `KNB_V_${digest}`,
+    format: model.vocabulary_format,
+    cased: model.vocabulary_cased,
+    tokens,
+  }
 }
 
 type SetupSettings = {
@@ -148,6 +228,12 @@ const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> =>
       'label',
       'languages',
       'dimensions',
+      'distance_metric',
+      'max_input_bytes',
+      'vocabulary_file',
+      'vocabulary_format',
+      'vocabulary_cased',
+      'max_input_tokens',
       'size_mb',
       'license',
       'entry_name',
@@ -165,6 +251,13 @@ const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> =>
     const { model_name, label, languages, dimensions, size_mb, license, entry_name, url } = config
     const passage_prefix = config.passage_prefix === undefined ? '' : config.passage_prefix
     const query_prefix = config.query_prefix === undefined ? '' : config.query_prefix
+    const distance_metric = config.distance_metric === undefined ? 'COSINE' : config.distance_metric
+    const max_input_bytes = config.max_input_bytes === undefined ? null : config.max_input_bytes
+    const vocabulary_file = config.vocabulary_file === undefined ? null : config.vocabulary_file
+    const vocabulary_format =
+      config.vocabulary_format === undefined ? null : config.vocabulary_format
+    const vocabulary_cased = config.vocabulary_cased === undefined ? null : config.vocabulary_cased
+    const max_input_tokens = config.max_input_tokens === undefined ? null : config.max_input_tokens
     if (
       typeof model_name !== 'string' ||
       !/^[A-Za-z][A-Za-z0-9_$#]{0,122}$/.test(model_name) ||
@@ -174,6 +267,28 @@ const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> =>
       !Number.isInteger(dimensions) ||
       dimensions < 1 ||
       dimensions > 65535 ||
+      typeof distance_metric !== 'string' ||
+      !['COSINE', 'EUCLIDEAN', 'DOT'].includes(distance_metric) ||
+      (max_input_bytes !== null &&
+        (typeof max_input_bytes !== 'number' ||
+          !Number.isInteger(max_input_bytes) ||
+          max_input_bytes < 1 ||
+          max_input_bytes > 4000)) ||
+      (vocabulary_file !== null &&
+        (typeof vocabulary_file !== 'string' || vocabulary_file.trim().length === 0)) ||
+      (vocabulary_format !== null && vocabulary_format !== 'xlm' && vocabulary_format !== 'bert') ||
+      (vocabulary_cased !== null && typeof vocabulary_cased !== 'boolean') ||
+      (max_input_tokens !== null &&
+        (typeof max_input_tokens !== 'number' ||
+          !Number.isInteger(max_input_tokens) ||
+          max_input_tokens < 42 ||
+          max_input_tokens > 1000)) ||
+      ([vocabulary_file, vocabulary_format, vocabulary_cased, max_input_tokens].some(
+        (field) => field === null,
+      ) &&
+        [vocabulary_file, vocabulary_format, vocabulary_cased, max_input_tokens].some(
+          (field) => field !== null,
+        )) ||
       typeof size_mb !== 'number' ||
       !Number.isFinite(size_mb) ||
       size_mb <= 0 ||
@@ -201,6 +316,12 @@ const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> =>
       label,
       languages,
       dimensions,
+      distance_metric,
+      max_input_bytes,
+      vocabulary_file,
+      vocabulary_format,
+      vocabulary_cased,
+      max_input_tokens,
       size_mb,
       license,
       entry_name,
@@ -684,6 +805,15 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
   if (!schema || !/^[A-Z][A-Z0-9_$#]{0,127}$/.test(schema)) {
     throw new Error('A valid schema username is required in ODBVUE_ADB_SCHEMA_USERNAME')
   }
+  const vocabularies = new Map<string, PreparedVocabulary>()
+  for (const [id, model] of Object.entries(settings.knoba_model_catalog ?? {})) {
+    if (model.vocabulary_file !== null) {
+      if (file === undefined) throw new Error('Vocabulary files require a settings file')
+      const vocabulary = await prepareVocabulary(file, model)
+      if (!vocabulary) throw new Error(`Missing vocabulary for model ${id}`)
+      vocabularies.set(id, vocabulary)
+    }
+  }
   const settingWrites: [string, string, string?][] = [
     ['SMTP_HOST', 'host'],
     ['SMTP_PORT', 'port_value'],
@@ -788,6 +918,10 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
         `:model_${index}_passage_prefix`,
         `:model_${index}_query_prefix`,
         `:model_${index}_url`,
+        `:model_${index}_distance_metric`,
+        `:model_${index}_max_input_bytes`,
+        `:model_${index}_vocabulary_name`,
+        `:model_${index}_max_input_tokens`,
       ),
     ),
     ...authWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
@@ -814,14 +948,17 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       return `  ${schema}.${odbAcl.addHttp(`:s3_${index}_host`, `:s3_${index}_port`).toSQL()};`
     })
     .join('\n')
-  const modelBindings: Record<string, string | number> = {}
+  const modelBindings: Record<string, string | number | null> = {}
   const modelEntries = Object.entries(settings.knoba_model_catalog ?? {})
   const modelAcl = modelEntries
     .map(([id, entry], index) => {
       modelBindings[`model_${index}_id`] = id
       for (const [key, field] of Object.entries(entry)) {
+        if (['vocabulary_file', 'vocabulary_format', 'vocabulary_cased'].includes(key)) continue
+        if (typeof field === 'boolean') throw new Error('Invalid model catalog binding')
         modelBindings[`model_${index}_${key}`] = field
       }
+      modelBindings[`model_${index}_vocabulary_name`] = vocabularies.get(id)?.name ?? null
       modelBindings[`model_${index}_host`] = new URL(entry.url).hostname
       return `  ${schema}.${odbAcl.addHttp(`:model_${index}_host`, 443).toSQL()};`
     })
@@ -837,6 +974,46 @@ ${settings.auth_ldap_enabled ? `  ${schema}.${odbAcl.addLdap(':auth_ldap_host', 
 END;`
 
   await withConnection(buildConnectionConfig(false), async (_connection, executor) => {
+    const availableVocabularies = odbTable('all_vector_vocab', (table) => ({
+      vocabOwner: table.string(128),
+      vocabName: table.string(128),
+    }))
+    const staged = new Set<string>()
+    for (const vocabulary of vocabularies.values()) {
+      if (staged.has(vocabulary.name)) continue
+      staged.add(vocabulary.name)
+      const existing = await executor.execute(
+        odbQuery()
+          .selectFrom(availableVocabularies)
+          .select(availableVocabularies.vocabName)
+          .where(cond.eq(availableVocabularies.vocabOwner, schema))
+          .where(cond.eq(availableVocabularies.vocabName, vocabulary.name)),
+      )
+      if (!existing.rows) throw new Error('Could not inspect Oracle vocabularies')
+      if (existing.rows.length > 0) continue
+      const insert = odbQuery()
+        .insertInto(knbVocabularyStage)
+        .values({ token: '' })
+        .resolveSchema(schema)
+        .compile()
+      for (let start = 0; start < vocabulary.tokens.length; start += 1000) {
+        await executor.executeMany(
+          insert,
+          vocabulary.tokens.slice(start, start + 1000).map((token) => ({ token })),
+        )
+      }
+      const call = knbCatalogSetup
+        .createVocabulary(':vocabulary_name', ':vocabulary_format', ':vocabulary_cased')
+        .inSchema(schema)
+      const block = splitSqlStatements(odbBlock((body) => body.call(call)))[0]
+      if (!block) throw new Error('Could not generate Oracle vocabulary setup')
+      await executor.run(block, {
+        vocabulary_name: vocabulary.name,
+        vocabulary_format: vocabulary.format,
+        vocabulary_cased: vocabulary.cased ? 1 : 0,
+      })
+      await executor.execute(odbQuery().deleteFrom(knbVocabularyStage).resolveSchema(schema))
+    }
     await executor.transaction(async (tx) => {
       const { auth_jwt_secret, auth_jwt_expiration_seconds } = settings
       const values = Object.fromEntries(

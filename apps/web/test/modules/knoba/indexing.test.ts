@@ -105,6 +105,7 @@ async function setup(locale: keyof typeof messages = 'en') {
         VCardTitle: container,
         VCardSubtitle: container,
         VCardText: container,
+        VCardActions: container,
         VAlert: { template: '<div role="status"><slot /></div>' },
         VTextarea: textarea,
         VTextField: {
@@ -265,7 +266,7 @@ describe('Knoba indexing feedback', () => {
       expect(wrapper.text()).toContain(messages[locale]['knoba.unindexedNotice'])
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noIndexedDocuments'])
       expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
-      expect(post).toHaveBeenCalledWith('/knoba/chat/search', { question: 'question', limit: 5 })
+      expect(post).toHaveBeenCalledWith('/knoba/chat/search', { question: 'question' })
       get.mockResolvedValueOnce(response(ready))
       await click(wrapper, 'chat-tab')
       await click(wrapper, 'sources-tab')
@@ -281,6 +282,64 @@ describe('Knoba indexing feedback', () => {
     expect(wrapper.findAll('[role="status"]')).toHaveLength(0)
   })
 
+  it.each(['en', 'de', 'fr'] as const)(
+    'previews cited text through the protected source endpoint in %s',
+    async (locale) => {
+      const wrapper = await setup(locale)
+      post.mockResolvedValueOnce(
+        response({
+          items: [
+            {
+              id: 'chunk',
+              documentId: 'document',
+              chunkIndex: 0,
+              sourceOffset: 1,
+              sourceLength: 15,
+              content: 'Matched passage',
+              fileName: 'source.txt',
+              mimeType: 'text/plain',
+              distance: 0.1,
+            },
+          ],
+        }),
+      )
+      await wrapper.find('textarea').setValue('question')
+      await click(wrapper, messages[locale]['knoba.ask'])
+      get.mockResolvedValueOnce(response({ items: [{ text: 'Extracted source' }] }))
+      await click(wrapper, messages[locale]['knoba.previewText'])
+      expect(get).toHaveBeenCalledWith('/knoba/documents/document/text')
+      expect(wrapper.find('.dialog').text()).toContain('Extracted source')
+    },
+  )
+
+  it('does not offer source preview to chat-only users', async () => {
+    roles.clear()
+    roles.add('knowledge-chat')
+    const wrapper = await setup()
+    post.mockResolvedValueOnce(
+      response({
+        items: [
+          {
+            id: 'chunk',
+            documentId: 'document',
+            chunkIndex: 0,
+            sourceOffset: 1,
+            sourceLength: 15,
+            content: 'Matched passage',
+            fileName: 'source.txt',
+            mimeType: 'text/plain',
+            distance: 0.1,
+          },
+        ],
+      }),
+    )
+    await wrapper.find('textarea').setValue('question')
+    await click(wrapper, en['knoba.ask'])
+    expect(wrapper.text()).toContain('Matched passage')
+    expect(wrapper.text()).not.toContain(en['knoba.previewText'])
+    expect(get).not.toHaveBeenCalledWith('/knoba/documents/document/text')
+  })
+
   it.each([
     ['en', 'response'],
     ['de', 'missing-data'],
@@ -293,9 +352,12 @@ describe('Knoba indexing feedback', () => {
         id: 'previous',
         documentId: 'document',
         chunkIndex: 0,
+        sourceOffset: 1,
+        sourceLength: 23,
         content: 'Previous search passage',
         fileName: 'previous.txt',
         mimeType: 'text/plain',
+        distance: 0.1,
       }
       post.mockResolvedValueOnce(response({ items: [previous] }))
       await wrapper.find('textarea').setValue('first question')
@@ -410,7 +472,9 @@ describe('Knoba indexing feedback', () => {
         color: 'warning',
       })
       const actions = options.columns.find((column) => column.name === 'actions')!.actions!
-      expect(actions.find((item) => item.name === 'knoba.retryDocument')).toMatchObject({
+      expect(
+        actions.find((item) => typeof item !== 'string' && item.name === 'knoba.retryDocument'),
+      ).toMatchObject({
         format: { icon: '$mdiRedo' },
       })
       component.vm.$emit('action', 'knoba.documentError', [], { error: 'Embedding failed' })

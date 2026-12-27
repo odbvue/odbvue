@@ -1029,7 +1029,7 @@ describe('app-owned ORDS migrations', () => {
   it('searches only ready chunks from the active model using vector distance', async () => {
     const { knobaPackage } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
-    expect(sql).toContain('c.id AS "id"')
+    expect(sql).toContain('r.id AS "id"')
     expect(sql).toContain('FROM knb_chunks c JOIN knb_documents d ON c.document_id = d.id')
     expect(sql).toContain("d.status = 'READY'")
     expect(sql).toContain('JOIN knb_chunk_vectors v ON v.chunk_id = c.id')
@@ -1038,6 +1038,23 @@ describe('app-owned ORDS migrations', () => {
       'pck_ai_models.embed(l_model, TO_CLOB(l_query_prefix || p_question), l_embedding)',
     )
     expect(sql).toContain('VECTOR_DISTANCE(v.embedding, TO_VECTOR(l_embedding), COSINE)')
+    expect(sql).toContain("WHERE id = 'KNOBA_RETRIEVAL_LIMIT'")
+    expect(sql).toContain('Invalid Knoba retrieval limit')
+    expect(sql).toContain("WHERE id = 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT'")
+    expect(sql).toContain("WHERE id = 'KNOBA_RETRIEVAL_MAX_DISTANCE'")
+    expect(sql).toContain('ROW_NUMBER() OVER (PARTITION BY c.document_id')
+    expect(sql).toContain('r.document_rank <= l_per_document')
+    expect(sql).toContain('l_max_distance IS NULL OR CASE WHEN')
+    expect(sql).toContain('d.embedding_dimensions = l_query_dimensions')
+    expect(sql).toContain('d.model_object_id = l_current_model_object_id')
+    expect(sql).toContain("WHERE id = 'KNOBA_MODEL_MAX_INPUT_BYTES'")
+    expect(sql).toContain(
+      "'Configure max_input_bytes or KNOBA_MODEL_MAX_INPUT_BYTES for model ' || p_model_name",
+    )
+    expect(sql).toContain('KNOBA_QUERY_TOO_LONG')
+    expect(sql).toContain("object_type = 'MINING MODEL'")
+    expect(sql).toContain('l_limit != TRUNC(l_limit)')
+    expect(sql).toContain('FETCH FIRST l_limit ROWS ONLY')
     expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_question))')
     const endpoint = compileApplicationEndpoints(knobaPackage.application())
       .find((item) => item.effectivePattern === 'chat/search')!
@@ -1046,7 +1063,30 @@ describe('app-owned ORDS migrations', () => {
       endpoint.params
         .find((parameter) => parameter.name === 'items')
         ?.resultColumns?.map((column) => oracleParameterName(column.name, { stripPrefix: false })),
-    ).toEqual(['id', 'documentId', 'chunkIndex', 'content', 'fileName', 'mimeType'])
+    ).toEqual([
+      'id',
+      'documentId',
+      'chunkIndex',
+      'sourceOffset',
+      'sourceLength',
+      'content',
+      'fileName',
+      'mimeType',
+      'distance',
+    ])
+  })
+
+  it('requires source permissions for document previews', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const endpoint = compileApplicationEndpoints(knobaPackage.application()).find(
+      (item) => item.effectivePattern === 'documents/:id/text',
+    )!
+    expect(endpoint.toNode().source).toContain(
+      "odb_auth.has_role(v_auth_user_id, 'knowledge-sources')",
+    )
+    expect(endpoint.toNode().source).not.toContain(
+      "odb_auth.has_role(v_auth_user_id, 'knowledge-chat')",
+    )
   })
 
   it('indexes real embeddings and serializes model changes with indexing', async () => {
@@ -1075,9 +1115,9 @@ describe('app-owned ORDS migrations', () => {
     expect(extraction).toContain('DBMS_LOB.CONVERTTOCLOB')
     expect(extraction).toContain('DBMS_VECTOR_CHAIN.UTL_TO_TEXT(l_content')
     expect(extraction).toContain(
-      'SELECT owner_id, storage_id, extracted_text INTO l_owner, l_storage, l_text',
+      'SELECT owner_id, storage_id, extracted_text, extraction_version INTO l_owner, l_storage, l_text, l_extraction_version',
     )
-    expect(extraction).toContain('IF l_text IS NULL THEN')
+    expect(extraction).toContain('l_extraction_version')
     expect(extraction).toContain('UPDATE knb_documents SET extracted_text = l_text')
     expect(extraction).toContain('Document contains no extractable text')
     expect(extraction.indexOf('COMMIT;')).toBeGreaterThan(
@@ -1091,11 +1131,20 @@ describe('app-owned ORDS migrations', () => {
     }
     expect(worker).toContain('extract_document(j.document_id)')
     expect(worker.indexOf('extract_document(j.document_id)')).toBeLessThan(
-      worker.indexOf('SELECT extracted_text INTO l_text'),
+      worker.indexOf('SELECT extracted_text, chunk_config'),
     )
     expect(worker).toContain('pck_ai_models.embed(l_model, l_embedding_input, l_embedding)')
     expect(worker).toContain('INSERT INTO knb_chunk_vectors')
     expect(worker).toContain('DELETE FROM knb_chunks WHERE document_id = j.document_id')
+    expect(worker).toContain('DBMS_VECTOR_CHAIN.UTL_TO_CHUNKS')
+    expect(worker).toContain("l_chunk_metadata.get_number('chunk_offset')")
+    expect(worker).toContain("l_chunk_metadata.get_number('chunk_length')")
+    expect(worker).toContain('l_previous_chunk_config = l_chunk_config')
+    expect(worker).toContain('DELETE FROM knb_chunk_vectors')
+    expect(worker).toContain('l_previous_model_object_id != l_current_model_object_id')
+    expect(worker).toContain('validate_embedding(l_model, l_embedding')
+    expect(worker).toContain('Model changed during indexing; retry the document')
+    expect(worker).toContain('Passage exceeds the model input limit; reindex required')
     expect(worker).toContain("status = 'READY', model_name = l_model")
     expect(worker).toContain('ROLLBACK TO index_start')
     expect(worker).toContain("status = 'FAILED', error = l_error")
@@ -1116,6 +1165,43 @@ describe('app-owned ORDS migrations', () => {
     expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(
       up.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
     )
+  })
+
+  it('splits native chunks by model byte budget while retaining source locations', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+
+    expect(worker).toContain("'normalize' VALUE 'none', 'limit' VALUE 4000, 'vocabulary' VALUE")
+    expect(worker).toContain('ABSENT ON NULL RETURNING JSON')
+    expect(worker).toContain(
+      "'normalize' VALUE l_chunk_normalize, 'limit' VALUE 4000 RETURNING JSON",
+    )
+    expect(worker).not.toContain("'limit' VALUE l_chunk_byte_limit")
+    expect(worker).toContain(
+      'LENGTHB(SUBSTR4(l_chunk, l_fragment_start, l_middle)) <= l_chunk_byte_limit',
+    )
+    expect(worker).toContain('LENGTHB(l_normalized_fragment) > l_chunk_byte_limit')
+    expect(worker).toContain('A source character exceeds the model input limit')
+    expect(worker).toContain('A normalized character exceeds the model input limit')
+    expect(worker).toContain('Oracle returned inconsistent chunk source offsets')
+    expect(worker).toContain('DBMS_LOB.SUBSTR(l_text, LENGTH2(l_chunk), l_offset)')
+    expect(worker).toContain('l_source_length < LENGTH2(l_chunk)')
+    expect(worker).toContain('l_offset + l_source_length > DBMS_LOB.GETLENGTH(l_text) + 1')
+    expect(worker).toContain(
+      "REGEXP_LIKE(SUBSTR(l_text, l_offset + LENGTH2(l_chunk), l_source_length - LENGTH2(l_chunk)), '[^[:space:]]')",
+    )
+    expect(worker).toContain('INSTR4(SUBSTR4(l_chunk, l_fragment_start, l_fragment_length)')
+    expect(worker).toContain('LENGTH2(SUBSTR4(l_chunk, 1, l_fragment_start - 1))')
+    expect(worker).toContain('LENGTH2(l_fragment)')
+    expect(worker).toContain('l_fragment_length * l_overlap / l_chunk_size')
+    expect(worker).toContain("'native-v3:'")
+    expect(worker).toContain('Document exceeds the configured chunk limit')
+    expect(worker).toContain("IF l_chunk_by = 'auto' THEN")
+    expect(worker).toContain("l_chunk_by := 'vocabulary'")
+    expect(worker).toContain('l_model_token_budget := l_max_input_tokens - 32')
+    expect(worker).toContain('token_budget(l_passage_prefix || l_normalized_fragment')
+    expect(worker).toContain('Model tokenizer changed during indexing; retry the document')
   })
 
   it('fails jobs clearly when the active or resumed indexing model is unavailable', async () => {

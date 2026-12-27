@@ -2082,6 +2082,7 @@ export interface components {
             jobType: string;
             status: string;
             progress: number;
+            totalChunks?: number | null;
             error?: string | null;
             output?: string | null;
             /** Format: date-time */
@@ -2146,9 +2147,12 @@ export interface components {
             id: string;
             documentId: string;
             chunkIndex: number;
+            sourceOffset: number;
+            sourceLength: number;
             content: string;
             fileName: string;
             mimeType: string;
+            distance: number;
         };
         KnobaChatSearchResponse: {
             items: components["schemas"]["KnobaChatSearchItemsItem"][];
@@ -6896,7 +6900,6 @@ export interface operations {
             content: {
                 "application/json": {
                     question?: string;
-                    limit?: number;
                 };
             };
         };

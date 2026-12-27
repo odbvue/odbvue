@@ -41,6 +41,8 @@ describe('odbBlock', () => {
     )
     expect(() => plsqlCall('example.save; COMMIT')).toThrow('invalid procedure name')
     expect(() => plsqlCall('example.save', NaN)).toThrow('numeric arguments must be finite')
+    expect(plsqlCall('example.save', 42).inSchema('APP').toSQL()).toBe('APP.example.save(42)')
+    expect(() => plsqlCall('example.save').inSchema('APP;DROP')).toThrow()
     expect(() => odbBlockStatement((body) => body.variables({}, { prefix: 'bad name' }))).toThrow(
       'invalid name prefix',
     )

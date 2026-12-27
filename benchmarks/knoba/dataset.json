@@ -1,0 +1,90 @@
+{
+  "documents": [
+    {
+      "name": "harbor.txt",
+      "text": "The Harbor project deploys every Tuesday at 09:00 UTC. Its recovery plan is called BLUE-LANTERN. During an outage, operations should restore the latest verified backup before reopening traffic."
+    },
+    {
+      "name": "orchard.txt",
+      "text": "Orchard is the internal inventory service. SKU-AX17 identifies the red insulated bottle. Inventory is reconciled overnight, and damaged items are removed from available stock."
+    },
+    {
+      "name": "library.txt",
+      "text": "The library lends equipment for fourteen days. Readers can renew a loan once, provided another reader has not reserved the item. Late returns suspend new loans."
+    },
+    {
+      "name": "water.txt",
+      "text": "The water monitoring station measures turbidity in NTU. An instrument reading above 5 NTU requires a second sample and a notification to the duty engineer."
+    },
+    {
+      "name": "meeting.txt",
+      "text": "The accessibility working group meets on the first Thursday of each month. Its coordinator records decisions in the shared minutes. Participants should send agenda proposals two days beforehand."
+    },
+    {
+      "name": "transport.txt",
+      "text": "The campus shuttle operates between the north gate and the science building. Route C7 runs every twenty minutes on weekdays. It does not operate on public holidays."
+    },
+    {
+      "name": "riga.txt",
+      "text": "Rīgas biroja apmeklētājiem jāreģistrējas pie reģistratūras. Apmeklētāja karte jāatdod, atstājot ēku. Velosipēdus var novietot pagalmā pie dienvidu ieejas."
+    },
+    {
+      "name": "leave.txt",
+      "text": "Darbinieks atvaļinājumu piesaka personāla sistēmā vismaz desmit darba dienas iepriekš. Vadītājs apstiprina pieprasījumu. Steidzamus izņēmumus saskaņo ar personāla nodaļu."
+    },
+    {
+      "name": "archive.txt",
+      "text": "Arhīva lietām izmanto kodu ARH-204. Papīra dokumentus glabā sausā telpā, un piekļuvi reģistrē žurnālā. Bojātus dokumentus nodod restauratoram."
+    },
+    {
+      "name": "support.txt",
+      "text": "Atbalsta dienests apstrādā kritiskus pieteikumus visu diennakti. Pieteikumiem ar prioritāti P1 jāsaņem sākotnēja atbilde piecpadsmit minūšu laikā. Pārējos pieteikumus izskata darba laikā."
+    }
+  ],
+  "questions": [
+    { "question": "When does the Harbor deployment run?", "relevant": ["harbor.txt"] },
+    { "question": "What is BLUE-LANTERN?", "relevant": ["harbor.txt"] },
+    {
+      "question": "What should be restored before traffic is reopened?",
+      "relevant": ["harbor.txt"]
+    },
+    { "question": "Which item has identifier SKU-AX17?", "relevant": ["orchard.txt"] },
+    { "question": "When is inventory checked against records?", "relevant": ["orchard.txt"] },
+    { "question": "How long may a reader borrow equipment?", "relevant": ["library.txt"] },
+    { "question": "Can a reserved item be renewed?", "relevant": ["library.txt"] },
+    {
+      "question": "What should the engineer do after turbidity exceeds five NTU?",
+      "relevant": ["water.txt"]
+    },
+    { "question": "What unit measures cloudiness at the station?", "relevant": ["water.txt"] },
+    { "question": "When does the accessibility group meet?", "relevant": ["meeting.txt"] },
+    { "question": "Who writes down the group's decisions?", "relevant": ["meeting.txt"] },
+    { "question": "How often does C7 run on weekdays?", "relevant": ["transport.txt"] },
+    {
+      "question": "Is the campus bus available on public holidays?",
+      "relevant": ["transport.txt"]
+    },
+    { "question": "Kur Rīgas biroja viesim jāpiereģistrējas?", "relevant": ["riga.txt"] },
+    { "question": "Kur var atstāt divriteni?", "relevant": ["riga.txt"] },
+    { "question": "Kas jāizdara ar apmeklētāja karti, izejot no ēkas?", "relevant": ["riga.txt"] },
+    { "question": "Cik laicīgi jāpiesaka atvaļinājums?", "relevant": ["leave.txt"] },
+    { "question": "Ar ko saskaņo steidzamu atvaļinājuma izņēmumu?", "relevant": ["leave.txt"] },
+    { "question": "Kam paredzēts kods ARH-204?", "relevant": ["archive.txt"] },
+    { "question": "Kam nodod bojātu arhīva dokumentu?", "relevant": ["archive.txt"] },
+    { "question": "Cik ātri jāatbild uz P1 pieteikumu?", "relevant": ["support.txt"] },
+    {
+      "question": "Vai kritiskus atbalsta pieteikumus apstrādā naktī?",
+      "relevant": ["support.txt"]
+    },
+    { "question": "What is the company's annual revenue?", "relevant": [] },
+    { "question": "Which restaurant serves breakfast on Sundays?", "relevant": [] },
+    { "question": "What is the password for the backup system?", "relevant": [] },
+    { "question": "What is the price of the red bottle?", "relevant": [] },
+    { "question": "Who designed the science building?", "relevant": [] },
+    { "question": "Kāda ir biroja bezvadu tīkla parole?", "relevant": [] },
+    { "question": "Cik maksā vilciena biļete uz Liepāju?", "relevant": [] },
+    { "question": "Kurā gadā atvērta pilsētas slimnīca?", "relevant": [] },
+    { "question": "Kāds ir arhīva tālruņa numurs?", "relevant": [] },
+    { "question": "Kāda ir rītdienas laika prognoze?", "relevant": [] }
+  ]
+}

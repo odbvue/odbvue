@@ -85,6 +85,16 @@ export class PlsqlStatement {
   toSQL(): string {
     return this.sql
   }
+
+  inSchema(schema: string): PlsqlStatement {
+    if (
+      !/^[A-Za-z][A-Za-z0-9_$#]{0,127}$/.test(schema) ||
+      !/^[A-Za-z][A-Za-z0-9_$#]*\.[A-Za-z][A-Za-z0-9_$#]*\(/.test(this.sql)
+    ) {
+      throw new Error('Cannot qualify PL/SQL package call')
+    }
+    return new PlsqlStatement(`${schema}.${this.sql}`, this.cursors, this.paginations)
+  }
 }
 
 export type PlsqlRenderable = string | { toSQL(): string }

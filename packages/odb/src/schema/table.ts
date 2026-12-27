@@ -80,6 +80,7 @@ type CompatibleForeignKeyColumns<TColumns extends readonly TableColumnMap[string
 export type TableNode = {
   kind: 'table'
   name: string
+  temporary?: 'preserve' | 'delete'
   comment?: string
   columns: ColumnNode[]
   indexes: IndexNode[]
@@ -287,6 +288,7 @@ export class Table<TColumns extends TableColumnMap = Record<string, never>> {
   private checks: TableCheckDefinition[] = []
   private foreignKeys: TableForeignKeyDefinition[] = []
   private tableComment?: string
+  private temporaryRows?: 'preserve' | 'delete'
 
   constructor(readonly name: string) {}
 
@@ -544,10 +546,16 @@ export class Table<TColumns extends TableColumnMap = Record<string, never>> {
     return this
   }
 
+  globalTemporary(onCommit: 'preserve' | 'delete'): this {
+    this.temporaryRows = onCommit
+    return this
+  }
+
   toNode(): TableNode {
     return {
       kind: 'table',
       name: this.name,
+      ...(this.temporaryRows ? { temporary: this.temporaryRows } : {}),
       comment: this.tableComment,
       columns: this.columns.map((c) => c.toNode()),
       indexes: this.indexes.map((index) => {
@@ -603,9 +611,9 @@ function emitOracleCreateTable(table: TableNode, options: TableSqlOptions = {}):
   }
 
   return [
-    `CREATE TABLE ${tableName} (`,
+    `CREATE ${table.temporary ? 'GLOBAL TEMPORARY ' : ''}TABLE ${tableName} (`,
     `  ${columnSql.join(',\n  ')}`,
-    `);`,
+    `)${table.temporary ? ` ON COMMIT ${table.temporary.toUpperCase()} ROWS` : ''};`,
     ...table.indexes.map((index) => emitOracleIndex(table.name, index, options)),
     ...table.foreignKeys.map(
       (foreignKey) =>

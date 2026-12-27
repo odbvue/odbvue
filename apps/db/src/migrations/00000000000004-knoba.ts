@@ -32,7 +32,7 @@ import {
   validateModelInstallRequest,
   type Package,
 } from '@odbvue/odb'
-import { knbCatalogSetup, knbModelCatalog } from '../knoba-model-catalog.js'
+import { knbCatalogSetup, knbModelCatalog, knbVocabularyStage } from '../knoba-model-catalog.js'
 
 const knbDocuments = odbTable('knb_documents', (table) => ({
   id: table.guid().primaryKey(),
@@ -44,6 +44,11 @@ const knbDocuments = odbTable('knb_documents', (table) => ({
   status: table.string(16).notNull().default('QUEUED'),
   modelName: table.string(128),
   extractedText: table.clob(),
+  extractionVersion: table.string(32),
+  chunkConfig: table.string(256),
+  passagePrefix: table.string(64),
+  embeddingDimensions: table.number().precision(10),
+  modelObjectId: table.number().precision(19),
   error: table.string(2000),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
   updatedAt: table.timestamp(),
@@ -59,6 +64,8 @@ const knbChunks = odbTable('knb_chunks', (table) => ({
   id: table.guid().primaryKey(),
   documentId: table.guid().notNull(),
   chunkIndex: table.number().precision(10).notNull(),
+  sourceOffset: table.number().precision(10).notNull(),
+  sourceLength: table.number().precision(10).notNull(),
   content: table.clob().notNull(),
   modelName: table.string(128),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
@@ -76,9 +83,12 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   parentId: table.guid(),
   documentId: table.guid(),
   modelName: table.string(128),
+  modelObjectId: table.number().precision(19),
   chunkSize: table.number().precision(10),
   chunkOverlap: table.number().precision(10),
   passagePrefix: table.string(64),
+  vocabularyName: table.string(128),
+  maxInputTokens: table.number().precision(10),
   totalChunks: table.number().precision(10),
   embeddingBatchSize: table.number().precision(10),
   jobType: table.string(16).notNull(),
@@ -111,6 +121,7 @@ const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   entryName: table.string(255),
   temporarySource: table.string(1).notNull(),
   status: table.string(16).notNull(),
+  dimensions: table.number().precision(10),
   error: table.string(2000),
   createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
   updatedAt: table.timestamp(),
@@ -121,6 +132,11 @@ const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
 
 const knbVectors = odbTable('knb_chunk_vectors', (table) => ({
   chunkId: table.guid().primaryKey(),
+}))
+const miningModelObjects = odbTable('user_objects', (table) => ({
+  objectName: table.string(128),
+  objectType: table.string(23),
+  objectId: table.number(),
 }))
 
 const knbVectorStorage = {
@@ -170,14 +186,235 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       out: { passage: odbType.string(64), query: odbType.string(64) },
     },
     ({ params: { modelName, passage, query }, body }) => {
+      const { configured, values, prefixes } = body.variables({
+        configured: odbType.clob(),
+        values: odbJson.object,
+        prefixes: odbJson.object,
+      })
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select([knbModelCatalog.passagePrefix, knbModelCatalog.queryPrefix])
+            .into(passage, query)
+            .where(cond.eq(knbModelCatalog.modelName, modelName)),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => missing.set(passage, null).set(query, null))
+      })
       body.query(
         odbQuery()
-          .selectFrom(knbModelCatalog)
-          .select([knbModelCatalog.passagePrefix, knbModelCatalog.queryPrefix])
-          .into(passage, query)
-          .where(cond.eq(knbModelCatalog.modelName, modelName)),
+          .selectFrom(settingsStore)
+          .select(settingsStore.value)
+          .into(configured)
+          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_PREFIXES')),
       )
-      body.when('NO_DATA_FOUND', (missing) => missing.set(passage, null).set(query, null))
+      body.set(values, odbJson.parse(configured))
+      body.call(odbJson.onError(values, odbLiteral(1)))
+      body.ifThen(cond.eq(odbJson.has(values, modelName), true), (override) => {
+        override.set(prefixes, odbJson.asObject(odbJson.get(values, modelName)))
+        override.ifThen(cond.isNull(prefixes), (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Invalid model prefix metadata')),
+        )
+        override.call(odbJson.onError(prefixes, odbLiteral(1)))
+        override.set(passage, odbJson.getString(prefixes, odbLiteral('passage')))
+        override.set(query, odbJson.getString(prefixes, odbLiteral('query')))
+        override.ifThen(
+          cond.or([cond.regexpLike(passage, '[[:cntrl:]]'), cond.regexpLike(query, '[[:cntrl:]]')]),
+          (invalid) =>
+            invalid.raiseApplicationError(-20001, odbLiteral('Invalid model prefix metadata')),
+        )
+      })
+    },
+  )
+  const validateEmbedding = pkg.proc(
+    'validate_embedding',
+    {
+      in: {
+        modelName: odbType.string(128),
+        embedding: odbType.clob(),
+        expected: odbType.number(),
+      },
+      out: { dimensions: odbType.number() },
+    },
+    ({ params: { modelName, embedding, expected, dimensions }, body }) => {
+      const { array, catalogDimensions } = body.variables({
+        array: odbJson.array,
+        catalogDimensions: odbType.number(),
+      })
+      body.ifThen(cond.isNull(embedding), (invalid) =>
+        invalid.raiseApplicationError(-20001, odbLiteral('Model returned an empty embedding')),
+      )
+      body.set(array, odbJson.parseArray(embedding))
+      body.set(dimensions, odbJson.getSize(array))
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select(knbModelCatalog.dimensions)
+            .into(catalogDimensions)
+            .where(cond.eq(knbModelCatalog.modelName, modelName)),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => {
+          missing.block((custom) => {
+            custom.query(
+              odbQuery()
+                .selectFrom(knbModelInstalls)
+                .select(knbModelInstalls.dimensions)
+                .into(catalogDimensions)
+                .where(cond.eq(knbModelInstalls.modelName, modelName))
+                .where(cond.eq(knbModelInstalls.status, 'INSTALLED')),
+            )
+            custom.when('NO_DATA_FOUND', (unknown) => unknown.set(catalogDimensions, null))
+          })
+        })
+      })
+      body.ifThen(
+        cond.or([
+          cond.lte(dimensions, 0),
+          cond.and([cond.isNotNull(catalogDimensions), cond.ne(dimensions, catalogDimensions)]),
+          cond.and([cond.isNotNull(expected), cond.ne(dimensions, expected)]),
+        ]),
+        (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Embedding dimensions mismatch')),
+      )
+    },
+  )
+  const modelInputLimit = pkg.proc(
+    'model_input_limit',
+    { in: { modelName: odbType.string(128) }, out: { maxBytes: odbType.number() } },
+    ({ params: { modelName, maxBytes }, body }) => {
+      const { configured, values } = body.variables({
+        configured: odbType.clob(),
+        values: odbJson.object,
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(settingsStore.value)
+          .into(configured)
+          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_MAX_INPUT_BYTES')),
+      )
+      body.set(values, odbJson.parse(configured))
+      body.call(odbJson.onError(values, odbLiteral(1)))
+      body.set(maxBytes, null)
+      body.ifThen(
+        cond.eq(odbJson.has(values, modelName), true),
+        (override) => override.set(maxBytes, odbJson.getNumber(values, modelName)),
+        (catalog) =>
+          catalog.block((lookup) => {
+            lookup.query(
+              odbQuery()
+                .selectFrom(knbModelCatalog)
+                .select(knbModelCatalog.maxInputBytes)
+                .into(maxBytes)
+                .where(cond.eq(knbModelCatalog.modelName, modelName)),
+            )
+            lookup.when('NO_DATA_FOUND', (missing) => missing.set(maxBytes, null))
+          }),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(maxBytes),
+          cond.lt(maxBytes, 1),
+          cond.gt(maxBytes, 4000),
+          cond.ne(maxBytes, odbOracle.trunc(maxBytes)),
+        ]),
+        (invalid) =>
+          invalid.raiseApplicationError(
+            -20001,
+            plsqlExpr.concat(
+              'Configure max_input_bytes or KNOBA_MODEL_MAX_INPUT_BYTES for model ',
+              modelName,
+              ' (integer 1-4000).',
+            ),
+          ),
+      )
+    },
+  )
+  const modelTokenizer = pkg.proc(
+    'model_tokenizer',
+    {
+      in: { modelName: odbType.string(128) },
+      out: { vocabularyName: odbType.string(128), maxTokens: odbType.number() },
+    },
+    ({ params: { modelName, vocabularyName, maxTokens }, body }) => {
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select([knbModelCatalog.vocabularyName, knbModelCatalog.maxInputTokens])
+            .into(vocabularyName, maxTokens)
+            .where(cond.eq(knbModelCatalog.modelName, modelName)),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) =>
+          missing.set(vocabularyName, null).set(maxTokens, null),
+        )
+      })
+      body.ifThen(
+        cond.or([
+          cond.and([cond.isNull(vocabularyName), cond.isNotNull(maxTokens)]),
+          cond.and([cond.isNotNull(vocabularyName), cond.isNull(maxTokens)]),
+          cond.and([
+            cond.isNotNull(maxTokens),
+            cond.or([
+              cond.lt(maxTokens, 42),
+              cond.gt(maxTokens, 1000),
+              cond.ne(maxTokens, odbOracle.trunc(maxTokens)),
+            ]),
+          ]),
+        ]),
+        (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Invalid model tokenizer metadata')),
+      )
+    },
+  )
+  const tokenBudget = pkg.proc(
+    'token_budget',
+    {
+      in: {
+        text: odbType.string(4000),
+        vocabularyName: odbType.string(128),
+        maxTokens: odbType.number(),
+      },
+      out: { fits: odbType.boolean() },
+    },
+    ({ params: { text, vocabularyName, maxTokens, fits }, body }) => {
+      const { count } = body.variables({ count: odbType.integer() })
+      body.set(count, 0)
+      const source = odbDbmsVectorChain.chunks(text, {
+        by: odbLiteral('vocabulary'),
+        vocabulary: vocabularyName,
+        max: maxTokens,
+        overlap: odbLiteral(0),
+        split: odbLiteral('none'),
+        normalize: odbLiteral('none'),
+        limit: odbLiteral(4000),
+      })
+      body.ifThen(cond.isNotNull(text), (nonempty) =>
+        nonempty.forQuery(
+          'token_chunk',
+          odbQuery().selectFrom(source).select('column_value'),
+          (_row, chunk) => chunk.set(count, plsqlExpr.add(count, 1)),
+        ),
+      )
+      body.set(fits, cond.lte(count, 1))
+    },
+  )
+  const modelObject = pkg.proc(
+    'model_object',
+    { in: { modelName: odbType.string(128) }, out: { objectId: odbType.number() } },
+    ({ params: { modelName, objectId }, body }) => {
+      body.query(
+        odbQuery()
+          .selectFrom(miningModelObjects)
+          .select(miningModelObjects.objectId)
+          .into(objectId)
+          .where(cond.eq(miningModelObjects.objectName, modelName))
+          .where(cond.eq(miningModelObjects.objectType, 'MINING MODEL')),
+      )
+      body.when('NO_DATA_FOUND', (missing) =>
+        missing.raiseApplicationError(-20001, odbLiteral('Installed model identity not found')),
+      )
     },
   )
   const requireInstalledModel = pkg.proc(
@@ -480,6 +717,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           srcOffset,
           langContext,
           warning,
+          extractionVersion,
         } = body.variables({
           owner: odbType.guid(),
           storage: odbType.guid(),
@@ -493,67 +731,80 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           srcOffset: odbType.custom('INTEGER'),
           langContext: odbType.custom('INTEGER'),
           warning: odbType.custom('INTEGER'),
+          extractionVersion: odbType.string(32),
         })
         body.query(
           odbQuery()
             .selectFrom(knbDocuments)
-            .select([knbDocuments.ownerId, knbDocuments.storageId, knbDocuments.extractedText])
-            .into(owner, storage, text)
+            .select([
+              knbDocuments.ownerId,
+              knbDocuments.storageId,
+              knbDocuments.extractedText,
+              knbDocuments.extractionVersion,
+            ])
+            .into(owner, storage, text, extractionVersion)
             .where(cond.eq(knbDocuments.id, documentId))
             .where(cond.ne(knbDocuments.status, 'DELETED'))
             .forUpdate(),
         )
-        body.ifThen(cond.isNull(text), (extract) => {
-          extract.call(odbStorage.read(owner, storage, name, mimeType, size, content, meta))
-          extract.ifThen(
-            cond.or([
-              cond.regexpLike(odbOracle.lower(name), '\\.(txt|md|csv)$'),
-              cond.and([
-                cond.eq(odbOracle.lower(mimeType), 'text/plain'),
-                cond.not(
-                  cond.regexpLike(
-                    odbOracle.lower(name),
-                    '\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$',
+        body.ifThen(
+          cond.or([
+            cond.isNull(text),
+            cond.isNull(extractionVersion),
+            cond.ne(extractionVersion, '1'),
+          ]),
+          (extract) => {
+            extract.call(odbStorage.read(owner, storage, name, mimeType, size, content, meta))
+            extract.ifThen(
+              cond.or([
+                cond.regexpLike(odbOracle.lower(name), '\\.(txt|md|csv)$'),
+                cond.and([
+                  cond.eq(odbOracle.lower(mimeType), 'text/plain'),
+                  cond.not(
+                    cond.regexpLike(
+                      odbOracle.lower(name),
+                      '\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|html|htm|rtf)$',
+                    ),
                   ),
-                ),
+                ]),
               ]),
-            ]),
-            (plain) => {
-              plain.call(odbDbmsLob.createTemporary(text, true))
-              plain.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
-              plain.call(
-                odbDbmsLob.convertToClob(
-                  text,
-                  content,
-                  odbDbmsLob.LOBMAXSIZE,
-                  destOffset,
-                  srcOffset,
-                  odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
-                  langContext,
-                  warning,
+              (plain) => {
+                plain.call(odbDbmsLob.createTemporary(text, true))
+                plain.set(destOffset, 1).set(srcOffset, 1).set(langContext, 0)
+                plain.call(
+                  odbDbmsLob.convertToClob(
+                    text,
+                    content,
+                    odbDbmsLob.LOBMAXSIZE,
+                    destOffset,
+                    srcOffset,
+                    odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
+                    langContext,
+                    warning,
+                  ),
+                )
+                plain.ifThen(cond.ne(warning, 0), (invalid) =>
+                  invalid.raiseApplicationError(-20001, odbLiteral('Document is not valid UTF-8')),
+                )
+              },
+              (rich) => rich.set(text, odbDbmsVectorChain.toText(content)),
+            )
+            extract.ifThen(
+              cond.or([cond.isNull(text), cond.eq(odbDbmsLob.getLength(text), 0)]),
+              (invalid) =>
+                invalid.raiseApplicationError(
+                  -20001,
+                  odbLiteral('Document contains no extractable text'),
                 ),
-              )
-              plain.ifThen(cond.ne(warning, 0), (invalid) =>
-                invalid.raiseApplicationError(-20001, odbLiteral('Document is not valid UTF-8')),
-              )
-            },
-            (rich) => rich.set(text, odbDbmsVectorChain.toText(content)),
-          )
-          extract.ifThen(
-            cond.or([cond.isNull(text), cond.eq(odbDbmsLob.getLength(text), 0)]),
-            (invalid) =>
-              invalid.raiseApplicationError(
-                -20001,
-                odbLiteral('Document contains no extractable text'),
-              ),
-          )
-          extract.query(
-            odbQuery()
-              .updateTable(knbDocuments)
-              .set({ extractedText: text })
-              .where(cond.eq(knbDocuments.id, documentId)),
-          )
-        })
+            )
+            extract.query(
+              odbQuery()
+                .updateTable(knbDocuments)
+                .set({ extractedText: text, extractionVersion: '1', chunkConfig: null })
+                .where(cond.eq(knbDocuments.id, documentId)),
+            )
+          },
+        )
         for (const lob of [text, content, meta]) {
           body.ifThen(cond.eq(odbDbmsLob.isTemporary(lob), 1), (temporary) =>
             temporary.call(odbDbmsLob.freeTemporary(lob)),
@@ -581,17 +832,48 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       model,
       chunkSize,
       overlap,
+      chunkBy,
+      chunkSplit,
+      chunkNormalize,
+      chunkConfig,
+      previousChunkConfig,
+      previousModel,
+      previousPassagePrefix,
+      previousModelObjectId,
+      currentModelObjectId,
+      observedModelObjectId,
+      expectedDimensions,
+      actualDimensions,
+      maxInputBytes,
+      vocabularyName,
+      maxInputTokens,
+      modelTokenBudget,
+      tokensFit,
+      chunkByteLimit,
       maxExtractedChars,
       maxChunks,
       batchSize,
       remaining,
       totalChunks,
       offset,
+      sourceLength,
       index,
       chunk,
+      fragment,
+      normalizedFragment,
+      fragmentStart,
+      fragmentLength,
+      fragmentOffset,
+      lowerBound,
+      upperBound,
+      middle,
+      boundary,
+      fragmentOverlap,
+      normalizedCount,
+      normalizedFits,
+      chunkMetadata,
       chunkId,
       error,
-      finished,
       output,
       passagePrefix,
       queryPrefix,
@@ -605,17 +887,48 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       model: odbType.string(128),
       chunkSize: odbType.number(),
       overlap: odbType.number(),
+      chunkBy: odbType.string(32),
+      chunkSplit: odbType.string(32),
+      chunkNormalize: odbType.string(32),
+      chunkConfig: odbType.string(256),
+      previousChunkConfig: odbType.string(256),
+      previousModel: odbType.string(128),
+      previousPassagePrefix: odbType.string(64),
+      previousModelObjectId: odbType.number(),
+      currentModelObjectId: odbType.number(),
+      observedModelObjectId: odbType.number(),
+      expectedDimensions: odbType.number(),
+      actualDimensions: odbType.number(),
+      maxInputBytes: odbType.number(),
+      vocabularyName: odbType.string(128),
+      maxInputTokens: odbType.number(),
+      modelTokenBudget: odbType.number(),
+      tokensFit: odbType.boolean(),
+      chunkByteLimit: odbType.number(),
       maxExtractedChars: odbType.number(),
       maxChunks: odbType.number(),
       batchSize: odbType.number(),
       remaining: odbType.integer(),
       totalChunks: odbType.integer(),
-      offset: odbType.integer(),
+      offset: odbType.number(),
+      sourceLength: odbType.number(),
       index: odbType.integer(),
       chunk: odbType.string(32767),
+      fragment: odbType.string(32767),
+      normalizedFragment: odbType.string(32767),
+      fragmentStart: odbType.number(),
+      fragmentLength: odbType.number(),
+      fragmentOffset: odbType.number(),
+      lowerBound: odbType.number(),
+      upperBound: odbType.number(),
+      middle: odbType.number(),
+      boundary: odbType.number(),
+      fragmentOverlap: odbType.number(),
+      normalizedCount: odbType.integer(),
+      normalizedFits: odbType.boolean(),
+      chunkMetadata: odbJson.object,
       chunkId: odbType.guid(),
       error: odbType.string(2000),
-      finished: odbType.boolean(),
       output: odbType.string(4000),
       passagePrefix: odbType.string(64),
       queryPrefix: odbType.string(64),
@@ -679,7 +992,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               knbJobs.jobType,
               knbJobs.output,
               knbJobs.modelName,
+              knbJobs.modelObjectId,
               knbJobs.passagePrefix,
+              knbJobs.vocabularyName,
+              knbJobs.maxInputTokens,
               knbJobs.totalChunks,
               knbJobs.embeddingBatchSize,
             ])
@@ -740,7 +1056,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   reindex.query(
                     odbQuery()
                       .updateTable(children)
-                      .set({ parentId: jobId })
+                      .set({ parentId: jobId, totalChunks: null })
                       .where(cond.eq(children.jobType, 'INDEX'))
                       .where(cond.eq(children.status, 'QUEUED'))
                       .where(
@@ -781,12 +1097,41 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                     resume.set(model, job.column('model_name'))
                     resume.call(requireInstalledModel.invoke(model))
                   })
+                  indexing.call(modelObject.invoke(model, currentModelObjectId))
+                  indexing.ifThen(
+                    cond.and([
+                      cond.isNotNull(job.column('total_chunks')),
+                      cond.or([
+                        cond.isNull(job.column('model_object_id')),
+                        cond.ne(job.column('model_object_id'), currentModelObjectId),
+                      ]),
+                    ]),
+                    (invalid) =>
+                      invalid.raiseApplicationError(
+                        -20001,
+                        odbLiteral('Model changed during indexing; retry the document'),
+                      ),
+                  )
                   indexing.call(extractDocument.invoke(documentId))
                   indexing.query(
                     odbQuery()
                       .selectFrom(knbDocuments)
-                      .select(knbDocuments.extractedText)
-                      .into(text)
+                      .select([
+                        knbDocuments.extractedText,
+                        knbDocuments.chunkConfig,
+                        knbDocuments.modelName,
+                        knbDocuments.passagePrefix,
+                        knbDocuments.embeddingDimensions,
+                        knbDocuments.modelObjectId,
+                      ])
+                      .into(
+                        text,
+                        previousChunkConfig,
+                        previousModel,
+                        previousPassagePrefix,
+                        expectedDimensions,
+                        previousModelObjectId,
+                      )
                       .where(cond.eq(knbDocuments.id, documentId))
                       .where(cond.ne(knbDocuments.status, 'DELETED'))
                       .forUpdate(),
@@ -795,6 +1140,21 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                     cond.isNull(job.column('total_chunks')),
                     (prepare) => {
                       prepare.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
+                      prepare.call(modelInputLimit.invoke(model, maxInputBytes))
+                      prepare.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
+                      prepare.set(
+                        chunkByteLimit,
+                        plsqlExpr.subtract(
+                          maxInputBytes,
+                          odbOracle.nvl(odbOracle.lengthb(passagePrefix), odbLiteral(0)),
+                        ),
+                      )
+                      prepare.ifThen(cond.lt(chunkByteLimit, 1), (invalid) =>
+                        invalid.raiseApplicationError(
+                          -20001,
+                          odbLiteral('Passage prefix exceeds the model input limit'),
+                        ),
+                      )
                       for (const [id, target] of [
                         ['KNOBA_CHUNK_SIZE', chunkSize],
                         ['KNOBA_CHUNK_OVERLAP', overlap],
@@ -812,16 +1172,84 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                             .where(cond.eq(settingsStore.id, id)),
                         )
                       }
+                      for (const [id, target] of [
+                        ['KNOBA_CHUNK_BY', chunkBy],
+                        ['KNOBA_CHUNK_SPLIT', chunkSplit],
+                        ['KNOBA_CHUNK_NORMALIZE', chunkNormalize],
+                      ] as const) {
+                        prepare.query(
+                          odbQuery()
+                            .selectFrom(settingsStore)
+                            .select(odbDbmsLob.substr(settingsStore.value, 32, 1))
+                            .into(target)
+                            .where(cond.eq(settingsStore.id, id)),
+                        )
+                      }
+                      prepare.ifThen(cond.eq(chunkBy, 'auto'), (automatic) =>
+                        automatic.ifThen(
+                          cond.isNotNull(vocabularyName),
+                          (known) => known.set(chunkBy, odbLiteral('vocabulary')),
+                          (unknown) => unknown.set(chunkBy, odbLiteral('words')),
+                        ),
+                      )
+                      prepare.set(modelTokenBudget, null)
+                      prepare.ifThen(cond.isNotNull(maxInputTokens), (configured) =>
+                        configured.set(modelTokenBudget, plsqlExpr.subtract(maxInputTokens, 32)),
+                      )
                       prepare.ifThen(
                         cond.or([
                           cond.isNull(model),
                           cond.isNull(chunkSize),
                           cond.isNull(overlap),
-                          cond.lt(chunkSize, 1),
-                          cond.gt(chunkSize, 4000),
+                          cond.isNull(chunkBy),
+                          cond.not(
+                            cond.regexpLike(chunkBy, '^(characters|words|vocabulary)$', 'c'),
+                          ),
+                          cond.and([
+                            cond.eq(chunkBy, 'vocabulary'),
+                            cond.or([
+                              cond.isNull(vocabularyName),
+                              cond.isNull(modelTokenBudget),
+                              cond.gt(chunkSize, modelTokenBudget),
+                            ]),
+                          ]),
+                          cond.isNull(chunkSplit),
+                          cond.not(
+                            cond.regexpLike(
+                              chunkSplit,
+                              '^(none|space|newline|blankline|recursively|sentence)$',
+                              'c',
+                            ),
+                          ),
+                          cond.isNull(chunkNormalize),
+                          cond.not(cond.regexpLike(chunkNormalize, '^(none|all)$', 'c')),
+                          cond.and([
+                            cond.eq(chunkBy, 'characters'),
+                            cond.eq(chunkSplit, 'sentence'),
+                          ]),
+                          cond.and([
+                            cond.eq(chunkBy, 'characters'),
+                            cond.or([cond.lt(chunkSize, 50), cond.gt(chunkSize, 4000)]),
+                          ]),
+                          cond.and([
+                            cond.or([cond.eq(chunkBy, 'words'), cond.eq(chunkBy, 'vocabulary')]),
+                            cond.or([cond.lt(chunkSize, 10), cond.gt(chunkSize, 1000)]),
+                          ]),
                           cond.ne(chunkSize, odbOracle.trunc(chunkSize)),
                           cond.lt(overlap, 0),
-                          cond.gte(overlap, chunkSize),
+                          cond.and([
+                            cond.ne(overlap, 0),
+                            cond.or([
+                              cond.lt(
+                                plsqlExpr.multiply(overlap, 100),
+                                plsqlExpr.multiply(chunkSize, 5),
+                              ),
+                              cond.gt(
+                                plsqlExpr.multiply(overlap, 100),
+                                plsqlExpr.multiply(chunkSize, 20),
+                              ),
+                            ]),
+                          ]),
                           cond.ne(overlap, odbOracle.trunc(overlap)),
                           cond.isNull(maxExtractedChars),
                           cond.lt(maxExtractedChars, 1),
@@ -859,26 +1287,45 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                             ),
                           ),
                       )
+                      prepare.set(
+                        chunkConfig,
+                        plsqlExpr.concat(
+                          'native-v3:',
+                          chunkBy,
+                          ':',
+                          chunkSize,
+                          ':',
+                          overlap,
+                          ':',
+                          chunkSplit,
+                          ':',
+                          chunkNormalize,
+                          ':',
+                          chunkByteLimit,
+                          ':',
+                          odbOracle.nvl(vocabularyName, odbLiteral('-')),
+                          ':',
+                          odbOracle.nvl(maxInputTokens, odbLiteral(0)),
+                          ':',
+                          odbOracle.nvl(odbOracle.lengthb(passagePrefix), odbLiteral(0)),
+                          ':',
+                          odbOracle.nvl(passagePrefix, odbLiteral('-')),
+                        ),
+                      )
                       prepare.query(
                         odbQuery()
-                          .deleteFrom(knbChunks)
+                          .selectFrom(knbChunks)
+                          .select(odbOracle.count())
+                          .into(totalChunks)
                           .where(cond.eq(knbChunks.documentId, documentId)),
                       )
-                      prepare.set(offset, 1).set(index, 0).set(finished, false)
-                      prepare.while(
+                      prepare.ifThen(
                         cond.and([
-                          cond.lte(offset, odbDbmsLob.getLength(text)),
-                          cond.eq(finished, false),
+                          cond.eq(previousChunkConfig, chunkConfig),
+                          cond.gt(totalChunks, 0),
                         ]),
-                        (chunking) => {
-                          chunking.set(chunk, odbDbmsLob.substr(text, chunkSize, offset))
-                          chunking.ifThen(cond.isNull(chunk), (invalid) =>
-                            invalid.raiseApplicationError(
-                              -20001,
-                              odbLiteral('Unable to generate a complete text chunk'),
-                            ),
-                          )
-                          chunking.ifThen(cond.gte(index, maxChunks), (invalid) =>
+                        (reuse) => {
+                          reuse.ifThen(cond.gt(totalChunks, maxChunks), (invalid) =>
                             invalid.raiseApplicationError(
                               -20001,
                               plsqlExpr.concat(
@@ -887,55 +1334,438 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                               ),
                             ),
                           )
-                          chunking.set(
-                            chunkId,
-                            odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
-                          )
-                          chunking.insertInto(knbChunks, {
-                            id: chunkId,
-                            documentId,
-                            chunkIndex: index,
-                            content: chunk,
-                            modelName: model,
-                          })
-                          chunking.set(index, plsqlExpr.add(index, 1))
-                          chunking.ifThen(
-                            cond.gt(
-                              plsqlExpr.add(offset, odbOracle.length2(chunk)),
-                              odbDbmsLob.getLength(text),
-                            ),
-                            (last) => last.set(finished, true),
-                            (more) =>
-                              more.set(
-                                offset,
-                                plsqlExpr.add(
-                                  offset,
-                                  odbOracle.length2(
-                                    odbOracle.substr(
-                                      chunk,
-                                      1,
-                                      plsqlExpr.call(
-                                        'NUMBER',
-                                        'GREATEST',
-                                        plsqlExpr.subtract(odbOracle.length(chunk), overlap),
-                                        odbLiteral(1),
-                                      ),
+                          reuse.ifThen(
+                            cond.or([
+                              cond.ne(odbOracle.nvl(previousModel, odbOracle.chr(1)), model),
+                              cond.isNull(previousModelObjectId),
+                              cond.ne(previousModelObjectId, currentModelObjectId),
+                              cond.ne(
+                                odbOracle.nvl(previousPassagePrefix, odbOracle.chr(1)),
+                                odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+                              ),
+                            ]),
+                            (reembed) => {
+                              reembed.set(expectedDimensions, null)
+                              const documentChunks = knbChunks.as('document_chunk')
+                              reembed.query(
+                                odbQuery()
+                                  .deleteFrom(knbVectors)
+                                  .where(
+                                    cond.exists(
+                                      odbQuery()
+                                        .selectFrom(documentChunks)
+                                        .select(documentChunks.id)
+                                        .where(cond.eq(documentChunks.documentId, documentId))
+                                        .where(cond.eq(documentChunks.id, knbVectors.chunkId)),
                                     ),
                                   ),
-                                ),
-                              ),
+                              )
+                              reembed.query(
+                                odbQuery()
+                                  .updateTable(knbChunks)
+                                  .set({ modelName: model })
+                                  .where(cond.eq(knbChunks.documentId, documentId)),
+                              )
+                            },
                           )
                         },
+                        (rechunk) => {
+                          rechunk.set(expectedDimensions, null)
+                          rechunk.query(
+                            odbQuery()
+                              .deleteFrom(knbChunks)
+                              .where(cond.eq(knbChunks.documentId, documentId)),
+                          )
+                          rechunk.set(index, 0)
+                          const chunkSource = odbDbmsVectorChain.chunks(text, {
+                            by: chunkBy,
+                            vocabulary: odbOracle.caseWhen(
+                              cond.eq(chunkBy, 'vocabulary'),
+                              vocabularyName,
+                              odbOracle.null(),
+                              'VARCHAR2',
+                            ),
+                            max: chunkSize,
+                            overlap,
+                            split: chunkSplit,
+                            normalize: odbLiteral('none'),
+                            limit: odbLiteral(4000),
+                          })
+                          rechunk.forQuery(
+                            'native_chunk',
+                            odbQuery()
+                              .selectFrom(chunkSource)
+                              .select('column_value')
+                              .orderBy(
+                                odbOracle.toNumber(
+                                  odbOracle.jsonValue('column_value', odbLiteral('$.chunk_id'), {
+                                    errorOnError: true,
+                                  }),
+                                ),
+                              ),
+                            (nativeChunk, chunking) => {
+                              chunking.set(
+                                chunkMetadata,
+                                odbJson.parse(nativeChunk.column('column_value')),
+                              )
+                              chunking.call(odbJson.onError(chunkMetadata, odbLiteral(1)))
+                              chunking.set(
+                                chunk,
+                                odbJson.getString(chunkMetadata, odbLiteral('chunk_data')),
+                              )
+                              chunking.set(
+                                offset,
+                                odbJson.getNumber(chunkMetadata, odbLiteral('chunk_offset')),
+                              )
+                              chunking.set(
+                                sourceLength,
+                                odbJson.getNumber(chunkMetadata, odbLiteral('chunk_length')),
+                              )
+                              chunking.ifThen(
+                                cond.or([
+                                  cond.isNull(offset),
+                                  cond.lt(offset, 1),
+                                  cond.isNull(sourceLength),
+                                  cond.lt(sourceLength, 1),
+                                ]),
+                                (invalid) =>
+                                  invalid.raiseApplicationError(
+                                    -20001,
+                                    odbLiteral('Oracle returned invalid chunk location metadata'),
+                                  ),
+                              )
+                              chunking.ifThen(
+                                cond.and([
+                                  cond.isNotNull(chunk),
+                                  cond.regexpLike(chunk, '[^[:space:]]'),
+                                ]),
+                                (nonempty) => {
+                                  nonempty.ifThen(
+                                    cond.or([
+                                      cond.lt(sourceLength, odbOracle.length2(chunk)),
+                                      cond.gt(
+                                        plsqlExpr.add(offset, sourceLength),
+                                        plsqlExpr.add(odbDbmsLob.getLength(text), 1),
+                                      ),
+                                      cond.isNull(
+                                        odbDbmsLob.substr(text, odbOracle.length2(chunk), offset),
+                                      ),
+                                      cond.ne(
+                                        odbDbmsLob.substr(text, odbOracle.length2(chunk), offset),
+                                        chunk,
+                                      ),
+                                      cond.and([
+                                        cond.gt(sourceLength, odbOracle.length2(chunk)),
+                                        cond.regexpLike(
+                                          odbOracle.substrClob(
+                                            text,
+                                            plsqlExpr.add(offset, odbOracle.length2(chunk)),
+                                            plsqlExpr.subtract(
+                                              sourceLength,
+                                              odbOracle.length2(chunk),
+                                            ),
+                                          ),
+                                          '[^[:space:]]',
+                                        ),
+                                      ]),
+                                    ]),
+                                    (invalid) =>
+                                      invalid.raiseApplicationError(
+                                        -20001,
+                                        odbLiteral(
+                                          'Oracle returned inconsistent chunk source offsets',
+                                        ),
+                                      ),
+                                  )
+                                  nonempty.set(fragmentStart, 1)
+                                  nonempty.while(
+                                    cond.lte(fragmentStart, odbOracle.length4(chunk)),
+                                    (split) => {
+                                      split.set(lowerBound, 0)
+                                      split.set(
+                                        upperBound,
+                                        plsqlExpr.add(
+                                          plsqlExpr.subtract(
+                                            odbOracle.length4(chunk),
+                                            fragmentStart,
+                                          ),
+                                          1,
+                                        ),
+                                      )
+                                      split.while(cond.lt(lowerBound, upperBound), (search) => {
+                                        search.set(
+                                          middle,
+                                          plsqlExpr.subtract(upperBound, lowerBound),
+                                        )
+                                        search.set(middle, plsqlExpr.add(middle, 1))
+                                        search.set(
+                                          middle,
+                                          odbOracle.floor(plsqlExpr.divide(middle, 2)),
+                                        )
+                                        search.set(middle, plsqlExpr.add(lowerBound, middle))
+                                        search.ifThen(
+                                          cond.lte(
+                                            odbOracle.lengthb(
+                                              odbOracle.substr4(chunk, fragmentStart, middle),
+                                            ),
+                                            chunkByteLimit,
+                                          ),
+                                          (fits) => fits.set(lowerBound, middle),
+                                          (tooLong) =>
+                                            tooLong.set(upperBound, plsqlExpr.subtract(middle, 1)),
+                                        )
+                                      })
+                                      split.ifThen(cond.eq(lowerBound, 0), (invalid) =>
+                                        invalid.raiseApplicationError(
+                                          -20001,
+                                          odbLiteral(
+                                            'A source character exceeds the model input limit',
+                                          ),
+                                        ),
+                                      )
+                                      split.set(fragmentLength, lowerBound)
+                                      split.ifThen(
+                                        cond.lt(
+                                          plsqlExpr.subtract(
+                                            odbOracle.length4(chunk),
+                                            fragmentStart,
+                                          ),
+                                          fragmentLength,
+                                        ),
+                                        (last) => last.set(boundary, 0),
+                                        (partial) => {
+                                          partial.set(
+                                            boundary,
+                                            odbOracle.instr4(
+                                              odbOracle.substr4(
+                                                chunk,
+                                                fragmentStart,
+                                                fragmentLength,
+                                              ),
+                                              odbLiteral(' '),
+                                              -1,
+                                            ),
+                                          )
+                                          partial.ifThen(
+                                            cond.gt(
+                                              boundary,
+                                              odbOracle.floor(plsqlExpr.divide(fragmentLength, 2)),
+                                            ),
+                                            (word) => word.set(fragmentLength, boundary),
+                                          )
+                                        },
+                                      )
+                                      split.set(normalizedFits, false)
+                                      split.while(cond.eq(normalizedFits, false), (normalize) => {
+                                        normalize.set(
+                                          fragment,
+                                          odbOracle.substr4(chunk, fragmentStart, fragmentLength),
+                                        )
+                                        normalize.set(normalizedFragment, fragment)
+                                        normalize.ifThen(
+                                          cond.and([
+                                            cond.eq(chunkNormalize, 'all'),
+                                            cond.regexpLike(fragment, '[^[:space:]]'),
+                                          ]),
+                                          (native) => {
+                                            native.set(normalizedCount, 0)
+                                            const normalizer = odbDbmsVectorChain.chunks(fragment, {
+                                              by: odbLiteral('characters'),
+                                              max: odbLiteral(4000),
+                                              overlap: odbLiteral(0),
+                                              split: odbLiteral('none'),
+                                              normalize: chunkNormalize,
+                                              limit: odbLiteral(4000),
+                                            })
+                                            native.forQuery(
+                                              'normalized',
+                                              odbQuery()
+                                                .selectFrom(normalizer)
+                                                .select('column_value'),
+                                              (row, result) => {
+                                                result.set(
+                                                  normalizedCount,
+                                                  plsqlExpr.add(normalizedCount, 1),
+                                                )
+                                                result.set(
+                                                  chunkMetadata,
+                                                  odbJson.parse(row.column('column_value')),
+                                                )
+                                                result.call(
+                                                  odbJson.onError(chunkMetadata, odbLiteral(1)),
+                                                )
+                                                result.set(
+                                                  normalizedFragment,
+                                                  odbJson.getString(
+                                                    chunkMetadata,
+                                                    odbLiteral('chunk_data'),
+                                                  ),
+                                                )
+                                              },
+                                            )
+                                            native.ifThen(cond.ne(normalizedCount, 1), (invalid) =>
+                                              invalid.raiseApplicationError(
+                                                -20001,
+                                                odbLiteral(
+                                                  'Oracle returned invalid normalized passage',
+                                                ),
+                                              ),
+                                            )
+                                          },
+                                        )
+                                        normalize.ifThen(
+                                          cond.and([
+                                            cond.isNotNull(vocabularyName),
+                                            cond.isNotNull(normalizedFragment),
+                                          ]),
+                                          (tokenized) =>
+                                            tokenized.call(
+                                              tokenBudget.invoke(
+                                                plsqlExpr.concat(passagePrefix, normalizedFragment),
+                                                vocabularyName,
+                                                modelTokenBudget,
+                                                tokensFit,
+                                              ),
+                                            ),
+                                          (unrestricted) => unrestricted.set(tokensFit, true),
+                                        )
+                                        normalize.ifThen(
+                                          cond.or([
+                                            cond.gt(
+                                              odbOracle.lengthb(normalizedFragment),
+                                              chunkByteLimit,
+                                            ),
+                                            cond.eq(tokensFit, false),
+                                          ]),
+                                          (tooLong) => {
+                                            tooLong.ifThen(cond.lte(fragmentLength, 1), (invalid) =>
+                                              invalid.raiseApplicationError(
+                                                -20001,
+                                                odbLiteral(
+                                                  'A normalized character exceeds the model input limit',
+                                                ),
+                                              ),
+                                            )
+                                            tooLong.set(
+                                              fragmentLength,
+                                              odbOracle.floor(plsqlExpr.divide(fragmentLength, 2)),
+                                            )
+                                          },
+                                          (fits) => fits.set(normalizedFits, true),
+                                        )
+                                      })
+                                      split.ifThen(
+                                        cond.and([
+                                          cond.isNotNull(normalizedFragment),
+                                          cond.regexpLike(normalizedFragment, '[^[:space:]]'),
+                                        ]),
+                                        (passage) => {
+                                          passage.ifThen(cond.gte(index, maxChunks), (invalid) =>
+                                            invalid.raiseApplicationError(
+                                              -20001,
+                                              plsqlExpr.concat(
+                                                'Document exceeds the configured chunk limit: ',
+                                                maxChunks,
+                                              ),
+                                            ),
+                                          )
+                                          passage.set(
+                                            fragmentOffset,
+                                            plsqlExpr.add(
+                                              offset,
+                                              odbOracle.nvl(
+                                                odbOracle.length2(
+                                                  odbOracle.substr4(
+                                                    chunk,
+                                                    1,
+                                                    plsqlExpr.subtract(fragmentStart, 1),
+                                                  ),
+                                                ),
+                                                odbLiteral(0),
+                                              ),
+                                            ),
+                                          )
+                                          passage.set(
+                                            chunkId,
+                                            odbOracle.lower(
+                                              odbOracle.rawToHex(odbOracle.sysGuid()),
+                                            ),
+                                          )
+                                          passage.insertInto(knbChunks, {
+                                            id: chunkId,
+                                            documentId,
+                                            chunkIndex: index,
+                                            sourceOffset: fragmentOffset,
+                                            sourceLength: odbOracle.length2(fragment),
+                                            content: normalizedFragment,
+                                            modelName: model,
+                                          })
+                                          passage.set(index, plsqlExpr.add(index, 1))
+                                        },
+                                      )
+                                      split.set(fragmentOverlap, 0)
+                                      split.ifThen(
+                                        cond.lte(
+                                          plsqlExpr.add(fragmentStart, fragmentLength),
+                                          odbOracle.length4(chunk),
+                                        ),
+                                        (more) => {
+                                          more.set(
+                                            fragmentOverlap,
+                                            odbOracle.floor(
+                                              plsqlExpr.divide(
+                                                plsqlExpr.multiply(fragmentLength, overlap),
+                                                chunkSize,
+                                              ),
+                                            ),
+                                          )
+                                        },
+                                      )
+                                      split.set(
+                                        fragmentStart,
+                                        plsqlExpr.subtract(
+                                          plsqlExpr.add(fragmentStart, fragmentLength),
+                                          fragmentOverlap,
+                                        ),
+                                      )
+                                    },
+                                  )
+                                },
+                              )
+                            },
+                          )
+                          rechunk.ifThen(cond.eq(index, 0), (invalid) =>
+                            invalid.raiseApplicationError(
+                              -20001,
+                              odbLiteral('Document contains no non-empty chunks'),
+                            ),
+                          )
+                          rechunk.set(totalChunks, index)
+                        },
                       )
-                      prepare.set(totalChunks, index)
+                      prepare.query(
+                        odbQuery()
+                          .updateTable(knbDocuments)
+                          .set({
+                            chunkConfig,
+                            modelName: model,
+                            passagePrefix,
+                            embeddingDimensions: expectedDimensions,
+                            modelObjectId: currentModelObjectId,
+                          })
+                          .where(cond.eq(knbDocuments.id, documentId)),
+                      )
                       prepare.query(
                         odbQuery()
                           .updateTable(knbJobs)
                           .set({
                             modelName: model,
+                            modelObjectId: currentModelObjectId,
                             chunkSize,
                             chunkOverlap: overlap,
                             passagePrefix,
+                            vocabularyName,
+                            maxInputTokens,
                             totalChunks,
                             embeddingBatchSize: batchSize,
                           })
@@ -945,6 +1775,26 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                     (resume) => {
                       resume.set(model, job.column('model_name'))
                       resume.set(passagePrefix, job.column('passage_prefix'))
+                      resume.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
+                      resume.ifThen(
+                        cond.or([
+                          cond.ne(
+                            odbOracle.nvl(vocabularyName, odbOracle.chr(1)),
+                            odbOracle.nvl(job.column('vocabulary_name'), odbOracle.chr(1)),
+                          ),
+                          cond.ne(
+                            odbOracle.nvl(maxInputTokens, odbLiteral(0)),
+                            odbOracle.nvl(job.column('max_input_tokens'), odbLiteral(0)),
+                          ),
+                        ]),
+                        (invalid) =>
+                          invalid.raiseApplicationError(
+                            -20001,
+                            odbLiteral(
+                              'Model tokenizer changed during indexing; retry the document',
+                            ),
+                          ),
+                      )
                       resume.set(totalChunks, job.column('total_chunks'))
                       resume.set(batchSize, job.column('embedding_batch_size'))
                     },
@@ -952,6 +1802,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
 
                   const pendingChunks = knbChunks.as('pending_chunk')
                   const pendingVectors = knbVectors.as('pending_vector')
+                  indexing.call(modelInputLimit.invoke(model, maxInputBytes))
                   const pendingQuery = () =>
                     odbQuery()
                       .selectFrom(pendingChunks)
@@ -965,6 +1816,31 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                       .orderBy(pendingChunks.chunkIndex)
                       .limit(batchSize),
                     (pending, batch) => {
+                      batch.call(modelObject.invoke(model, observedModelObjectId))
+                      batch.ifThen(
+                        cond.ne(observedModelObjectId, currentModelObjectId),
+                        (invalid) =>
+                          invalid.raiseApplicationError(
+                            -20001,
+                            odbLiteral('Model changed during indexing; retry the document'),
+                          ),
+                      )
+                      batch.ifThen(
+                        cond.gt(
+                          odbOracle.lengthb(
+                            plsqlExpr.concat(
+                              passagePrefix,
+                              odbDbmsLob.substr(pending.column('content'), 4000, 1),
+                            ),
+                          ),
+                          maxInputBytes,
+                        ),
+                        (invalid) =>
+                          invalid.raiseApplicationError(
+                            -20001,
+                            odbLiteral('Passage exceeds the model input limit; reindex required'),
+                          ),
+                      )
                       batch.set(
                         embeddingInput,
                         odbOracle.toClob(
@@ -972,17 +1848,37 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                         ),
                       )
                       batch.call(odbAIModels.embed(model, embeddingInput, embedding))
+                      batch.call(modelObject.invoke(model, observedModelObjectId))
+                      batch.ifThen(
+                        cond.ne(observedModelObjectId, currentModelObjectId),
+                        (invalid) =>
+                          invalid.raiseApplicationError(
+                            -20001,
+                            odbLiteral('Model changed during indexing; retry the document'),
+                          ),
+                      )
                       batch.ifThen(
                         cond.eq(odbDbmsLob.isTemporary(embeddingInput), 1),
                         (temporary) => temporary.call(odbDbmsLob.freeTemporary(embeddingInput)),
                       )
                       batch.set(embeddingInput, null)
-                      batch.ifThen(cond.isNull(embedding), (invalid) =>
-                        invalid.raiseApplicationError(
-                          -20001,
-                          odbLiteral('Model returned an empty embedding'),
+                      batch.call(
+                        validateEmbedding.invoke(
+                          model,
+                          embedding,
+                          expectedDimensions,
+                          actualDimensions,
                         ),
                       )
+                      batch.ifThen(cond.isNull(expectedDimensions), (first) => {
+                        first.set(expectedDimensions, actualDimensions)
+                        first.query(
+                          odbQuery()
+                            .updateTable(knbDocuments)
+                            .set({ embeddingDimensions: expectedDimensions })
+                            .where(cond.eq(knbDocuments.id, documentId)),
+                        )
+                      })
                       batch.query(
                         odbQuery()
                           .insertInto('knb_chunk_vectors')
@@ -1110,13 +2006,32 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       },
     },
     ({ params, body }) => {
-      const { model } = body.variables({ model: odbType.string(128) })
+      const { model, objectId, passagePrefix, queryPrefix } = body.variables({
+        model: odbType.string(128),
+        objectId: odbType.number(),
+        passagePrefix: odbType.string(64),
+        queryPrefix: odbType.string(64),
+      })
       body.query(
         odbQuery()
           .selectFrom(settingsStore)
           .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
           .into(model)
           .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
+      )
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(miningModelObjects)
+            .select(miningModelObjects.objectId)
+            .into(objectId)
+            .where(cond.eq(miningModelObjects.objectName, model))
+            .where(cond.eq(miningModelObjects.objectType, 'MINING MODEL')),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => missing.set(objectId, null))
+      })
+      body.ifThen(cond.isNotNull(model), (configured) =>
+        configured.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix)),
       )
       const documents = knbDocuments.as('d')
       const countWhen = (condition: Parameters<typeof odbOracle.caseWhen>[0]) =>
@@ -1126,7 +2041,15 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .selectFrom(documents)
           .select([
             countWhen(
-              cond.and([cond.eq(documents.status, 'READY'), cond.eq(documents.modelName, model)]),
+              cond.and([
+                cond.eq(documents.status, 'READY'),
+                cond.eq(documents.modelName, model),
+                cond.eq(documents.modelObjectId, objectId),
+                cond.eq(
+                  odbOracle.nvl(documents.passagePrefix, odbOracle.chr(1)),
+                  odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+                ),
+              ]),
             ),
             countWhen(cond.eq(documents.status, 'QUEUED')),
             countWhen(cond.eq(documents.status, 'INDEXING')),
@@ -1137,6 +2060,13 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 cond.isNull(documents.modelName),
                 cond.isNull(model),
                 cond.ne(documents.modelName, model),
+                cond.isNull(objectId),
+                cond.isNull(documents.modelObjectId),
+                cond.ne(documents.modelObjectId, objectId),
+                cond.ne(
+                  odbOracle.nvl(documents.passagePrefix, odbOracle.chr(1)),
+                  odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+                ),
               ]),
             ),
           ])
@@ -1182,13 +2112,32 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       out: { items: odbType.resultset() },
     },
     ({ params: { after, limit, search, items }, body }) => {
-      const { model } = body.variables({ model: odbType.string(128) })
+      const { model, objectId, passagePrefix, queryPrefix } = body.variables({
+        model: odbType.string(128),
+        objectId: odbType.number(),
+        passagePrefix: odbType.string(64),
+        queryPrefix: odbType.string(64),
+      })
       body.query(
         odbQuery()
           .selectFrom(settingsStore)
           .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
           .into(model)
           .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
+      )
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(miningModelObjects)
+            .select(miningModelObjects.objectId)
+            .into(objectId)
+            .where(cond.eq(miningModelObjects.objectName, model))
+            .where(cond.eq(miningModelObjects.objectType, 'MINING MODEL')),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => missing.set(objectId, null))
+      })
+      body.ifThen(cond.isNotNull(model), (configured) =>
+        configured.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix)),
       )
       let query = odbQuery()
         .selectFrom(knbDocuments)
@@ -1210,6 +2159,13 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 cond.isNull(model),
                 cond.isNull(knbDocuments.modelName),
                 cond.ne(knbDocuments.modelName, model),
+                cond.isNull(objectId),
+                cond.isNull(knbDocuments.modelObjectId),
+                cond.ne(knbDocuments.modelObjectId, objectId),
+                cond.ne(
+                  odbOracle.nvl(knbDocuments.passagePrefix, odbOracle.chr(1)),
+                  odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+                ),
               ]),
             ]),
             odbLiteral('NOT_INDEXED'),
@@ -1598,6 +2554,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             knbJobs.jobType,
             knbJobs.status,
             knbJobs.progress,
+            knbJobs.totalChunks,
             knbJobs.error,
             knbJobs.output,
             knbJobs.startedAt,
@@ -2238,7 +3195,12 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           work.query(
             odbQuery()
               .updateTable(knbModelInstalls)
-              .set({ status: 'INSTALLED', error: null, updatedAt: odbOracle.utcNow() })
+              .set({
+                status: 'INSTALLED',
+                dimensions: actualDimensions,
+                error: null,
+                updatedAt: odbOracle.utcNow(),
+              })
               .where(cond.eq(knbModelInstalls.modelName, name)),
           )
           work.commit()
@@ -2381,31 +3343,171 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
   const chatSearch = pkg.proc(
     'chat_search',
     {
-      in: { question: odbType.string(4000), limit: odbType.integer() },
+      in: { question: odbType.string(4000) },
       out: { items: odbType.resultset() },
     },
-    ({ params: { question, limit, items }, body }) => {
+    ({ params: { question, items }, body }) => {
       const chunks = knbChunks.as('c')
       const documents = knbDocuments.as('d')
       const vectors = knbVectors.as('v')
-      const { model, meta, embedding, passagePrefix, queryPrefix } = body.variables({
-        model: odbSettings.types.value,
+      const {
+        model,
+        modelValue,
+        meta,
+        embedding,
+        passagePrefix,
+        queryPrefix,
+        limit,
+        perDocument,
+        thresholdJson,
+        thresholds,
+        maxDistance,
+        queryDimensions,
+        distanceMetric,
+        maxInputBytes,
+        vocabularyName,
+        maxInputTokens,
+        tokensFit,
+        currentModelObjectId,
+        observedModelObjectId,
+        metricsJson,
+        metrics,
+      } = body.variables({
+        model: odbType.string(128),
+        modelValue: odbSettings.types.value,
         meta: odbSettings.types.meta,
         embedding: odbType.clob(),
         passagePrefix: odbType.string(64),
         queryPrefix: odbType.string(64),
+        limit: odbType.number(),
+        perDocument: odbType.number(),
+        thresholdJson: odbType.clob(),
+        thresholds: odbJson.object,
+        maxDistance: odbType.number(),
+        queryDimensions: odbType.number(),
+        distanceMetric: odbType.string(16),
+        maxInputBytes: odbType.number(),
+        vocabularyName: odbType.string(128),
+        maxInputTokens: odbType.number(),
+        tokensFit: odbType.boolean(),
+        currentModelObjectId: odbType.number(),
+        observedModelObjectId: odbType.number(),
+        metricsJson: odbType.clob(),
+        metrics: odbJson.object,
       })
+      body.ifThen(cond.isNull(odbOracle.trim(question)), (invalid) =>
+        invalid.invalid('KNOBA_SEARCH_INVALID'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
+          .into(limit)
+          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_LIMIT')),
+      )
       body.ifThen(
         cond.or([
-          cond.isNull(question),
           cond.isNull(limit),
           cond.lt(limit, 1),
           cond.gt(limit, 100),
+          cond.ne(limit, odbOracle.trunc(limit)),
         ]),
-        (invalid) => invalid.invalid('KNOBA_SEARCH_INVALID'),
+        (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba retrieval limit')),
       )
-      body.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), model, meta))
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
+          .into(perDocument)
+          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT')),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(perDocument),
+          cond.lt(perDocument, 1),
+          cond.gt(perDocument, 100),
+          cond.ne(perDocument, odbOracle.trunc(perDocument)),
+        ]),
+        (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba per-document limit')),
+      )
+      body.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), modelValue, meta))
+      body.set(model, odbDbmsLob.substr(modelValue, 128, 1))
+      body.call(requireInstalledModel.invoke(model))
+      body.call(modelObject.invoke(model, currentModelObjectId))
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select(knbModelCatalog.distanceMetric)
+            .into(distanceMetric)
+            .where(cond.eq(knbModelCatalog.modelName, model)),
+        )
+        lookup.when('NO_DATA_FOUND', (custom) => custom.set(distanceMetric, 'COSINE'))
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(settingsStore.value)
+          .into(metricsJson)
+          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_DISTANCE_METRICS')),
+      )
+      body.set(metrics, odbJson.parse(metricsJson))
+      body.call(odbJson.onError(metrics, odbLiteral(1)))
+      body.ifThen(cond.eq(odbJson.has(metrics, model), true), (configured) =>
+        configured.set(distanceMetric, odbJson.getString(metrics, model)),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(distanceMetric),
+          cond.not(cond.regexpLike(distanceMetric, '^(COSINE|EUCLIDEAN|DOT)$', 'c')),
+        ]),
+        (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba model distance metric')),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(settingsStore.value)
+          .into(thresholdJson)
+          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_DISTANCE')),
+      )
+      body.set(thresholds, odbJson.parse(thresholdJson))
+      body.call(odbJson.onError(thresholds, odbLiteral(1)))
+      body.set(maxDistance, null)
+      body.ifThen(cond.eq(odbJson.has(thresholds, model), true), (configured) => {
+        configured.set(maxDistance, odbJson.getNumber(thresholds, model))
+        configured.ifThen(
+          cond.or([
+            cond.isNull(maxDistance),
+            cond.and([cond.ne(distanceMetric, 'DOT'), cond.lt(maxDistance, 0)]),
+            cond.and([cond.eq(distanceMetric, 'COSINE'), cond.gt(maxDistance, 2)]),
+          ]),
+          (invalid) =>
+            invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba distance threshold')),
+        )
+      })
       body.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
+      body.call(modelInputLimit.invoke(model, maxInputBytes))
+      body.ifThen(
+        cond.gt(odbOracle.lengthb(plsqlExpr.concat(queryPrefix, question)), maxInputBytes),
+        (invalid) => invalid.invalid('KNOBA_QUERY_TOO_LONG'),
+      )
+      body.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
+      body.ifThen(cond.isNotNull(vocabularyName), (tokenized) => {
+        tokenized.call(
+          tokenBudget.invoke(
+            plsqlExpr.concat(queryPrefix, question),
+            vocabularyName,
+            plsqlExpr.subtract(maxInputTokens, 32),
+            tokensFit,
+          ),
+        )
+        tokenized.ifThen(cond.eq(tokensFit, false), (invalid) =>
+          invalid.invalid('KNOBA_QUERY_TOO_LONG'),
+        )
+      })
       body.call(
         odbAIModels.embed(
           model,
@@ -2413,21 +3515,102 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           embedding,
         ),
       )
+      body.call(modelObject.invoke(model, observedModelObjectId))
+      body.ifThen(cond.ne(observedModelObjectId, currentModelObjectId), (invalid) =>
+        invalid.raiseApplicationError(-20001, odbLiteral('Model changed during search; retry')),
+      )
+      body.call(validateEmbedding.invoke(model, embedding, odbOracle.null(), queryDimensions))
+      const metricDistance = odbOracle.caseWhen(
+        cond.eq(distanceMetric, 'EUCLIDEAN'),
+        odbDbmsVector.distance(
+          odbDbmsVector.column(vectors.name, 'embedding'),
+          odbDbmsVector.toVector(embedding),
+          'EUCLIDEAN',
+        ),
+        odbOracle.caseWhen(
+          cond.eq(distanceMetric, 'DOT'),
+          odbDbmsVector.distance(
+            odbDbmsVector.column(vectors.name, 'embedding'),
+            odbDbmsVector.toVector(embedding),
+            'DOT',
+          ),
+          odbDbmsVector.distance(
+            odbDbmsVector.column(vectors.name, 'embedding'),
+            odbDbmsVector.toVector(embedding),
+            'COSINE',
+          ),
+          'NUMBER',
+        ),
+        'NUMBER',
+      )
+      const distance = odbOracle.caseWhen(
+        cond.and([
+          cond.eq(documents.embeddingDimensions, queryDimensions),
+          cond.eq(documents.modelObjectId, currentModelObjectId),
+          cond.eq(
+            odbOracle.nvl(documents.passagePrefix, odbOracle.chr(1)),
+            odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+          ),
+        ]),
+        metricDistance,
+        odbOracle.null(),
+        'NUMBER',
+      )
+      const ranked = odbTable('ranked_passages', (table) => ({
+        id: table.guid().notNull(),
+        documentId: table.guid().notNull(),
+        chunkIndex: table.number().notNull(),
+        sourceOffset: table.number().notNull(),
+        sourceLength: table.number().notNull(),
+        content: table.clob().notNull(),
+        fileName: table.string(255).notNull(),
+        mimeType: table.string(200).notNull(),
+        distance: table.number().notNull(),
+        documentRank: table.number().notNull(),
+      })).as('r')
+      const candidates = odbQuery()
+        .selectFrom(chunks)
+        .join(documents, cond.eq(chunks.documentId, documents.id))
+        .join(vectors, cond.eq(vectors.chunkId, chunks.id))
+        .selectAs(chunks.id, ranked.id)
+        .selectAs(chunks.documentId, ranked.documentId)
+        .selectAs(chunks.chunkIndex, ranked.chunkIndex)
+        .selectAs(chunks.sourceOffset, ranked.sourceOffset)
+        .selectAs(chunks.sourceLength, ranked.sourceLength)
+        .selectAs(chunks.content, ranked.content)
+        .selectAs(documents.fileName, ranked.fileName)
+        .selectAs(documents.mimeType, ranked.mimeType)
+        .selectAs(distance, resultField('distance', 'number', { nullable: false }))
+        .selectAs(
+          odbOracle.rowNumber(chunks.documentId, [distance, chunks.id]),
+          resultField('documentRank', 'number', { nullable: false }),
+        )
+        .where(cond.and([cond.eq(documents.status, 'READY'), cond.eq(chunks.modelName, model)]))
+        .where(cond.eq(documents.embeddingDimensions, queryDimensions))
+        .where(cond.eq(documents.modelObjectId, currentModelObjectId))
+        .where(
+          cond.eq(
+            odbOracle.nvl(documents.passagePrefix, odbOracle.chr(1)),
+            odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+          ),
+        )
+        .where(cond.or([cond.isNull(maxDistance), cond.lte(distance, maxDistance)]))
       body.openFor(
         items,
         odbQuery()
-          .selectFrom(chunks)
-          .join(documents, cond.eq(chunks.documentId, documents.id))
-          .join(vectors, cond.eq(vectors.chunkId, chunks.id))
-          .selectAs(chunks.id, knbChunks.id)
-          .selectAs(chunks.documentId, knbChunks.documentId)
-          .selectAs(chunks.chunkIndex, knbChunks.chunkIndex)
-          .selectAs(chunks.content, knbChunks.content)
-          .selectAs(documents.fileName, knbDocuments.fileName)
-          .selectAs(documents.mimeType, knbDocuments.mimeType)
-          .where(cond.and([cond.eq(documents.status, 'READY'), cond.eq(chunks.modelName, model)]))
-          .orderBy(`VECTOR_DISTANCE(v.embedding, TO_VECTOR(${embedding.toSQL()}), COSINE)`, 'asc')
-          .orderBy(chunks.id, 'asc')
+          .selectFromSubquery(ranked, candidates)
+          .selectAs(ranked.id, resultField('id', 'guid', { nullable: false }))
+          .selectAs(ranked.documentId, resultField('documentId', 'guid', { nullable: false }))
+          .selectAs(ranked.chunkIndex, resultField('chunkIndex', 'number', { nullable: false }))
+          .selectAs(ranked.sourceOffset, resultField('sourceOffset', 'number', { nullable: false }))
+          .selectAs(ranked.sourceLength, resultField('sourceLength', 'number', { nullable: false }))
+          .selectAs(ranked.content, resultField('content', 'clob', { nullable: false }))
+          .selectAs(ranked.fileName, resultField('fileName', 'string', { nullable: false }))
+          .selectAs(ranked.mimeType, resultField('mimeType', 'string', { nullable: false }))
+          .selectAs(ranked.distance, resultField('distance', 'number', { nullable: false }))
+          .where(cond.lte(ranked.documentRank, perDocument))
+          .orderBy(ranked.distance, 'asc')
+          .orderBy(ranked.id, 'asc')
           .limit(limit),
       )
     },
@@ -2441,7 +3624,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     path: '/chat/search',
     module: 'knoba',
     basePath: '/knoba',
-    body: { question: chatSearch.parameters.question, limit: chatSearch.parameters.limit },
+    body: { question: chatSearch.parameters.question },
     response: { items: chatSearch.parameters.items },
   })
 
@@ -2461,6 +3644,7 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbChunks)
   .install(knbJobs)
   .install(knbModelCatalog)
+  .install(knbVocabularyStage)
   .install(knbCatalogSetup)
   .install(knbModelInstalls)
   .install(knbVectorStorage)
@@ -2477,16 +3661,41 @@ export const migration = defineMigration('00000000000004_knoba', {
   )
   .install(
     odbSettings.seed(
-      { id: 'KNOBA_CHUNK_SIZE', value: '800', meta: { label: 'Knoba chunk size', type: 'number' } },
+      { id: 'KNOBA_CHUNK_SIZE', value: '160', meta: { label: 'Knoba chunk size', type: 'number' } },
       {
         id: 'KNOBA_CHUNK_OVERLAP',
-        value: '120',
+        value: '24',
         meta: { label: 'Knoba chunk overlap', type: 'number' },
+      },
+      {
+        id: 'KNOBA_CHUNK_BY',
+        value: 'auto',
+        meta: { label: 'Knoba chunk unit', type: 'string' },
+      },
+      {
+        id: 'KNOBA_CHUNK_SPLIT',
+        value: 'sentence',
+        meta: { label: 'Knoba chunk splitting', type: 'string' },
+      },
+      {
+        id: 'KNOBA_CHUNK_NORMALIZE',
+        value: 'all',
+        meta: { label: 'Knoba chunk normalization', type: 'string' },
       },
       {
         id: 'KNOBA_RETRIEVAL_LIMIT',
         value: '5',
         meta: { label: 'Knoba retrieval limit', type: 'number' },
+      },
+      {
+        id: 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT',
+        value: '2',
+        meta: { label: 'Knoba passages per document', type: 'number' },
+      },
+      {
+        id: 'KNOBA_RETRIEVAL_MAX_DISTANCE',
+        value: '{}',
+        meta: { label: 'Knoba maximum distances by model (JSON)', type: 'string' },
       },
       {
         id: 'KNOBA_INDEX_BUDGET_SECONDS',
@@ -2517,6 +3726,21 @@ export const migration = defineMigration('00000000000004_knoba', {
         id: 'KNOBA_ACTIVE_MODEL',
         value: 'DOC_MODEL',
         meta: { label: 'Knoba active embedding model', type: 'string' },
+      },
+      {
+        id: 'KNOBA_MODEL_MAX_INPUT_BYTES',
+        value: '{}',
+        meta: { label: 'Knoba model input byte limits (JSON)', type: 'string' },
+      },
+      {
+        id: 'KNOBA_MODEL_PREFIXES',
+        value: '{}',
+        meta: { label: 'Knoba model prefixes (JSON)', type: 'string' },
+      },
+      {
+        id: 'KNOBA_MODEL_DISTANCE_METRICS',
+        value: '{}',
+        meta: { label: 'Knoba model distance metrics (JSON)', type: 'string' },
       },
     ),
   )

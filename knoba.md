@@ -224,7 +224,8 @@ Also at the end some Sandbox capability page would be nice.
   `knoba_model_catalog` object in a private `ov ss` settings file. Each
   lowercase hyphenated ID maps to an object with `model_name`, `label`,
   `languages`, `dimensions`, `size_mb`, `license`, `entry_name` and `url`;
-  `passage_prefix` and `query_prefix` are optional. Supply the published ZIP
+  `passage_prefix`, `query_prefix`, `max_input_bytes`, and `distance_metric`
+  (`COSINE`, `EUCLIDEAN`, or `DOT`; default `COSINE`) are optional. Supply the published ZIP
   URLs from [Oracle's model catalog](https://docs.oracle.com/en/database/oracle/oracle-database/26/vecse/import-pretrained-models-onnx-format-vector-generation-database.html)
   along with their model metadata and exact archive entry names. Setup creates
   or updates entries and secret URL settings and grants exact-host HTTPS ACLs.
@@ -232,6 +233,15 @@ Also at the end some Sandbox capability page would be nice.
   prefixes are immutable to avoid invalidating existing embeddings; use a new
   ID and model name for a different configuration. The catalog is empty until
   settings are imported.
+  For vocabulary-aware chunking, supply all of `vocabulary_file`,
+  `vocabulary_format` (`xlm` or `bert`), `vocabulary_cased` (boolean), and
+  `max_input_tokens` (42–1,000). Paths are relative to the settings file.
+  `xlm` reads a Unigram `tokenizer.json`; `bert` reads a one-token-per-line
+  vocabulary file. Use files matching the installed ONNX artifact: upstream
+  tokenizer files are not proof that an Oracle-augmented artifact is identical.
+  `ov ss` imports missing vocabularies into Oracle, deduplicating identical
+  format, casing and token lists. Vocabulary creation may persist even when a
+  subsequent settings update fails; rerunning setup reuses it.
   The installer uses the configured
   URL without a database credential, so the database must have network access
   and the URL must itself permit access. Pre-authenticated URLs are secrets;
@@ -295,12 +305,74 @@ Also at the end some Sandbox capability page would be nice.
   Migration `00000000000004_knoba` creates batch/output storage and the worker,
   and enables future Scheduler output capture for schema-owned database jobs.
   No historical output can be recovered.
-- Chunk size and overlap are database settings (defaults
-  800 and 120 characters); search currently returns up to five ranked passages.
+- Oracle `UTL_TO_CHUNKS` uses `KNOBA_CHUNK_BY` (default `auto`),
+  `KNOBA_CHUNK_SIZE` (160), `KNOBA_CHUNK_OVERLAP` (24),
+  `KNOBA_CHUNK_SPLIT` (`sentence`), and `KNOBA_CHUNK_NORMALIZE` (`all`).
+  `auto` uses the model's imported vocabulary when available and otherwise
+  falls back to words. Sentence splitting requires words or vocabulary.
+  Changes require Reindex, including changes to tokenizer metadata.
+  Vocabulary chunk size must fit the model's token maximum less a 32-token
+  reserve. The prefixed passage and query are also checked against that budget.
+  Oracle vocabulary sizing is approximate, not an exact ONNX token count or a
+  guarantee against truncation. Verify model/tokenizer compatibility and choose
+  conservative limits for the deployed model.
+  Oracle's chunk output limit is 4,000 bytes; passages exceeding the model's
+  separate byte or approximate token budget are split further, preferring spaces
+  and retaining proportional overlap. Normalization is applied to each passage.
+  Oracle reports offsets and lengths in the extracted text, not the original
+  file. Extraction and compatible chunks are reused; changing model or passage
+  prefix regenerates embeddings. Each model needs a conservative, tokenizer-aware
+  input byte limit (including prefix and allowance for model special tokens),
+  either in its catalog metadata or as an entry such as `{"MY_MODEL":120}` in
+  `KNOBA_MODEL_MAX_INPUT_BYTES`. The setting overrides catalog metadata and is
+  also required for custom or preinstalled models without catalog metadata.
+  No universal limit is assumed: indexing and search fail until one is supplied.
+  The operator must verify that the byte limit respects the model's actual token
+  limit; byte counts alone cannot determine token counts for arbitrary tokenizers.
+  Very small budgets create many short passages, can hit the document chunk
+  limit, and also limit query length.
+  Custom model prefixes can be supplied in `KNOBA_MODEL_PREFIXES`, for example
+  `{"MY_MODEL":{"passage":"passage: ","query":"query: "}}`; an entry overrides
+  catalog prefixes. Reindex after changing passage preprocessing or input limits.
+  `KNOBA_RETRIEVAL_LIMIT` defaults to 5 and
+  `KNOBA_RETRIEVAL_MAX_PER_DOCUMENT` defaults to 2. Configure optional
+  distance cutoffs in `KNOBA_RETRIEVAL_MAX_DISTANCE` as a JSON object
+  keyed by the exact model name, for example `{"MY_MODEL":0.4}`. No cutoff is
+  assumed for models missing from the object; calibrate each model and metric
+  separately. `KNOBA_MODEL_DISTANCE_METRICS` can override metrics by model,
+  for example `{"MY_MODEL":"DOT"}`. Models without catalog metadata or an
+  override use cosine distance.
   Chat searches all ready documents for the active model; Sources lists all
   non-deleted documents. Stored originals are immutable; replacing a document
   means uploading a new source, so its extracted text cannot reuse an old cache.
-- This is passage retrieval, not LLM-generated conversation. Source links,
-  Knoba-specific settings editing and aggregate progress are not yet
-  implemented. Model installation and live inference still require verification
+- This is passage retrieval, not LLM-generated conversation. Source previews
+  require source-management permission. Knoba-specific settings editing and
+  aggregate progress are not yet implemented. Model installation, chunking,
+  and live inference still require verification
   against the target database after deployment.
+
+### Retrieval benchmark
+
+`benchmarks/knoba/dataset.json` is a synthetic English/Latvian corpus with
+known relevant sources and unanswerable questions. Run the benchmark against
+an **empty, isolated** deployment; it uploads documents and does not delete
+them. Use an account with the Knoba chat, sources and settings roles. The URL
+must be the API base ending before `knoba/`; use HTTPS except on localhost.
+
+Set `KNOBA_BENCH_URL` and `KNOBA_BENCH_TOKEN` in the environment, then run
+`node benchmarks/knoba/run.mjs native.json`. Configure a retrieval limit of
+five and set the per-document limit to five for comparison with the previous
+version. Record the model, chunking and threshold settings alongside the report.
+The report includes recall@5, MRR, irrelevant-passage frequency, the fraction
+of unanswerable questions returning passages, mean and p95 request latency,
+upload-to-ready duration, and chunk count. The elapsed indexing time includes
+upload and scheduler waiting.
+
+For comparison, deploy the previous fixed-character version in a separate
+empty environment with the same model and comparable retrieval settings, and
+run the same command with `baseline.json`. Older versions do not expose chunk
+counts in the jobs API; supply an independently measured count as the second
+argument, or fill in the reported `generatedChunks` value afterward. Run
+`node benchmarks/knoba/run.mjs --compare baseline.json native.json` to display
+both reports. Treat timing differences as meaningful only on comparable
+hardware and with comparable database load.

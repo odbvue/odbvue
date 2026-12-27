@@ -77,6 +77,7 @@
   "knoba.indexed": "Indiziert",
   "errors.KNOBA_INDEXING_BUSY": "Ein Dokument wird gerade indiziert. Bitte nach dessen Abschluss erneut versuchen.",
   "errors.KNOBA_FILE_TOO_LARGE": "Das Dokument überschreitet die konfigurierte Dateigrößenbegrenzung.",
+  "errors.KNOBA_QUERY_TOO_LONG": "Die Frage überschreitet die Eingabegrenze des Modells.",
   "errors.KNOBA_DOCUMENT_NOT_FOUND": "Das Dokument wurde nicht gefunden.",
   "errors.KNOBA_UNSUPPORTED_FILE_TYPE": "Dieses Dokumentformat wird nicht unterstützt.",
   "errors.KNOBA_REINDEX_ACTIVE": "Eine Neuindizierung ist bereits eingereiht oder aktiv. Bitte den Abschluss der Dokumentaufträge abwarten.",

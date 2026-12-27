@@ -5,6 +5,19 @@ import { odbJson } from '../../../src/oracle/json/json.js'
 import { cond, odbLiteral, Param, type PlsqlExpression } from '../../../src/schema/attribute.js'
 
 describe('odbOracle', () => {
+  it('renders Unicode code point bounds for character-safe substrings', () => {
+    const text = new Param('p_text', 'VARCHAR2')
+    expect(odbOracle.length4(text).toSQL()).toBe('LENGTH4(p_text)')
+    expect(odbOracle.substr4(text, 1, new Param('p_length', 'NUMBER')).toSQL()).toBe(
+      'SUBSTR4(p_text, 1, p_length)',
+    )
+    expect(odbOracle.substr4(text, 2).toSQL()).toBe('SUBSTR4(p_text, 2)')
+    expect(odbOracle.instr4(text, odbLiteral(' '), -1).toSQL()).toBe("INSTR4(p_text, ' ', -1)")
+    const lob = new Param('p_lob', 'CLOB')
+    expectTypeOf(odbOracle.substrClob(lob, 2, 4)).toEqualTypeOf<PlsqlExpression<'CLOB'>>()
+    expect(odbOracle.substrClob(lob, 2, 4).toSQL()).toBe('SUBSTR(p_lob, 2, 4)')
+  })
+
   it('renders byte-bounded diagnostic substrings with optional expression bounds', () => {
     const tail = odbOracle.substrb(new Param('p_output', 'VARCHAR2'), -4000)
     expectTypeOf(tail).toEqualTypeOf<PlsqlExpression<'VARCHAR2'>>()

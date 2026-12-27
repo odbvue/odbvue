@@ -77,6 +77,7 @@
   "knoba.indexed": "Indexé",
   "errors.KNOBA_INDEXING_BUSY": "Un document est en cours d'indexation. Réessayez une fois celle-ci terminée.",
   "errors.KNOBA_FILE_TOO_LARGE": "Le document dépasse la taille maximale configurée.",
+  "errors.KNOBA_QUERY_TOO_LONG": "La question dépasse la limite d'entrée du modèle.",
   "errors.KNOBA_DOCUMENT_NOT_FOUND": "Le document est introuvable.",
   "errors.KNOBA_UNSUPPORTED_FILE_TYPE": "Ce format de document n'est pas pris en charge.",
   "errors.KNOBA_REINDEX_ACTIVE": "Une réindexation est déjà en attente ou en cours. Attendez la fin de ses tâches documentaires.",

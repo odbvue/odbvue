@@ -41,6 +41,8 @@ const state = vi.hoisted(() => ({
   connection: {
     execute:
       vi.fn<(sql: string, bindings?: Record<string, unknown>) => Promise<OracleExecuteResult>>(),
+    executeMany:
+      vi.fn<(sql: string, bindings: Record<string, unknown>[]) => Promise<OracleExecuteResult>>(),
     commit: vi.fn<() => Promise<void>>(),
     rollback: vi.fn<() => Promise<void>>(),
     close: vi.fn<() => Promise<void>>(),
@@ -185,6 +187,7 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     })
     state.config.mockReturnValue({ user: 'ADMIN' })
     state.connection.execute.mockResolvedValue({})
+    state.connection.executeMany.mockResolvedValue({})
   })
 
   it('writes optional auth policy overrides through trusted setup and preserves omitted flags', async () => {
@@ -540,13 +543,19 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     state.readFile.mockResolvedValue(
       JSON.stringify({
         ...completeSettingsFile,
-        knoba_model_catalog: { 'multilingual-e5-small': modelCatalogEntry },
+        knoba_model_catalog: {
+          'multilingual-e5-small': {
+            ...modelCatalogEntry,
+            max_input_bytes: 256,
+            distance_metric: 'DOT',
+          },
+        },
       }),
     )
     await runSetupSettings('settings.json')
     const [sql, values] = state.connection.execute.mock.calls[0]!
     expect(sql).toContain(
-      'APP.knb_catalog_setup.configure(:model_0_id, :model_0_model_name, :model_0_label, :model_0_languages, :model_0_dimensions, :model_0_size_mb, :model_0_license, :model_0_entry_name, :model_0_passage_prefix, :model_0_query_prefix, :model_0_url)',
+      'APP.knb_catalog_setup.configure(:model_0_id, :model_0_model_name, :model_0_label, :model_0_languages, :model_0_dimensions, :model_0_size_mb, :model_0_license, :model_0_entry_name, :model_0_passage_prefix, :model_0_query_prefix, :model_0_url, :model_0_distance_metric, :model_0_max_input_bytes, :model_0_vocabulary_name, :model_0_max_input_tokens)',
     )
     expect(sql).toContain('APP.odb_acl.add_http(:model_0_host, 443)')
     expect(sql).not.toContain(modelCatalogEntry.url)
@@ -556,6 +565,8 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
         Object.entries(modelCatalogEntry).map(([key, value]) => [`model_0_${key}`, value]),
       ),
       model_0_host: 'objectstorage.us-ashburn-1.oraclecloud.com',
+      model_0_max_input_bytes: 256,
+      model_0_distance_metric: 'DOT',
     })
     expect(values).not.toHaveProperty('knoba_model_catalog')
     expect(state.connection.commit).toHaveBeenCalledOnce()
@@ -580,9 +591,179 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
       model_1_model_name: 'ANOTHER_MODEL',
       model_1_passage_prefix: '',
       model_1_query_prefix: '',
+      model_1_max_input_bytes: null,
+      model_1_distance_metric: 'COSINE',
     })
     expect(state.connection.execute).toHaveBeenCalledOnce()
     expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('applies model input limits, metrics and prefixes independently', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: {
+          small: { ...modelCatalogEntry, max_input_bytes: 120, distance_metric: 'COSINE' },
+          another: {
+            ...modelCatalogEntry,
+            model_name: 'ANOTHER_MODEL',
+            passage_prefix: '',
+            query_prefix: '',
+            max_input_bytes: 96,
+            distance_metric: 'EUCLIDEAN',
+          },
+        },
+      }),
+    )
+    await runSetupSettings('settings.json')
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql.match(/knb_catalog_setup\.configure\(/g)).toHaveLength(2)
+    expect(values).toMatchObject({
+      model_0_max_input_bytes: 120,
+      model_0_distance_metric: 'COSINE',
+      model_0_passage_prefix: 'passage: ',
+      model_0_query_prefix: 'query: ',
+      model_1_max_input_bytes: 96,
+      model_1_distance_metric: 'EUCLIDEAN',
+      model_1_passage_prefix: '',
+      model_1_query_prefix: '',
+    })
+    expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('imports a shared vocabulary once and maps both models to its content fingerprint', async () => {
+    const config = {
+      ...modelCatalogEntry,
+      vocabulary_file: 'tokens.json',
+      vocabulary_format: 'xlm',
+      vocabulary_cased: true,
+      max_input_tokens: 512,
+    }
+    state.readFile
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          ...completeSettingsFile,
+          knoba_model_catalog: { small: config, base: { ...config, model_name: 'E5_BASE' } },
+        }),
+      )
+      .mockResolvedValue(
+        JSON.stringify({
+          model: {
+            type: 'Unigram',
+            vocab: [
+              ['one', 0],
+              ['two', 1],
+            ],
+          },
+        }),
+      )
+    state.connection.execute.mockResolvedValueOnce({ rows: [] })
+    await runSetupSettings('settings.json')
+    expect(state.connection.executeMany).toHaveBeenCalledOnce()
+    expect(state.connection.executeMany.mock.calls[0]).toEqual([
+      'INSERT INTO APP.knb_vocabulary_stage (token) VALUES (:token)',
+      [{ token: 'one' }, { token: 'two' }],
+    ])
+    const create = state.connection.execute.mock.calls.find(([sql]) =>
+      sql.includes('APP.knb_catalog_setup.create_vocabulary'),
+    )
+    expect(create?.[1]).toEqual({
+      vocabulary_name: expect.stringMatching(/^KNB_V_[A-F0-9]{32}$/),
+      vocabulary_format: 'xlm',
+      vocabulary_cased: 1,
+    })
+    const settingsCall = state.connection.execute.mock.calls.find(([sql]) =>
+      sql.includes('APP.knb_catalog_setup.configure'),
+    )
+    expect(settingsCall?.[1]).toMatchObject({
+      model_0_vocabulary_name: create?.[1]?.vocabulary_name,
+      model_1_vocabulary_name: create?.[1]?.vocabulary_name,
+      model_0_max_input_tokens: 512,
+      model_1_max_input_tokens: 512,
+    })
+    expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('rejects invalid vocabulary input before opening a database connection', async () => {
+    state.readFile
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          ...completeSettingsFile,
+          knoba_model_catalog: {
+            small: {
+              ...modelCatalogEntry,
+              vocabulary_file: 'tokens.json',
+              vocabulary_format: 'xlm',
+              vocabulary_cased: true,
+              max_input_tokens: 512,
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({ model: { type: 'Unigram', vocab: [['same'], ['same']] } }),
+      )
+    await expect(runSetupSettings('settings.json')).rejects.toThrow(
+      'Invalid or duplicate model vocabulary tokens',
+    )
+    expect(state.connected).not.toHaveBeenCalled()
+  })
+
+  it('reuses an existing vocabulary without staging tokens', async () => {
+    state.readFile
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          ...completeSettingsFile,
+          knoba_model_catalog: {
+            small: {
+              ...modelCatalogEntry,
+              vocabulary_file: 'vocab.txt',
+              vocabulary_format: 'bert',
+              vocabulary_cased: false,
+              max_input_tokens: 256,
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce('one\ntwo\n')
+    state.connection.execute.mockResolvedValueOnce({ rows: [{ VOCAB_NAME: 'present' }] })
+    await runSetupSettings('settings.json')
+    expect(state.connection.executeMany).not.toHaveBeenCalled()
+    expect(
+      state.connection.execute.mock.calls.some(([sql]) =>
+        sql.includes('APP.knb_catalog_setup.create_vocabulary'),
+      ),
+    ).toBe(false)
+    expect(state.connection.commit).toHaveBeenCalledOnce()
+  })
+
+  it('does not write settings when vocabulary creation fails', async () => {
+    state.readFile
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          ...completeSettingsFile,
+          knoba_model_catalog: {
+            small: {
+              ...modelCatalogEntry,
+              vocabulary_file: 'vocab.txt',
+              vocabulary_format: 'bert',
+              vocabulary_cased: false,
+              max_input_tokens: 256,
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce('one\ntwo\n')
+    state.connection.execute
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(new Error('Vocabulary creation failed'))
+    await expect(runSetupSettings('settings.json')).rejects.toThrow('Vocabulary creation failed')
+    expect(
+      state.connection.execute.mock.calls.some(([sql]) =>
+        sql.includes('APP.knb_catalog_setup.configure'),
+      ),
+    ).toBe(false)
+    expect(state.connection.commit).not.toHaveBeenCalled()
   })
 
   it('rolls back catalog setup if database configuration fails', async () => {
@@ -604,6 +785,8 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     { model: { ...modelCatalogEntry, url: 'https://example.com/model.zip' } },
     { model: { ...modelCatalogEntry, url: `${modelCatalogEntry.url}?token=secret` } },
     { model: { ...modelCatalogEntry, dimensions: 0 } },
+    { model: { ...modelCatalogEntry, max_input_bytes: 0 } },
+    { model: { ...modelCatalogEntry, distance_metric: 'UNKNOWN' } },
     { model: { ...modelCatalogEntry, entry_name: '../model.onnx' } },
     { model: { ...modelCatalogEntry, query_prefix: null } },
     { one: modelCatalogEntry, two: modelCatalogEntry },

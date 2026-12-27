@@ -44,7 +44,16 @@ changing its location requires a new name. Omitted names and old ACLs are retain
 S3_DEFAULT may select an existing name without importing credentials or changing ACLs.
 The old flat S3_ENDPOINT/REGION/BUCKET/credential/PREFIX keys are not accepted.
 Optional knoba_model_catalog maps IDs to model_name, label, languages, dimensions,
-size_mb, license, entry_name, url, and optional passage_prefix and query_prefix.
+size_mb, license, entry_name, url, and optional passage_prefix, query_prefix,
+distance_metric and max_input_bytes. Indexing and search require a model-specific
+max_input_bytes or an entry in KNOBA_MODEL_MAX_INPUT_BYTES. The value is a
+conservative byte bound including prefixes; it is not the model's token limit.
+Optionally supply vocabulary_file, vocabulary_format ("xlm" or "bert"),
+vocabulary_cased (boolean), and max_input_tokens together. The local file path
+is relative to the settings file: xlm uses a Unigram tokenizer.json, and bert
+uses a one-token-per-line vocabulary. Setup imports missing Oracle vocabularies;
+creation may persist if a later settings update fails. Match the file to the
+installed ONNX model. Oracle token counts are approximate, not an exact guard.
 IDs use lowercase letters/digits and hyphens. URLs must be Oracle Object Storage
 ZIP URLs; they are bound and encrypted. Setup grants exact-host HTTPS ACLs.
 Omitted models are retained. Model names, dimensions and prefixes cannot change

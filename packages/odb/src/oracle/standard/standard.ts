@@ -34,6 +34,17 @@ export type JsonValueOptions = {
 
 /** Typed expressions for Oracle SQL built-in functions and pseudocolumns. */
 export const odbOracle = {
+  rowNumber(
+    partition: PlsqlRenderable,
+    order: readonly PlsqlRenderable[],
+  ): PlsqlExpression<'NUMBER'> {
+    if (order.length === 0) throw new Error('rowNumber requires an ordering')
+    return new PlsqlExpression(
+      'NUMBER',
+      `ROW_NUMBER() OVER (PARTITION BY ${renderPlsql(partition)} ORDER BY ${order.map(renderPlsql).join(', ')})`,
+    )
+  },
+
   /** SQL-only JSON merge-patch expression returning CLOB; use with SELECT INTO, not assignment. */
   jsonMergePatch(value: PlsqlRenderable, patch: PlsqlRenderable): PlsqlExpression<'CLOB'> {
     return new PlsqlExpression(
@@ -126,9 +137,18 @@ export const odbOracle = {
     return call('NUMBER', 'LENGTH', [value])
   },
 
+  lengthb(value: PlsqlRenderable): PlsqlExpression<'NUMBER'> {
+    return call('NUMBER', 'LENGTHB', [value])
+  },
+
   /** `LENGTH2(<value>)` counts UTF-16 code units. */
   length2(value: PlsqlRenderable): PlsqlExpression<'NUMBER'> {
     return call('NUMBER', 'LENGTH2', [value])
+  },
+
+  /** `LENGTH4(<value>)` counts Unicode code points. */
+  length4(value: PlsqlRenderable): PlsqlExpression<'NUMBER'> {
+    return call('NUMBER', 'LENGTH4', [value])
   },
 
   /** `SUBSTR(<value>, <position>[, <length>])` -> VARCHAR2 */
@@ -139,6 +159,32 @@ export const odbOracle = {
   ): PlsqlExpression<'VARCHAR2'> {
     return call(
       'VARCHAR2',
+      'SUBSTR',
+      length === undefined ? [value, position] : [value, position, length],
+    )
+  },
+
+  /** Unicode code point substring, without splitting surrogate pairs. */
+  substr4(
+    value: PlsqlRenderable,
+    position: PlsqlRenderable | number,
+    length?: PlsqlRenderable | number,
+  ): PlsqlExpression<'VARCHAR2'> {
+    return call(
+      'VARCHAR2',
+      'SUBSTR4',
+      length === undefined ? [value, position] : [value, position, length],
+    )
+  },
+
+  /** Character substring of a CLOB, retaining CLOB semantics. */
+  substrClob(
+    value: PlsqlRenderable,
+    position: PlsqlRenderable | number,
+    length?: PlsqlRenderable | number,
+  ): PlsqlExpression<'CLOB'> {
+    return call(
+      'CLOB',
       'SUBSTR',
       length === undefined ? [value, position] : [value, position, length],
     )
@@ -168,6 +214,17 @@ export const odbOracle = {
     if (position !== undefined) args.push(position)
     if (occurrence !== undefined) args.push(occurrence)
     return call('NUMBER', 'INSTR', args)
+  },
+
+  /** `INSTR4` reports positions in Unicode code points. */
+  instr4(
+    value: PlsqlRenderable,
+    search: PlsqlRenderable,
+    position?: PlsqlRenderable | number,
+  ): PlsqlExpression<'NUMBER'> {
+    const args: (PlsqlRenderable | number)[] = [value, search]
+    if (position !== undefined) args.push(position)
+    return call('NUMBER', 'INSTR4', args)
   },
 
   /** `TRANSLATE(<value>, <from>, <to>)` -> VARCHAR2; characters in `from` without a `to` counterpart are removed. */
