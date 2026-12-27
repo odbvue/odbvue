@@ -1053,6 +1053,10 @@ describe('app-owned ORDS migrations', () => {
     const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
     const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+    const extraction = sql.slice(
+      sql.indexOf('PROCEDURE extract_document(', sql.indexOf('PACKAGE BODY')),
+      sql.indexOf('END extract_document;'),
+    )
     const procedure = knobaPackage
       .application()
       .procedures.find((proc) => proc.name === 'index_job')
@@ -1066,18 +1070,30 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(worker).toContain('LEFT JOIN knb_index_jobs q ON')
     expect(worker).toContain('q.id IS NULL')
-    expect(worker).toContain('odb_storage.read(l_owner, l_storage')
-    expect(worker).toContain('DBMS_LOB.CONVERTTOCLOB')
-    expect(worker).toContain('DBMS_VECTOR_CHAIN.UTL_TO_TEXT(l_content')
-    expect(worker).toContain(
+    expect(extraction).toContain('PRAGMA AUTONOMOUS_TRANSACTION')
+    expect(extraction).toContain('odb_storage.read(l_owner, l_storage')
+    expect(extraction).toContain('DBMS_LOB.CONVERTTOCLOB')
+    expect(extraction).toContain('DBMS_VECTOR_CHAIN.UTL_TO_TEXT(l_content')
+    expect(extraction).toContain(
       'SELECT owner_id, storage_id, extracted_text INTO l_owner, l_storage, l_text',
     )
-    expect(worker).toContain('IF l_text IS NULL THEN')
-    expect(worker).toContain('UPDATE knb_documents SET extracted_text = l_text')
-    expect(worker).toContain('Document contains no extractable text')
-    expect(worker).toContain(
-      'pck_ai_models.embed(l_model, TO_CLOB(l_passage_prefix || l_chunk), l_embedding)',
+    expect(extraction).toContain('IF l_text IS NULL THEN')
+    expect(extraction).toContain('UPDATE knb_documents SET extracted_text = l_text')
+    expect(extraction).toContain('Document contains no extractable text')
+    expect(extraction.indexOf('COMMIT;')).toBeGreaterThan(
+      extraction.indexOf('UPDATE knb_documents SET extracted_text = l_text'),
     )
+    expect(extraction).toContain('ROLLBACK;')
+    for (const lob of ['l_text', 'l_content', 'l_meta']) {
+      expect(extraction.match(new RegExp(`DBMS_LOB.FREETEMPORARY\\(${lob}\\)`, 'g'))).toHaveLength(
+        2,
+      )
+    }
+    expect(worker).toContain('extract_document(j.document_id)')
+    expect(worker.indexOf('extract_document(j.document_id)')).toBeLessThan(
+      worker.indexOf('SELECT extracted_text INTO l_text'),
+    )
+    expect(worker).toContain('pck_ai_models.embed(l_model, l_embedding_input, l_embedding)')
     expect(worker).toContain('INSERT INTO knb_chunk_vectors')
     expect(worker).toContain('DELETE FROM knb_chunks WHERE document_id = j.document_id')
     expect(worker).toContain("status = 'READY', model_name = l_model")
@@ -1087,8 +1103,8 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain('WHERE id = j.document_id')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_text)')
     expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_embedding)')
-    expect(worker).toContain('DBMS_LOB.ISTEMPORARY(l_content)')
-    expect(worker).toContain('DBMS_LOB.FREETEMPORARY(l_content)')
+    expect(extraction).toContain('DBMS_LOB.ISTEMPORARY(l_content)')
+    expect(extraction).toContain('DBMS_LOB.FREETEMPORARY(l_content)')
     expect(worker).not.toContain('l_failures')
     expect(worker).not.toContain('One or more Knoba indexing jobs failed')
     expect(worker).toMatch(/COMMIT;\s+END LOOP;/)
@@ -1100,6 +1116,41 @@ describe('app-owned ORDS migrations', () => {
     expect(up.indexOf('CREATE TABLE ODBVUE.knb_chunk_vectors')).toBeLessThan(
       up.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
     )
+  })
+
+  it('enforces document limits before storage or embeddings and lists the shared knowledge base', async () => {
+    const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const section = (name: string) => {
+      const start = sql.indexOf(`PROCEDURE ${name}(`, sql.indexOf('PACKAGE BODY'))
+      return sql.slice(start, sql.indexOf(`END ${name};`, start))
+    }
+    const upload = section('upload_document')
+    const list = section('list_documents')
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+    const up = migration.compile().up().join('\n')
+    expect(up).toContain("'KNOBA_MAX_FILE_SIZE_MB', '25'")
+    expect(up).toContain("'KNOBA_MAX_EXTRACTED_CHARS', '500000'")
+    expect(up).toContain("'KNOBA_MAX_CHUNKS_PER_DOCUMENT', '1000'")
+    expect(upload.indexOf('KNOBA_FILE_TOO_LARGE')).toBeLessThan(upload.indexOf('odb_storage.write'))
+    expect(upload).toContain('DBMS_LOB.GETLENGTH(p_content)')
+    expect(worker.indexOf('Extracted text exceeds the configured character limit')).toBeLessThan(
+      worker.indexOf('pck_ai_models.embed'),
+    )
+    expect(worker.indexOf('Document exceeds the configured chunk limit')).toBeLessThan(
+      worker.indexOf('pck_ai_models.embed'),
+    )
+    expect(list).not.toContain('owner_id =')
+    expect(list).toContain("status != 'DELETED'")
+    expect(
+      compileApplicationEndpoints(knobaPackage.application())
+        .find(
+          (endpoint) =>
+            endpoint.effectivePattern === 'documents' && endpoint.effectiveMethod === 'GET',
+        )
+        ?.toNode().source,
+    ).toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-sources')")
+    expect(up).not.toContain('embedding_json')
   })
 
   it('drains a freshly queried queue within a configurable budget, committing each job', async () => {
@@ -1350,7 +1401,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('settings.id = knb_model_catalog.setting_id')
     expect(sql).toContain('pending_install.model_name = user_mining_models.model_name')
     expect(sql).toContain("pending_install.status != 'INSTALLED'")
-    expect(sql).toContain('l_passage_prefix || l_chunk')
+    expect(sql).toContain('l_embedding_input := TO_CLOB(l_passage_prefix || pending.content)')
     expect(sql).toContain('l_query_prefix || p_question')
     const prefixes = sql.slice(
       sql.indexOf('PROCEDURE model_prefixes(', sql.indexOf('PACKAGE BODY')),

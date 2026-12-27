@@ -24,6 +24,22 @@
     :content="documentError"
     closeable
   />
+  <v-ov-dialog
+    v-model="showPreview"
+    :title="t('knoba.previewText')"
+    :content="previewText"
+    closeable
+    scrollable
+  />
+  <v-ov-dialog
+    v-model="confirmDelete"
+    :title="t('knoba.deleteDocument')"
+    :content="t('knoba.confirmDeleteDocument', { name: selectedDocument?.fileName })"
+    :actions="['knoba.cancel', 'knoba.deleteDocument']"
+    action-cancel="knoba.cancel"
+    action-submit="knoba.deleteDocument"
+    @submit="deleteDocument"
+  />
 </template>
 
 <script setup lang="ts">
@@ -43,6 +59,11 @@ const uploading = ref(false)
 const documentsTable = useTemplateRef('documentsTable')
 const showDocumentError = ref(false)
 const documentError = ref('')
+const showPreview = ref(false)
+const previewText = ref('')
+const confirmDelete = ref(false)
+const selectedDocument = ref<{ id: string; fileName: string; fileSize: number }>()
+const working = ref(false)
 const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   canRefresh: true,
@@ -77,6 +98,32 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
       ],
     },
     { name: 'createdAt', label: 'knoba.createdAt', format: { tsFormat: 'datetime' } },
+    {
+      name: 'actions',
+      label: 'knoba.actions',
+      actions: [
+        {
+          name: 'knoba.downloadDocument',
+          title: 'knoba.downloadDocument',
+          format: { icon: '$mdiDownload' },
+        },
+        {
+          name: 'knoba.previewText',
+          title: 'knoba.previewText',
+          format: { icon: '$mdiFileDocumentOutline' },
+        },
+        {
+          name: 'knoba.retryDocument',
+          title: 'knoba.retryDocument',
+          format: { icon: '$mdiRefresh' },
+        },
+        {
+          name: 'knoba.deleteDocument',
+          title: 'knoba.deleteDocument',
+          format: { icon: '$mdiDelete' },
+        },
+      ],
+    },
   ],
 }))
 
@@ -100,6 +147,7 @@ async function fetchDocuments({
 }
 
 function documentAction(action: string, _rows: unknown, row?: unknown) {
+  if (working.value) return
   if (
     action === 'knoba.documentError' &&
     row &&
@@ -109,6 +157,102 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
   ) {
     documentError.value = row.error
     showDocumentError.value = true
+    return
+  }
+  if (
+    !row ||
+    typeof row !== 'object' ||
+    !('id' in row) ||
+    typeof row.id !== 'string' ||
+    !('fileName' in row) ||
+    typeof row.fileName !== 'string' ||
+    !('fileSize' in row) ||
+    typeof row.fileSize !== 'number'
+  ) {
+    ui.error('knoba.documentsError')
+    return
+  }
+  const document = { id: row.id, fileName: row.fileName, fileSize: row.fileSize }
+  if (action === 'knoba.deleteDocument') {
+    selectedDocument.value = document
+    confirmDelete.value = true
+  } else if (action === 'knoba.downloadDocument') {
+    void downloadDocument(document)
+  } else if (action === 'knoba.previewText') {
+    void previewDocument(document.id)
+  } else if (action === 'knoba.retryDocument') {
+    void retryDocument(document.id)
+  }
+}
+
+async function downloadDocument(document: { id: string; fileName: string; fileSize: number }) {
+  working.value = true
+  try {
+    await ui.action('knoba.downloadDocument', () =>
+      http.download(
+        `/knoba/documents/${encodeURIComponent(document.id)}/download`,
+        document.fileName,
+        {
+          expectedSize: document.fileSize,
+        },
+      ),
+    )
+  } finally {
+    working.value = false
+  }
+}
+
+async function previewDocument(id: string) {
+  working.value = true
+  try {
+    const result = await ui.action('knoba.previewText', async () => {
+      const { data, error } = await http.get<components['schemas']['KnobaPreviewDocumentResponse']>(
+        `/knoba/documents/${encodeURIComponent(id)}/text`,
+      )
+      if (error || !data) throw error ?? new Error('knoba.previewFailed')
+      return data.items[0]?.text
+    })
+    if (result.ok) {
+      previewText.value = result.data || t('knoba.noExtractedText')
+      showPreview.value = true
+    }
+  } finally {
+    working.value = false
+  }
+}
+
+async function retryDocument(id: string) {
+  working.value = true
+  try {
+    const result = await ui.action('knoba.retryDocument', async () => {
+      const response = await http.post(`/knoba/documents/${encodeURIComponent(id)}/retry`)
+      if (response.error) throw response.error
+    })
+    if (result.ok) {
+      ui.success('knoba.retryRequested')
+      await documentsTable.value?.fetch('first')
+    }
+  } finally {
+    working.value = false
+  }
+}
+
+async function deleteDocument() {
+  const document = selectedDocument.value
+  if (!document || working.value) return
+  working.value = true
+  try {
+    const result = await ui.action('knoba.deleteDocument', async () => {
+      const response = await http.delete(`/knoba/documents/${encodeURIComponent(document.id)}`)
+      if (response.error) throw response.error
+    })
+    if (result.ok) {
+      ui.success('knoba.documentDeleted')
+      await documentsTable.value?.fetch('first')
+    }
+  } finally {
+    selectedDocument.value = undefined
+    working.value = false
   }
 }
 

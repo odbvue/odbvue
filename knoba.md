@@ -6,13 +6,24 @@ Uploads accept TXT, Markdown, CSV, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX,
 HTML and RTF files. TXT, Markdown and CSV must be UTF-8. Other formats are
 extracted as plain text with `DBMS_VECTOR_CHAIN.UTL_TO_TEXT`, requiring Oracle
 Text (`CONTEXT`) and a direct execute grant on `DBMS_VECTOR_CHAIN`. The original
-file is retained, and successfully indexed text is cached for later reindexing.
+file is retained, and successfully extracted text is cached independently of
+indexing for later reindexing.
 Scanned documents require OCR; encrypted or unsupported documents, and documents
 without extractable text, fail indexing with an error. Format support depends on
 the Oracle installation and version.
 
-This changes the Knoba baseline package; an existing deployment needs a package
-upgrade or redeployment because editing an applied migration does not rerun it.
+Uploads and indexing use the application settings `KNOBA_MAX_FILE_SIZE_MB`
+(25 MiB), `KNOBA_MAX_EXTRACTED_CHARS` (500,000), and
+`KNOBA_MAX_CHUNKS_PER_DOCUMENT` (1,000). Documents exceeding a limit are
+rejected or fail indexing rather than being truncated. Adjust these initial
+limits based on database resource measurements. Sources lists the shared
+knowledge base; ownership is retained as metadata. The shared storage
+capability currently imposes a separate 10 MiB upload limit, so the effective
+file limit is the lower of that limit and the Knoba setting.
+
+These changes are included in the Knoba baseline migration
+`00000000000004_knoba` and require a database redeployment; editing an applied
+migration does not rerun it.
 
 The first version has four tabs:
 
@@ -60,7 +71,7 @@ _Important: local ONNX embedding and retrieval are already proven, but local LLM
 | S4    | Delete documents and their associated search data                | MVP      |
 | S5    | Automatically queue indexing after upload                        | MVP      |
 | S6    | View extraction/indexing failures and retry individual documents | MVP      |
-| S7    | Preview document content and extracted text                      | Later    |
+| S7    | Preview extracted text                                           | MVP      |
 | S8    | Organize documents using folders, collections or tags            | Later    |
 | S9    | Support image upload and visual semantic search                  | Later    |
 
@@ -151,7 +162,7 @@ That gives us a practical feature scope without prematurely turning the framewor
 ### 1. Database foundation
 
 - Add one new migration for the Knoba business tables:
-  - `knb_documents` for owner-scoped source metadata and storage references.
+  - `knb_documents` for shared source metadata, ownership and storage references.
   - `knb_chunks` for extracted text, chunk metadata and embeddings.
   - `knb_index_jobs` for queued, running, completed and failed indexing work.
   - `knb_settings` for active model and retrieval configuration.
@@ -245,22 +256,32 @@ Also at the end some Sandbox capability page would be nice.
 - Selecting a model queues a reindex. The scheduler starts every minute and
   processes queued jobs until the queue is empty or the `KNOBA_INDEX_BUDGET_SECONDS`
   setting is reached (default 55 seconds; integer from 1 to 86400). The budget
-  is checked between jobs, so a single long job may exceed it. Remaining work
-  resumes on a later scheduler run. A REINDEX job stays running until its child
+  is checked between batches, so extraction or one embedding batch may exceed
+  it. `KNOBA_EMBEDDING_BATCH_SIZE` defaults to 16 and must be between 1 and
+  1,000. Each job snapshots its model, passage prefix, chunk configuration and
+  batch size. Committed chunks and embeddings are resumed on a later run.
+  A REINDEX job stays running until its child
   document jobs finish;
   child failures make the batch fail, and an empty batch completes immediately.
   Existing queued document jobs join the batch instead of being duplicated.
   Only documents with queued batch jobs are marked queued.
 - The active-model row is a global transaction lock acquired before choosing
   each job and released on its commit. Overlapping workers skip execution;
-  reindex/model-change requests report a conflict while a document is executing
-  or another batch is active. There is
+  reindex/model-change requests report a conflict while a document is executing,
+  a partially completed document is waiting, or another batch is active. There is
   only one active reindex batch and one executing document job globally, including
   uploads. Job/document start states are published autonomously without releasing
   the worker lock. The next worker recovers interrupted running jobs and cancels
   any legacy duplicate reindex requests, retaining one batch and its child jobs.
 - Chat shows a single warning when documents are not searchable. Sources shows
-  document status and failure details, with manual table refresh. Reindexing
+  document status and failure details, with manual table refresh. Sources users
+  may download the original, preview extracted text, retry indexing, or delete a
+  document. Deletion retains ownership metadata for auditing, removes its stored
+  file and search data, and cancels pending work. Remote file deletion uses the
+  storage capability's asynchronous cleanup. A storage reference protects the
+  original from unrelated deletion while the source exists. If an indexing batch currently
+  holds the worker lock, deletion and retry report a conflict; retry later.
+  Reindexing
   identifies the active model and provides confirmed model-selection and
   background-reindex actions on the model rows.
   Status is loaded on tab entry and after relevant actions, without polling.
@@ -269,19 +290,17 @@ Also at the end some Sandbox capability page would be nice.
   misleading no-results notice.
 - Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
-  failed document/job state, and let subsequent jobs run before failing the
-  Scheduler run, so admin Jobs history shows both failure status and captured
-  output. Document contents are not logged.
+  failed document/job state, and let subsequent jobs run. Document contents are
+  not logged.
   Migration `00000000000004_knoba` creates batch/output storage and the worker,
   and enables future Scheduler output capture for schema-owned database jobs.
-  These changes are part of the fresh-schema baseline; no separate upgrade
-  migration is needed. No historical output can be recovered.
-- Indexing currently supports non-empty UTF-8 `text/plain` files only. Other
-  types fail visibly. Chunk size and overlap are database settings (defaults
+  No historical output can be recovered.
+- Chunk size and overlap are database settings (defaults
   800 and 120 characters); search currently returns up to five ranked passages.
-  Chat searches all ready documents for the active model; source listing is
-  owner-scoped.
-- This is passage retrieval, not LLM-generated conversation. Download, delete,
-  per-document retry, source links, settings editing and aggregate progress are
-  not yet implemented. Model installation and live inference still require
-  verification against the target database after deployment.
+  Chat searches all ready documents for the active model; Sources lists all
+  non-deleted documents. Stored originals are immutable; replacing a document
+  means uploading a new source, so its extracted text cannot reuse an old cache.
+- This is passage retrieval, not LLM-generated conversation. Source links,
+  Knoba-specific settings editing and aggregate progress are not yet
+  implemented. Model installation and live inference still require verification
+  against the target database after deployment.
