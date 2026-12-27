@@ -1118,6 +1118,39 @@ describe('app-owned ORDS migrations', () => {
     )
   })
 
+  it('fails jobs clearly when the active or resumed indexing model is unavailable', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE require_installed_model(', sql.indexOf('PACKAGE BODY'))
+    const check = sql.slice(start, sql.indexOf('END require_installed_model;', start))
+    const worker = sql.slice(sql.indexOf('PROCEDURE index_job IS'), sql.indexOf('END index_job;'))
+
+    expect(check).toContain('IF p_model_name IS NULL THEN')
+    expect(check).toContain('No indexing model is configured')
+    expect(check).toContain('FROM user_mining_models')
+    expect(check).toContain('model_name = p_model_name')
+    expect(check).toContain("algorithm = 'ONNX'")
+    expect(check).toContain('FROM knb_model_installs pending_install')
+    expect(check).toContain('pending_install.model_name = user_mining_models.model_name')
+    expect(check).toContain("pending_install.status != 'INSTALLED'")
+    expect(check).toContain('IF l_count != 1 THEN')
+    expect(check).toContain('Indexing model is not installed or its installation is incomplete')
+    expect(worker).toMatch(
+      /IF j\.total_chunks IS NOT NULL THEN\s+l_model := j\.model_name;\s+require_installed_model\(l_model\);/,
+    )
+    expect(worker.indexOf('SAVEPOINT index_start')).toBeLessThan(
+      worker.indexOf('require_installed_model(l_model)'),
+    )
+    expect(worker.indexOf('require_installed_model(l_model)')).toBeLessThan(
+      worker.indexOf("IF j.job_type = 'REINDEX'"),
+    )
+    expect(worker.lastIndexOf('require_installed_model(l_model)')).toBeLessThan(
+      worker.indexOf('extract_document(j.document_id)'),
+    )
+    expect(worker).toContain('ROLLBACK TO index_start')
+    expect(worker).toContain("UPDATE knb_documents SET status = 'FAILED', error = l_error")
+  })
+
   it('enforces document limits before storage or embeddings and lists the shared knowledge base', async () => {
     const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp()

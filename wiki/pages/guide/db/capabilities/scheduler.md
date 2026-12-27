@@ -115,6 +115,11 @@ the worker requires a non-empty embedding array and compares its actual
 dimensions with the Knoba catalog entry. Custom models without catalog
 metadata still require a valid, non-empty embedding.
 
+The Knoba indexing worker requires an active, installed ONNX model before it
+expands a reindex batch or extracts a document. Resumed document jobs also
+require their saved model to remain installed. If a model is unavailable, the
+job records a model-specific failure; install and select a model, then retry.
+
 On failure, Knoba drops an ONNX model only if the loader returned successfully
 in that attempt, confirming that the attempt created it. Removal is not forced.
 Models that existed before the attempt, or were left behind by an interrupted

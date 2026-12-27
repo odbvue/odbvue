@@ -180,6 +180,40 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       body.when('NO_DATA_FOUND', (missing) => missing.set(passage, null).set(query, null))
     },
   )
+  const requireInstalledModel = pkg.proc(
+    'require_installed_model',
+    { in: { modelName: odbType.string(128) } },
+    ({ params: { modelName }, body }) => {
+      const { count } = body.variables({ count: odbType.integer() })
+      body.ifThen(cond.isNull(modelName), (missing) =>
+        missing.raiseApplicationError(
+          -20001,
+          odbLiteral(
+            'No indexing model is configured. Install and select an active model before indexing.',
+          ),
+        ),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(aiModelCatalog)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(aiModelCatalog.modelName, modelName))
+          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
+          .where(
+            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
+          ),
+      )
+      body.ifThen(cond.ne(count, 1), (missing) =>
+        missing.raiseApplicationError(
+          -20001,
+          odbLiteral(
+            'Indexing model is not installed or its installation is incomplete. Install and select a model before retrying.',
+          ),
+        ),
+      )
+    },
+  )
   const log = pkg.proc(
     'log_output',
     { in: { message: odbType.string(4000) }, inOut: { output: odbType.string(4000) } },
@@ -667,6 +701,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             loop.call(log.invoke(plsqlExpr.concat(odbLiteral('Started job '), jobId), output))
             loop.savepoint('index_start')
             loop.block((work) => {
+              work.call(requireInstalledModel.invoke(model))
               work.ifThen(
                 cond.eq(job.column('job_type'), 'REINDEX'),
                 (reindex) => {
@@ -742,6 +777,10 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   )
                 },
                 (indexing) => {
+                  indexing.ifThen(cond.isNotNull(job.column('total_chunks')), (resume) => {
+                    resume.set(model, job.column('model_name'))
+                    resume.call(requireInstalledModel.invoke(model))
+                  })
                   indexing.call(extractDocument.invoke(documentId))
                   indexing.query(
                     odbQuery()
