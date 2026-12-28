@@ -17,7 +17,7 @@ import {
   odbStorage,
   odbValidation,
 } from '@odbvue/odb'
-import { dashboardMetrics, dashboardTriggers, schedulerFailures } from '../statistics.js'
+import { dashboardMetrics, dashboardTriggers, schedulerFailures } from '../app/statistics.js'
 
 const schemaName = odbEnv.schemaUsername
 

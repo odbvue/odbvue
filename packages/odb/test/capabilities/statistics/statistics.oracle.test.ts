@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { connect } from '../../../src/execution/oracle.js'
-import { dashboardView } from '../../../../../apps/db/src/statistics.js'
+import { dashboardView } from '../../../../../apps/db/src/app/statistics.js'
 
 const connectString = process.env.ODB_TEST_CONNECT_STRING
 const wallet = process.env.ODB_TEST_WALLET_DIR
