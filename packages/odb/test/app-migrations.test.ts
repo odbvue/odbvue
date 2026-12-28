@@ -1669,7 +1669,7 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain("SET status = 'FAILED'")
     expect(worker).toContain('odb_settings.remove(installation.setting_id)')
     expect(worker).toContain('DBMS_LOCK.RELEASE(l_handle)')
-    expect(worker).not.toContain('SQLERRM')
+    expect(worker.slice(0, worker.indexOf('FOR requested IN'))).not.toContain('SQLERRM')
     expect(sql).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
     expect(sql).toContain('WHEN DUP_VAL_ON_INDEX THEN')
     expect(sql).toContain('{"secret":"Y","type":"string"}')
@@ -1695,6 +1695,34 @@ describe('app-owned ORDS migrations', () => {
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
     expect(sql).toContain(
       'FROM knb_model_catalog catalog JOIN odb_settings_store settings ON settings.id = catalog.setting_id WHERE catalog.id = p_catalog_id AND settings.value IS NOT NULL',
+    )
+  })
+
+  it('persists and starts requested reindexing after successful installation, retrying busy jobs', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const baselineSql = (await load('00000000000004-knoba')).compile().up().join('\n')
+    expect(baselineSql).toContain("reindex_after_install VARCHAR2(1 CHAR) DEFAULT 'N' NOT NULL")
+    expect(baselineSql.indexOf('CREATE TABLE ODBVUE.knb_model_installs')).toBeLessThan(
+      baselineSql.indexOf('PACKAGE BODY ODBVUE.PCK_KNOBA_BLUE'),
+    )
+    const doc = generateApplicationOpenApi(knobaPackage.application())
+    const request = doc.paths['/knoba/models']!.post!.requestBody
+    expect(JSON.stringify(request)).toContain('"reindexAfterInstall":{"type":"boolean"}')
+    const sql = knobaPackage.toSQLUp()
+    const worker = sql.slice(
+      sql.indexOf('PROCEDURE install_model_job IS'),
+      sql.indexOf('END install_model_job;'),
+    )
+    expect(worker.indexOf("SET status = 'INSTALLED'")).toBeLessThan(
+      worker.indexOf('FOR requested IN'),
+    )
+    expect(worker).toContain("ready.status = 'INSTALLED' AND ready.reindex_after_install = 'Y'")
+    expect(worker).toContain('select_model(requested.model_name, l_job_id)')
+    expect(worker).toContain('ODB_ERROR|CONFLICT|KNOBA_INDEXING_BUSY')
+    expect(worker).toContain('ODB_ERROR|CONFLICT|KNOBA_REINDEX_ACTIVE')
+    expect(worker).toContain('Automatic reindex could not be started.')
+    expect(worker.indexOf("SET reindex_after_install = 'N', error = NULL")).toBeGreaterThan(
+      worker.indexOf('select_model(requested.model_name, l_job_id)'),
     )
   })
 
@@ -1748,7 +1776,7 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain('l_embedding := NULL')
     expect(worker).toContain('l_embedding_array := NULL')
     expect(worker).toContain('l_uri := NULL')
-    expect(worker).not.toContain('SQLERRM')
+    expect(worker.slice(0, worker.indexOf('FOR requested IN'))).not.toContain('SQLERRM')
   })
 
   it('removes only models successfully loaded by the failing attempt and records cleanup failures', async () => {

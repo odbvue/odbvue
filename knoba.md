@@ -42,7 +42,7 @@ Sources
 
 Manage content, collections and access
 
-Settings
+AI Models
 
 Manage models and rebuild the index
 
@@ -186,7 +186,7 @@ Likewise, I would initially keep chunking, vector indexing and retrieval inside 
 
    Deliver conversational UI, question embedding, ranked retrieval and clickable citations. Add grounded LLM answers once generation is validated.
 
-4. **Settings — operational management**
+4. **AI Models — operational management**
 
    Deliver model selection, reindexing, progress monitoring, configuration and failure handling.
 
@@ -226,7 +226,7 @@ That gives us a practical feature scope without prematurely turning the framewor
 
 ### 3. Web module
 
-- Add `/knoba` with three role-aware tabs: Chat, Sources and Settings.
+- Add `/knoba` with three role-aware tabs: Chat, Sources and AI Models.
 - Use route metadata and shared navigation rules so tabs render only for their corresponding roles.
 - Use server-side cursor tables for Sources and job history.
 - Keep chat passage-first until local LLM generation is operational.
@@ -267,7 +267,7 @@ Also at the end some Sandbox capability page would be nice.
   The migration account must be able to grant these privileges. The database
   must provide the `APEX_ZIP.GET_DIR_ENTRIES` API and the
   `DBMS_VECTOR.LOAD_ONNX_MODEL` BLOB overload.
-- The Models tab lists the catalog imported from the optional
+- The AI Models tab lists the catalog imported from the optional
   `knoba_model_catalog` object in a private `ov ss` settings file. Each
   lowercase hyphenated ID maps to an object with `model_name`, `label`,
   `languages`, `dimensions`, `size_mb`, `license`, `entry_name` and `url`;
@@ -310,6 +310,11 @@ Also at the end some Sandbox capability page would be nice.
   administrator must remove the failed model before retrying its installation.
   Both multilingual E5 models use metadata-defined `passage:` and `query:`
   input prefixes.
+- **Install and reindex** also selects the model and queues all documents for
+  reindexing after installation succeeds. The request persists across worker
+  restarts and waits until existing indexing or reindexing finishes. Failed
+  installations never trigger reindexing; if reindexing cannot be started for
+  another reason, the model's error details offer a manual retry.
 - Selecting a model queues a reindex. The scheduler starts every minute and
   processes queued jobs until the queue is empty or the `KNOBA_INDEX_BUDGET_SECONDS`
   setting is reached (default 55 seconds; integer from 1 to 86400). The budget

@@ -26,16 +26,33 @@
           autocomplete="off"
           :label="t('knoba.modelUri')"
         />
-        <v-btn
-          :loading="installing"
-          :disabled="!newModelName.trim() || !modelUri.trim()"
-          @click="installCustom"
-        >
-          {{ t('knoba.installModel') }}
-        </v-btn>
+        <div class="d-flex flex-wrap ga-2">
+          <v-btn
+            :loading="installing"
+            :disabled="installing || !newModelName.trim() || !modelUri.trim()"
+            @click="installCustom(false)"
+          >
+            {{ t('knoba.installModel') }}
+          </v-btn>
+          <v-btn
+            :disabled="installing || !newModelName.trim() || !modelUri.trim()"
+            @click="installCustom(true)"
+          >
+            {{ t('knoba.installAndReindex') }}
+          </v-btn>
+        </div>
       </div>
     </template>
   </v-ov-dialog>
+  <v-ov-dialog
+    v-model="confirmInstallReindex"
+    :title="t('knoba.installAndReindex')"
+    :content="t('knoba.confirmInstallReindex', { model: pendingInstall?.modelName })"
+    :actions="['knoba.cancel', 'knoba.installAndReindex']"
+    action-cancel="knoba.cancel"
+    action-submit="knoba.installAndReindex"
+    @submit="installAndReindex"
+  />
   <v-ov-dialog
     v-model="showModelError"
     :title="t('knoba.errorDetails')"
@@ -80,6 +97,11 @@ const selectedModel = ref('')
 const showModelError = ref(false)
 const modelError = ref('')
 const confirmReindex = ref(false)
+const confirmInstallReindex = ref(false)
+const pendingInstall = ref<{
+  modelName: string
+  body: { catalogId: string } | { modelName: string; uri: string }
+}>()
 const working = ref(false)
 const busy = computed(
   () =>
@@ -95,6 +117,9 @@ watch(showCatalog, (open) => {
     showCustom.value = false
     modelUri.value = ''
   }
+})
+watch(confirmInstallReindex, (open) => {
+  if (!open) pendingInstall.value = undefined
 })
 
 const modelOptions = computed<OvTableOptions>(() => ({
@@ -220,6 +245,15 @@ const catalogOptions = computed<OvTableOptions>(() => ({
             { hidden: true },
           ],
         },
+        {
+          name: 'knoba.installAndReindex',
+          title: 'knoba.installAndReindex',
+          key: 'availability',
+          format: [
+            { rules: { type: 'equals', params: 'AVAILABLE' }, icon: '$mdiDatabaseRefresh' },
+            { hidden: true },
+          ],
+        },
       ],
     },
   ],
@@ -301,38 +335,64 @@ async function reindex() {
   }
 }
 
-async function requestInstall(body: { catalogId: string } | { modelName: string; uri: string }) {
+async function requestInstall(
+  body: { catalogId: string } | { modelName: string; uri: string },
+  reindexAfterInstall = false,
+) {
   if (installing.value) return
   installing.value = true
   const result = await ui.action('knoba.models.install', async () => {
-    const { error } = await http.post('/knoba/models', body)
+    const { error } = await http.post(
+      '/knoba/models',
+      reindexAfterInstall ? { ...body, reindexAfterInstall: true } : body,
+    )
     if (error) throw error
   })
   installing.value = false
   modelUri.value = ''
   if (result.ok) {
     showCatalog.value = false
-    ui.success('knoba.installRequested')
+    ui.success(reindexAfterInstall ? 'knoba.installAndReindexRequested' : 'knoba.installRequested')
     await modelsTable.value?.fetch('first')
   }
 }
 
 function catalogAction(action: string, _rows: unknown, row?: unknown) {
   if (
-    action === 'knoba.installModel' &&
+    (action === 'knoba.installModel' || action === 'knoba.installAndReindex') &&
     row &&
     typeof row === 'object' &&
     'id' in row &&
     typeof row.id === 'string' &&
+    'modelName' in row &&
+    typeof row.modelName === 'string' &&
     'availability' in row &&
     row.availability === 'AVAILABLE'
   ) {
-    void requestInstall({ catalogId: row.id })
+    const body = { catalogId: row.id }
+    if (action === 'knoba.installAndReindex') {
+      pendingInstall.value = { modelName: row.modelName, body }
+      confirmInstallReindex.value = true
+    } else {
+      void requestInstall(body)
+    }
   }
 }
 
-function installCustom() {
+function installCustom(reindexAfterInstall: boolean) {
   if (!newModelName.value.trim() || !modelUri.value.trim()) return
-  void requestInstall({ modelName: newModelName.value.trim(), uri: modelUri.value.trim() })
+  const body = { modelName: newModelName.value.trim(), uri: modelUri.value.trim() }
+  if (reindexAfterInstall) {
+    pendingInstall.value = { modelName: body.modelName, body }
+    confirmInstallReindex.value = true
+  } else {
+    void requestInstall(body)
+  }
+}
+
+function installAndReindex() {
+  const request = pendingInstall.value
+  pendingInstall.value = undefined
+  if (request) void requestInstall(request.body, true)
 }
 </script>

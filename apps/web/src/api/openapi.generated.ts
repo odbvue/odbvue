@@ -7246,6 +7246,7 @@ export interface operations {
                     catalogId?: string;
                     modelName?: string;
                     uri?: string;
+                    reindexAfterInstall?: boolean;
                 };
             };
         };

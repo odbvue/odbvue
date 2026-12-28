@@ -366,12 +366,12 @@ describe('Knoba indexing feedback', () => {
     {
       name: 'admin',
       granted: ['admin'],
-      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.settings']],
+      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.models']],
     },
     {
       name: 'knowledge administrator',
       granted: ['knowledge-admin'],
-      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.settings']],
+      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.models']],
     },
     {
       name: 'read all',
@@ -418,7 +418,7 @@ describe('Knoba indexing feedback', () => {
     expect(wrapper.findAll('[role="tab"]')[0]!.attributes('aria-selected')).toBe('true')
     const content = {
       [en['knoba.sources']]: '.table',
-      [en['knoba.settings']]: '[data-tab-content="models"]',
+      [en['knoba.models']]: '[data-tab-content="models"]',
     }
     for (const label of labels.slice(1).flatMap((next) => [next, labels[0]!])) {
       const tab = wrapper.findAll('[role="tab"]').find((item) => item.text() === label)!
@@ -445,7 +445,7 @@ describe('Knoba indexing feedback', () => {
       const file = new File(['content'], 'document.txt', { type: 'text/plain' })
       wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
       await flushPromises()
-      await tab(en['knoba.settings']).trigger('click')
+      await tab(en['knoba.models']).trigger('click')
       await tab(en['knoba.sources']).trigger('click')
       await flushPromises()
       expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', file, {
@@ -1076,6 +1076,7 @@ describe('Knoba indexing feedback', () => {
     expect(complete).toHaveBeenCalledExactlyOnceWith(page)
     catalog.vm.$emit('action', 'knoba.installModel', [], {
       id: 'multilingual-e5-small',
+      modelName: 'MULTILINGUAL_E5_SMALL',
       availability: 'AVAILABLE',
     })
     await flushPromises()

@@ -163,6 +163,7 @@ const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   settingId: table.string(128).notNull(),
   entryName: table.string(255),
   temporarySource: table.string(1).notNull(),
+  reindexAfterInstall: table.string(1).notNull().default('N'),
   status: table.string(16).notNull(),
   dimensions: table.number().precision(10),
   error: table.string(2000),
@@ -3354,7 +3355,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             cond.or([cond.eq(installs.status, 'FAILED'), cond.isNull(models.modelName)]),
             odbLiteral('INSTALL_FAILED'),
             odbOracle.caseWhen(
-              cond.eq(jobs.status, 'QUEUED'),
+              cond.or([cond.eq(installs.reindexAfterInstall, 'Y'), cond.eq(jobs.status, 'QUEUED')]),
               odbLiteral('REINDEX_QUEUED'),
               odbOracle.caseWhen(
                 cond.eq(jobs.status, 'RUNNING'),
@@ -3405,7 +3406,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         .selectAs(modelStatus, resultField('status', 'string', { nullable: false }))
         .selectAs(
           odbOracle.caseWhen(
-            cond.and([cond.isNotNull(installs.status), cond.ne(installs.status, 'INSTALLED')]),
+            cond.isNotNull(installs.error),
             installs.error,
             jobs.error,
             'VARCHAR2',
@@ -3581,18 +3582,30 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         catalogId: odbType.string(64),
         modelName: odbType.string(123),
         uri: odbType.string(2000),
+        reindexAfterInstall: odbType.boolean(),
       },
     },
-    ({ params: { catalogId, modelName, uri }, body }) => {
-      const { name, settingId, entryName, temporarySource, existingStatus, count } = body.variables(
-        {
-          name: odbType.string(123),
-          settingId: odbType.string(128),
-          entryName: odbType.string(255),
-          temporarySource: odbType.string(1),
-          existingStatus: odbType.string(16),
-          count: odbType.integer(),
-        },
+    ({ params: { catalogId, modelName, uri, reindexAfterInstall }, body }) => {
+      const {
+        name,
+        settingId,
+        entryName,
+        temporarySource,
+        reindexRequested,
+        existingStatus,
+        count,
+      } = body.variables({
+        name: odbType.string(123),
+        settingId: odbType.string(128),
+        entryName: odbType.string(255),
+        temporarySource: odbType.string(1),
+        reindexRequested: odbType.string(1),
+        existingStatus: odbType.string(16),
+        count: odbType.integer(),
+      })
+      body.set(reindexRequested, odbLiteral('N'))
+      body.ifThen(cond.eq(reindexAfterInstall, true), (requested) =>
+        requested.set(reindexRequested, odbLiteral('Y')),
       )
       body.ifThen(
         cond.isNotNull(catalogId),
@@ -3678,6 +3691,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               settingId,
               entryName,
               temporarySource,
+              reindexAfterInstall: reindexRequested,
               status: 'QUEUED',
             }),
           (retry) =>
@@ -3688,6 +3702,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                   settingId,
                   entryName,
                   temporarySource,
+                  reindexAfterInstall: reindexRequested,
                   status: 'QUEUED',
                   error: null,
                   updatedAt: odbOracle.utcNow(),
@@ -3714,7 +3729,52 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       catalogId: installModel.parameters.catalogId,
       modelName: installModel.parameters.modelName,
       uri: installModel.parameters.uri,
+      reindexAfterInstall: installModel.parameters.reindexAfterInstall,
     },
+  })
+
+  const selectModel = pkg.proc(
+    'select_model',
+    {
+      in: { modelName: odbType.string(128) },
+      out: { jobId: odbType.guid() },
+    },
+    ({ params: { modelName, jobId }, body }) => {
+      const { count } = body.variables({ count: odbType.integer() })
+      body.call(reindex.invoke(jobId, count))
+      body.query(
+        odbQuery()
+          .selectFrom(aiModelCatalog)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(aiModelCatalog.modelName, odbOracle.upper(modelName)))
+          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
+          .where(
+            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
+          ),
+      )
+      body.ifThen(cond.ne(count, 1), (missing) =>
+        missing.raiseApplicationError(-20001, odbLiteral('Installed ONNX model not found')),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(knbJobs)
+          .set({ modelName: odbOracle.upper(modelName) })
+          .where(cond.eq(knbJobs.id, jobId)),
+      )
+      body.call(
+        odbSettings.updateValue(odbLiteral('KNOBA_ACTIVE_MODEL'), odbOracle.upper(modelName)),
+      )
+    },
+  )
+  defineService(selectModel, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'PUT',
+    path: '/models/active',
+    module: 'knoba',
+    basePath: '/knoba',
+    body: { modelName: selectModel.parameters.modelName },
+    response: { jobId: selectModel.parameters.jobId },
   })
 
   pkg.proc('install_model_job', {}, ({ body }) => {
@@ -3732,6 +3792,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       failureCount,
       count,
       createdModel,
+      jobId,
     } = body.variables({
       handle: odbType.string(128),
       lockResult: odbType.number(),
@@ -3746,6 +3807,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       failureCount: odbType.integer(),
       count: odbType.integer(),
       createdModel: odbType.boolean(),
+      jobId: odbType.guid(),
     })
     body.set(lockHeld, false)
     body.set(failureCount, 0)
@@ -3943,6 +4005,66 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         })
       },
     )
+    const ready = knbModelInstalls.as('ready')
+    body.forQuery(
+      'requested',
+      odbQuery()
+        .selectFrom(ready)
+        .select([ready.modelName])
+        .where(cond.eq(ready.status, 'INSTALLED'))
+        .where(cond.eq(ready.reindexAfterInstall, 'Y'))
+        .orderBy(ready.createdAt)
+        .orderBy(ready.modelName),
+      (requested, loop) => {
+        const name = requested.column('model_name')
+        loop.block((request) => {
+          request.call(selectModel.invoke(name, jobId))
+          request.query(
+            odbQuery()
+              .updateTable(knbModelInstalls)
+              .set({ reindexAfterInstall: 'N', error: null, updatedAt: odbOracle.utcNow() })
+              .where(cond.eq(knbModelInstalls.modelName, name)),
+          )
+          request.commit()
+          request.whenOthers((failed) => {
+            failed.rollback()
+            failed.ifThen(
+              cond.or([
+                cond.gt(
+                  odbOracle.instr(
+                    odbOracle.sqlerrm(),
+                    odbLiteral('ODB_ERROR|CONFLICT|KNOBA_INDEXING_BUSY'),
+                  ),
+                  0,
+                ),
+                cond.gt(
+                  odbOracle.instr(
+                    odbOracle.sqlerrm(),
+                    odbLiteral('ODB_ERROR|CONFLICT|KNOBA_REINDEX_ACTIVE'),
+                  ),
+                  0,
+                ),
+              ]),
+              (busy) => busy.set(jobId, null),
+              (unexpected) => {
+                unexpected.query(
+                  odbQuery()
+                    .updateTable(knbModelInstalls)
+                    .set({
+                      reindexAfterInstall: 'N',
+                      error: 'Automatic reindex could not be started. Use Reindex to try again.',
+                      updatedAt: odbOracle.utcNow(),
+                    })
+                    .where(cond.eq(knbModelInstalls.modelName, name)),
+                )
+                unexpected.commit()
+                unexpected.raise()
+              },
+            )
+          })
+        })
+      },
+    )
     body.set(lockResult, odbDbmsLock.release(handle))
     body.ifThen(cond.ne(lockResult, 0), (failed) =>
       failed.raiseApplicationError(
@@ -3973,50 +4095,6 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       })
       failed.raise()
     })
-  })
-
-  const selectModel = pkg.proc(
-    'select_model',
-    {
-      in: { modelName: odbType.string(128) },
-      out: { jobId: odbType.guid() },
-    },
-    ({ params: { modelName, jobId }, body }) => {
-      const { count } = body.variables({ count: odbType.integer() })
-      body.call(reindex.invoke(jobId, count))
-      body.query(
-        odbQuery()
-          .selectFrom(aiModelCatalog)
-          .select(odbOracle.count())
-          .into(count)
-          .where(cond.eq(aiModelCatalog.modelName, odbOracle.upper(modelName)))
-          .where(cond.eq(aiModelCatalog.algorithm, 'ONNX'))
-          .where(
-            cond.not(incompleteModelInstall(aiModelCatalog.as('user_mining_models').modelName)),
-          ),
-      )
-      body.ifThen(cond.ne(count, 1), (missing) =>
-        missing.raiseApplicationError(-20001, odbLiteral('Installed ONNX model not found')),
-      )
-      body.query(
-        odbQuery()
-          .updateTable(knbJobs)
-          .set({ modelName: odbOracle.upper(modelName) })
-          .where(cond.eq(knbJobs.id, jobId)),
-      )
-      body.call(
-        odbSettings.updateValue(odbLiteral('KNOBA_ACTIVE_MODEL'), odbOracle.upper(modelName)),
-      )
-    },
-  )
-  defineService(selectModel, {
-    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
-    method: 'PUT',
-    path: '/models/active',
-    module: 'knoba',
-    basePath: '/knoba',
-    body: { modelName: selectModel.parameters.modelName },
-    response: { jobId: selectModel.parameters.jobId },
   })
 
   const chatSearch = pkg.proc(

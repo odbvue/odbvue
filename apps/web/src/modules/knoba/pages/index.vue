@@ -4,7 +4,7 @@
     <v-tabs v-model="tab" show-arrows>
       <v-tab v-if="canChat" value="chat">{{ t('knoba.chat') }}</v-tab>
       <v-tab v-if="canSources" value="sources">{{ t('knoba.sources') }}</v-tab>
-      <v-tab v-if="canSettings" value="models">{{ t('knoba.settings') }}</v-tab>
+      <v-tab v-if="canSettings" value="models">{{ t('knoba.models') }}</v-tab>
     </v-tabs>
 
     <v-window v-model="tab" class="mt-4">

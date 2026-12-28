@@ -62,6 +62,7 @@ describe.skipIf(!connectString)(
           installs,
           `model_name VARCHAR2(123) PRIMARY KEY, setting_id VARCHAR2(128),
          entry_name VARCHAR2(255), temporary_source CHAR(1), status VARCHAR2(16),
+         reindex_after_install CHAR(1) DEFAULT 'N' NOT NULL, dimensions NUMBER,
          error VARCHAR2(2000), created_at TIMESTAMP, updated_at TIMESTAMP`,
         ],
         [catalog, 'model_name VARCHAR2(123) PRIMARY KEY, dimensions NUMBER'],
@@ -119,6 +120,16 @@ describe.skipIf(!connectString)(
   g_loads PLS_INTEGER := 0;
   g_dropped PLS_INTEGER := 0;
   g_retry BOOLEAN := FALSE;
+  g_busy BOOLEAN := FALSE;
+  g_selected PLS_INTEGER := 0;
+  PROCEDURE select_model(p_name VARCHAR2, p_job_id OUT VARCHAR2) IS
+  BEGIN
+    IF g_busy THEN
+      raise_application_error(-20998, 'ODB_ERROR|CONFLICT|KNOBA_INDEXING_BUSY');
+    END IF;
+    g_selected := g_selected + 1;
+    p_job_id := p_name;
+  END;
   PROCEDURE allocate_lock(p_handle OUT VARCHAR2) IS
   BEGIN p_handle := 'fixture'; END;
   FUNCTION request_lock(p_handle VARCHAR2) RETURN NUMBER IS
@@ -304,6 +315,37 @@ END;`)
           ERROR: null,
         })),
       )
+      await connection.execute(`${routines}
+BEGIN
+  UPDATE ${installs} SET reindex_after_install = 'Y'
+    WHERE model_name IN ('G_MATCH', 'A_LOAD_FAIL');
+  COMMIT;
+  g_busy := TRUE;
+  install_model_job;
+  IF g_selected != 0 OR g_releases != 1 THEN
+    raise_application_error(-20000, 'Busy reindex did not wait or release the lock');
+  END IF;
+  g_busy := FALSE;
+  install_model_job;
+  IF g_selected != 1 OR g_releases != 2 THEN
+    raise_application_error(-20000, 'Expected exactly one successful reindex request');
+  END IF;
+  install_model_job;
+  IF g_selected != 1 THEN
+    raise_application_error(-20000, 'Completed reindex request was repeated');
+  END IF;
+END;`)
+      const requested = await connection.execute<{
+        MODEL_NAME: string
+        REINDEX_AFTER_INSTALL: string
+      }>(
+        `SELECT model_name, reindex_after_install FROM ${installs}
+         WHERE model_name IN ('G_MATCH', 'A_LOAD_FAIL') ORDER BY model_name`,
+      )
+      expect(requested.rows).toEqual([
+        { MODEL_NAME: 'A_LOAD_FAIL', REINDEX_AFTER_INSTALL: 'Y' },
+        { MODEL_NAME: 'G_MATCH', REINDEX_AFTER_INSTALL: 'N' },
+      ])
     })
   },
 )

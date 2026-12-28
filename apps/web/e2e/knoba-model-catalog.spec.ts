@@ -127,6 +127,7 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
           },
         })
       }
+
       if (path.endsWith('/models') && route.request().method() === 'POST') {
         installed = route.request().postDataJSON()
         return route.fulfill({ status: 204 })
@@ -214,7 +215,11 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
     await expect
       .poll(() => install.locator('svg').evaluate((icon) => icon.getBoundingClientRect().width))
       .toBeCloseTo(18, 1)
-    const bounds = await install.evaluate((button) => {
+    const installAndReindex = dialog
+      .getByRole('button', { name: messages['knoba.installAndReindex'] })
+      .first()
+    await expect(installAndReindex).toBeVisible()
+    const bounds = await installAndReindex.evaluate((button) => {
       const wrapper = button.closest('.v-table__wrapper')!
       const buttonRect = button.getBoundingClientRect()
       const wrapperRect = wrapper.getBoundingClientRect()
@@ -253,5 +258,107 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
     await install.click()
     expect(installed).toEqual({ catalogId: 'mini' })
     await expect(dialog).not.toBeVisible()
+  })
+}
+
+for (const { locale, messages, viewport } of [
+  { locale: 'en', messages: en, viewport: { width: 1280, height: 900 } },
+  { locale: 'de', messages: de, viewport: { width: 1280, height: 900 } },
+  { locale: 'fr', messages: fr, viewport: { width: 1280, height: 900 } },
+  { locale: 'en', messages: en, viewport: { width: 390, height: 844 } },
+]) {
+  test(`confirms install and reindex in ${locale} at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript((language) => {
+      localStorage.setItem('settings', JSON.stringify({ locale: language }))
+    }, locale)
+    await page.route('**/i18n-add', (route) => route.fulfill({ status: 204 }))
+    await page.route('**/auth/**', async (route) => {
+      if (!['fetch', 'xhr'].includes(route.request().resourceType())) return route.fallback()
+      const action = new URL(route.request().url()).pathname.split('/').at(-1)
+      if (action === 'config')
+        return route.fulfill({
+          json: { password: true, ldap: false, google: false, signup: true, twoFactor: false },
+        })
+      if (action === 'refresh') return route.fulfill({ json: { accessToken: 'test-token' } })
+      if (action === 'me')
+        return route.fulfill({
+          json: {
+            userId: 7,
+            username: 'test-admin',
+            displayName: 'Test Admin',
+            roles: ['admin'],
+            permissions: [],
+          },
+        })
+      throw new Error(`Unexpected authentication request: ${action}`)
+    })
+    let installed: unknown
+    await page.route('**/knoba/**', async (route) => {
+      if (!['fetch', 'xhr'].includes(route.request().resourceType())) return route.fallback()
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/status'))
+        return route.fulfill({
+          json: {
+            readyCount: 0,
+            queuedCount: 0,
+            indexingCount: 0,
+            failedCount: 0,
+            unindexedCount: 0,
+            reindexing: 0,
+          },
+        })
+      if (path.endsWith('/models/catalog'))
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                id: 'mini',
+                modelName: 'MINI',
+                label: 'all-MiniLM-L12-v2',
+                languages: 'ENGLISH',
+                dimensions: 384,
+                sizeMb: 116.92,
+                license: 'Apache-2.0',
+                availability: 'AVAILABLE',
+              },
+            ],
+          },
+        })
+      if (path.endsWith('/models') && route.request().method() === 'POST') {
+        installed = route.request().postDataJSON()
+        return route.fulfill({ status: 204 })
+      }
+      if (path.endsWith('/models')) return route.fulfill({ json: { items: [], activeModel: null } })
+      throw new Error(`Unexpected Knoba request: ${path}`)
+    })
+    await page.goto('/knoba')
+    await page.getByRole('tab', { name: messages['knoba.models'] }).click()
+    await page.getByRole('button', { name: messages['knoba.installModel'] }).click()
+    const catalog = page.getByRole('dialog')
+    await catalog.getByRole('button', { name: messages['knoba.customModel'] }).click()
+    const install = catalog
+      .getByRole('button', { name: messages['knoba.installModel'], exact: true })
+      .last()
+    const installAndReindex = catalog
+      .getByRole('button', { name: messages['knoba.installAndReindex'], exact: true })
+      .last()
+    const first = await install.boundingBox()
+    const second = await installAndReindex.boundingBox()
+    if (!first || !second) throw new Error('Custom model install actions are not visible')
+    const gap =
+      second.y > first.y ? second.y - first.y - first.height : second.x - first.x - first.width
+    expect(gap).toBeGreaterThanOrEqual(7.5)
+    await catalog
+      .getByRole('button', { name: messages['knoba.installAndReindex'], exact: true })
+      .first()
+      .click()
+    const confirmation = page.getByRole('dialog').filter({
+      hasText: messages['knoba.confirmInstallReindex'].replace('{model}', 'MINI'),
+    })
+    await expect(confirmation).toBeVisible()
+    expect(installed).toBeUndefined()
+    await confirmation.getByRole('button', { name: messages['knoba.installAndReindex'] }).click()
+    await expect.poll(() => installed).toEqual({ catalogId: 'mini', reindexAfterInstall: true })
   })
 }
