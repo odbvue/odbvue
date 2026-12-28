@@ -46,11 +46,14 @@ describe('application locale discovery and collection', () => {
         logLevel: 'silent',
         server: { host: '127.0.0.1', port: 0 },
         optimizeDeps: { noDiscovery: true },
-        plugins: odbVueI18nPlugin({
-          ...(appLocalesDir === 'i18n' ? {} : { appLocalesDir }),
-          locales: ['en'],
-          flushDelay: 1,
-        }),
+        plugins: [
+          vue(),
+          ...odbVueI18nPlugin({
+            ...(appLocalesDir === 'i18n' ? {} : { appLocalesDir }),
+            locales: ['en'],
+            flushDelay: 1,
+          }),
+        ],
       })
       await server.listen()
 
@@ -108,7 +111,7 @@ describe('application locale discovery and collection', () => {
       logLevel: 'silent',
       server: { host: '127.0.0.1', port: 0 },
       optimizeDeps: { noDiscovery: true },
-      plugins: odbVueI18nPlugin({ flushDelay: 1 }),
+      plugins: [vue(), ...odbVueI18nPlugin({ flushDelay: 1 })],
     })
     await server.listen()
     const address = server.httpServer?.address()

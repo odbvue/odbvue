@@ -245,6 +245,9 @@ export const cond = {
 
 /** Typed value expressions that compose with assignments, returns, and conditions. */
 export const plsqlExpr = {
+  group<T extends PlsqlType | string>(value: PlsqlValue<T>): PlsqlExpression<T> {
+    return new PlsqlExpression(value.type, `(${value.toSQL()})`)
+  },
   /** Explicitly treat a compatible expression as the requested PL/SQL type. */
   cast<T extends PlsqlType | string>(value: PlsqlValue): PlsqlExpression<T> {
     return new PlsqlExpression(value.type as T, value.toSQL())

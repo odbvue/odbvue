@@ -5,6 +5,13 @@ import { odbJson } from '../../../src/oracle/json/json.js'
 import { cond, odbLiteral, Param, type PlsqlExpression } from '../../../src/schema/attribute.js'
 
 describe('odbOracle', () => {
+  it('renders an ordered, overflow-safe list aggregate', () => {
+    expect(odbOracle.listAgg('collection_name', odbLiteral(', ')).toSQL()).toBe(
+      "LISTAGG(collection_name, ', ' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY collection_name)",
+    )
+    expect(odbOracle.listAgg('name', odbLiteral("O'Brien")).toSQL()).toContain("'O''Brien'")
+  })
+
   it('renders Unicode code point bounds for character-safe substrings', () => {
     const text = new Param('p_text', 'VARCHAR2')
     expect(odbOracle.length4(text).toSQL()).toBe('LENGTH4(p_text)')

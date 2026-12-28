@@ -49,6 +49,9 @@ async function main() {
     const reports = await Promise.all(
       args.slice(1).map(async (path) => JSON.parse(await readFile(path, 'utf8'))),
     )
+    if (!reports[0].dataset || reports[0].dataset !== reports[1].dataset) {
+      throw new Error('Cannot compare reports from different or unspecified datasets')
+    }
     console.log(JSON.stringify({ baseline: reports[0], candidate: reports[1] }, null, 2))
     return
   }
@@ -161,7 +164,7 @@ async function main() {
     results.push({ items: result.items, latencyMs: performance.now() - start })
   }
   const report = {
-    dataset: 'knoba-synthetic-v1',
+    dataset: 'knoba-synthetic-v2',
     documentCount: dataset.documents.length,
     questionCount: dataset.questions.length,
     indexingDurationMs,

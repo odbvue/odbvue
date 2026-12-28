@@ -7,6 +7,7 @@
 import {
 	mdiAccount,
 	mdiAccountGroup,
+	mdiAccountKey,
 	mdiAccountOff,
 	mdiAccountSearch,
 	mdiAlert,
@@ -139,6 +140,7 @@ import {
 export default {
 	mdiAccount,
 	mdiAccountGroup,
+	mdiAccountKey,
 	mdiAccountOff,
 	mdiAccountSearch,
 	mdiAlert,

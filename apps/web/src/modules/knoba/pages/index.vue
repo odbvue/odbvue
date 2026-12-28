@@ -4,7 +4,7 @@
     <v-tabs v-model="tab" show-arrows>
       <v-tab v-if="canChat" value="chat">{{ t('knoba.chat') }}</v-tab>
       <v-tab v-if="canSources" value="sources">{{ t('knoba.sources') }}</v-tab>
-      <v-tab v-if="canSettings" value="models">{{ t('knoba.models') }}</v-tab>
+      <v-tab v-if="canSettings" value="models">{{ t('knoba.settings') }}</v-tab>
     </v-tabs>
 
     <v-window v-model="tab" class="mt-4">
@@ -44,7 +44,7 @@ definePage({
     title: 'knoba.title',
     description: 'knoba.description',
     icon: '$mdiBookOpenPageVariant',
-    access: ['knowledge-chat', 'knowledge-sources', 'knowledge-settings', 'admin'],
+    access: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     navigation: true,
   },
 })
@@ -59,14 +59,16 @@ const statusLoading = ref(false)
 let statusRequest = 0
 
 const canChat = computed(
-  () => auth.authenticated.value && (auth.hasRole('knowledge-chat') || auth.hasRole('admin')),
+  () =>
+    auth.authenticated.value &&
+    ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'].some((role) =>
+      auth.hasRole(role),
+    ),
 )
 const canSources = computed(
-  () => auth.authenticated.value && (auth.hasRole('knowledge-sources') || auth.hasRole('admin')),
+  () => auth.authenticated.value && (auth.hasRole('knowledge-admin') || auth.hasRole('admin')),
 )
-const canSettings = computed(
-  () => auth.authenticated.value && (auth.hasRole('knowledge-settings') || auth.hasRole('admin')),
-)
+const canSettings = canSources
 
 watch(
   [canChat, canSources, canSettings],

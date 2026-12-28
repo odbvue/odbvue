@@ -45,6 +45,7 @@ type JoinClause = {
   keyword: 'JOIN' | 'LEFT JOIN' | 'FULL OUTER JOIN'
   table: string | NamedRef
   on: ExpressionNode
+  sourceQuery?: SelectQuery<unknown>
 }
 
 type ColumnLike = Column<any, string, any, any, any, any>
@@ -214,6 +215,16 @@ export class SelectQueryBuilder<
     on: ((eb: ExpressionBuilder) => ExpressionNode) | SqlPredicate,
   ): SelectQueryBuilder<TTable | TJoin, TResult, THasSelection> {
     this.addJoin('FULL OUTER JOIN', table, on)
+    return this as SelectQueryBuilder<TTable | TJoin, TResult, THasSelection>
+  }
+
+  fullJoinSubquery<TJoin extends Table<any>>(
+    alias: TJoin,
+    query: SelectQuery<unknown>,
+    on: ((eb: ExpressionBuilder) => ExpressionNode) | SqlPredicate,
+  ): SelectQueryBuilder<TTable | TJoin, TResult, THasSelection> {
+    this.addJoin('FULL OUTER JOIN', alias, on)
+    this._joins[this._joins.length - 1]!.sourceQuery = query
     return this as SelectQueryBuilder<TTable | TJoin, TResult, THasSelection>
   }
 
@@ -524,7 +535,10 @@ export class SelectQueryBuilder<
     if (this._into) sql += ` INTO ${this._into}`
     sql += ` FROM ${this.fromSQL(ctx, schema)}`
     for (const join of this._joins) {
-      sql += ` ${join.keyword} ${this.joinedTableName(join.table, schema)} ON ${render(join.on)}`
+      const source = join.sourceQuery
+        ? `(${join.sourceQuery.renderSQL(join.sourceQuery.projectionSQL(), ctx, schema)}) ${refName(join.table)}`
+        : this.joinedTableName(join.table, schema)
+      sql += ` ${join.keyword} ${source} ON ${render(join.on)}`
     }
     const whereNode = combinePredicates(this._where)
     if (whereNode) sql += ` WHERE ${render(whereNode)}`

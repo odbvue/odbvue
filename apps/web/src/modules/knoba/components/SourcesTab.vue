@@ -1,5 +1,13 @@
 <template>
   <template v-if="active">
+    <CollectionPicker
+      v-model="uploadCollection"
+      class="mb-3"
+      :label="t('knoba.uploadCollection')"
+      placeholder="knoba.generalCollection"
+      allow-all
+      :disabled="uploading"
+    />
     <v-file-upload
       v-model="files"
       :title="t('knoba.uploadDocuments')"
@@ -9,6 +17,12 @@
       :disabled="uploading"
       accept=".txt,.md,.csv,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.htm,.rtf"
       @update:model-value="upload"
+    />
+    <CollectionPicker
+      v-model="filterCollection"
+      class="mt-4"
+      :label="t('knoba.filterCollection')"
+      allow-all
     />
     <v-ov-table
       ref="documentsTable"
@@ -40,23 +54,54 @@
     action-submit="knoba.deleteDocument"
     @submit="deleteDocument"
   />
+  <v-ov-dialog v-model="showCollections" :title="t('knoba.manageCollections')" closeable scrollable>
+    <template #content>
+      <CollectionsSection v-if="showCollections" @changed="collectionsChanged = true" />
+    </template>
+  </v-ov-dialog>
+  <v-ov-dialog
+    v-model="showMemberships"
+    :title="t('knoba.documentCollections')"
+    closeable
+    scrollable
+  >
+    <template #content>
+      <v-ov-table
+        v-if="showMemberships"
+        ref="membershipsTable"
+        :options="membershipOptions"
+        @fetch="fetchMemberships"
+        @action="membershipAction"
+      />
+    </template>
+  </v-ov-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
+import CollectionPicker from './CollectionPicker.vue'
+import CollectionsSection from './CollectionsSection.vue'
 
 defineProps<{ active: boolean }>()
 const { t } = useI18n()
 const http = useHttp()
 const ui = useUi()
 const files = ref<File[]>([])
+type CollectionChoice = { id: string; collectionName: string }
+const uploadCollection = ref<CollectionChoice>()
+const filterCollection = ref<CollectionChoice>()
+const showCollections = ref(false)
+const collectionsChanged = ref(false)
+const showMemberships = ref(false)
+const membershipsChanged = ref(false)
 const uploading = ref(false)
 const documentsTable = useTemplateRef('documentsTable')
+const membershipsTable = useTemplateRef('membershipsTable')
 const showDocumentError = ref(false)
 const documentError = ref('')
 const showPreview = ref(false)
@@ -68,8 +113,16 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   canRefresh: true,
   search: { placeholder: 'knoba.searchDocuments' },
+  actions: [
+    {
+      name: 'knoba.manageCollections',
+      title: 'knoba.manageCollections',
+      format: { icon: '$mdiFolder' },
+    },
+  ],
   columns: [
     { name: 'fileName', label: 'knoba.documentName' },
+    { name: 'collectionNames', label: 'knoba.collections' },
     { name: 'mimeType', label: 'knoba.documentType' },
     { name: 'fileSize', label: 'knoba.documentSize' },
     {
@@ -103,6 +156,11 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
       label: 'knoba.actions',
       actions: [
         {
+          name: 'knoba.documentCollections',
+          title: 'knoba.documentCollections',
+          format: { icon: '$mdiFolder' },
+        },
+        {
           name: 'knoba.downloadDocument',
           title: 'knoba.downloadDocument',
           format: { icon: '$mdiDownload' },
@@ -126,6 +184,32 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
     },
   ],
 }))
+const membershipOptions: OvTableOptions = {
+  key: 'id',
+  search: { placeholder: 'knoba.searchCollections' },
+  columns: [
+    { name: 'collectionName', label: 'knoba.collectionName' },
+    { name: 'active', label: 'knoba.collectionActive' },
+    {
+      name: 'actions',
+      label: 'knoba.actions',
+      actions: [
+        {
+          name: 'knoba.addCollection',
+          title: 'knoba.addCollection',
+          key: 'assigned',
+          format: [{ rules: { type: 'equals', params: 0 }, icon: '$mdiPlus' }, { hidden: true }],
+        },
+        {
+          name: 'knoba.removeCollection',
+          title: 'knoba.removeCollection',
+          key: 'assigned',
+          format: [{ rules: { type: 'equals', params: 1 }, icon: '$mdiMinus' }, { hidden: true }],
+        },
+      ],
+    },
+  ],
+}
 
 async function fetchDocuments({
   cursor,
@@ -137,7 +221,10 @@ async function fetchDocuments({
   const result = await ui.action('knoba.documents', async () => {
     const { data, error } = await http.get<components['schemas']['KnobaListDocumentsResponse']>(
       '/knoba/documents',
-      { query: { cursor, limit, search: searchTerm }, signal },
+      {
+        query: { cursor, limit, search: searchTerm, collectionId: filterCollection.value?.id },
+        signal,
+      },
     )
     if (signal.aborted) return
     if (error || !data) throw new Error('knoba.documentsError')
@@ -148,6 +235,10 @@ async function fetchDocuments({
 
 function documentAction(action: string, _rows: unknown, row?: unknown) {
   if (working.value) return
+  if (action === 'knoba.manageCollections') {
+    showCollections.value = true
+    return
+  }
   if (
     action === 'knoba.documentError' &&
     row &&
@@ -176,12 +267,87 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
   if (action === 'knoba.deleteDocument') {
     selectedDocument.value = document
     confirmDelete.value = true
+  } else if (action === 'knoba.documentCollections') {
+    selectedDocument.value = document
+    showMemberships.value = true
   } else if (action === 'knoba.downloadDocument') {
     void downloadDocument(document)
   } else if (action === 'knoba.previewText') {
     void previewDocument(document.id)
   } else if (action === 'knoba.retryDocument') {
     void retryDocument(document.id)
+  }
+}
+
+watch(filterCollection, () => {
+  void documentsTable.value?.fetch('first')
+})
+watch(showCollections, (open) => {
+  if (!open && collectionsChanged.value) {
+    collectionsChanged.value = false
+    uploadCollection.value = undefined
+    if (filterCollection.value) {
+      filterCollection.value = undefined
+    } else {
+      void documentsTable.value?.fetch('first')
+    }
+  }
+})
+watch(showMemberships, (open) => {
+  if (!open && membershipsChanged.value) {
+    membershipsChanged.value = false
+    void documentsTable.value?.fetch('first')
+  }
+})
+
+async function fetchMemberships({ cursor, limit, search, signal, complete }: OvTableFetchRequest) {
+  const document = selectedDocument.value
+  if (!document) return complete()
+  const result = await ui.action('knoba.documentCollections', async () => {
+    const { data, error } = await http.get<
+      components['schemas']['KnobaListDocumentCollectionsResponse']
+    >(`/knoba/documents/${encodeURIComponent(document.id)}/collections`, {
+      query: { cursor, limit, search },
+      signal,
+    })
+    if (signal.aborted) return
+    if (error || !data) throw error ?? new Error('knoba.collectionsError')
+    return data
+  })
+  complete(result.ok ? result.data : undefined)
+}
+
+async function membershipAction(action: string, _rows: unknown, row?: unknown) {
+  const document = selectedDocument.value
+  if (
+    !document ||
+    working.value ||
+    !['knoba.addCollection', 'knoba.removeCollection'].includes(action)
+  )
+    return
+  if (!row || typeof row !== 'object' || !('id' in row) || typeof row.id !== 'string') {
+    ui.error('knoba.collectionsError')
+    return
+  }
+  working.value = true
+  try {
+    const result = await ui.action('knoba.documentCollections', async () => {
+      const { error } = await http.put(
+        `/knoba/documents/${encodeURIComponent(document.id)}/collections`,
+        {
+          collectionId: row.id,
+          assigned: action === 'knoba.addCollection',
+        },
+      )
+      if (error) throw error
+    })
+    if (result.ok) {
+      ui.success('knoba.documentCollectionsSaved')
+      membershipsChanged.value = true
+      await membershipsTable.value?.fetch('first')
+    }
+  } finally {
+    working.value = false
   }
 }
 
@@ -272,6 +438,7 @@ async function upload(selectedFiles: File[]) {
             fileName: file.name,
             mimeType: file.type || 'application/octet-stream',
             fileSize: file.size,
+            collectionId: uploadCollection.value?.id,
           },
         })
         if (response.error) throw response.error

@@ -14,6 +14,8 @@ declare module 'vue' {
     AuditTable: typeof import('./src/modules/admin/components/AuditTable.vue')['default']
     CapabilityDetails: typeof import('./src/modules/sandbox/components/CapabilityDetails.vue')['default']
     ChatTab: typeof import('./src/modules/knoba/components/ChatTab.vue')['default']
+    CollectionPicker: typeof import('./src/modules/knoba/components/CollectionPicker.vue')['default']
+    CollectionsSection: typeof import('./src/modules/knoba/components/CollectionsSection.vue')['default']
     EmailsTable: typeof import('./src/modules/admin/components/EmailsTable.vue')['default']
     JsonNodeView: typeof import('./src/components/data/JsonNodeView.vue')['default']
     ModelsTab: typeof import('./src/modules/knoba/components/ModelsTab.vue')['default']

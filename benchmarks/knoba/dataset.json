@@ -39,6 +39,10 @@
     {
       "name": "support.txt",
       "text": "Atbalsta dienests apstrādā kritiskus pieteikumus visu diennakti. Pieteikumiem ar prioritāti P1 jāsaņem sākotnēja atbilde piecpadsmit minūšu laikā. Pārējos pieteikumus izskata darba laikā."
+    },
+    {
+      "name": "gateway.txt",
+      "text": "The Meridian Gateway reports error GW-5027 when its upstream certificate has expired. The on-call engineer should renew the certificate and reconnect the gateway. The Recovery Time Objective (RTO) for the gateway is thirty minutes."
     }
   ],
   "questions": [
@@ -75,6 +79,17 @@
     {
       "question": "Vai kritiskus atbalsta pieteikumus apstrādā naktī?",
       "relevant": ["support.txt"]
+    },
+    { "question": "What does error GW-5027 mean?", "relevant": ["gateway.txt"] },
+    { "question": "Which system is called Meridian Gateway?", "relevant": ["gateway.txt"] },
+    { "question": "What is the RTO for the gateway?", "relevant": ["gateway.txt"] },
+    {
+      "question": "How should an engineer recover from an expired upstream certificate?",
+      "relevant": ["gateway.txt"]
+    },
+    {
+      "question": "Kurš kods identificē arhīva lietas?",
+      "relevant": ["archive.txt"]
     },
     { "question": "What is the company's annual revenue?", "relevant": [] },
     { "question": "Which restaurant serves breakfast on Sundays?", "relevant": [] },

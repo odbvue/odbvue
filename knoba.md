@@ -21,11 +21,14 @@ knowledge base; ownership is retained as metadata. The shared storage
 capability currently imposes a separate 10 MiB upload limit, so the effective
 file limit is the lower of that limit and the Knoba setting.
 
-These changes are included in the Knoba baseline migration
+Collections and search changes are included in the Knoba baseline migration
 `00000000000004_knoba` and require a database redeployment; editing an applied
-migration does not rerun it.
+migration does not rerun it. **There is no in-place upgrade migration.**
+Redeploying an existing database does not automatically preserve its documents,
+extracted text, chunks, or embeddings. Back up existing data and plan and test
+its migration separately before redeploying.
 
-The first version has four tabs:
+Knoba has three tabs:
 
 **Knoba**
 
@@ -37,15 +40,11 @@ Ask & discover
 
 Sources
 
-Manage content
+Manage content, collections and access
 
-Reindexing
+Settings
 
-Select a model and rebuild the index
-
-Models
-
-Install embedding models
+Manage models and rebuild the index
 
 ## **1. Chat —&#x20;**`knowledge-chat`
 
@@ -56,12 +55,12 @@ Install embedding models
 | C3    | Show source references, with links to original documents         | MVP      |
 | C4    | Generate grounded answers using a configured local LLM           | MVP\*    |
 | C5    | Maintain conversation history and follow-up context              | Later    |
-| C6    | Combine keyword and semantic search (hybrid retrieval)           | Later    |
+| C6    | Combine keyword and semantic search (hybrid retrieval)           | MVP      |
 | C7    | Search images and other multimodal content                       | Later    |
 
 _Important: local ONNX embedding and retrieval are already proven, but local LLM answer generation inside Oracle still needs validation. Until then, chat can return ranked passages with citations._
 
-## **2. Sources —&#x20;**`knowledge-sources`
+## **2. Sources —&#x20;**`knowledge-admin`
 
 | Story | Feature                                                          | Priority |
 | ----- | ---------------------------------------------------------------- | -------- |
@@ -72,12 +71,12 @@ _Important: local ONNX embedding and retrieval are already proven, but local LLM
 | S5    | Automatically queue indexing after upload                        | MVP      |
 | S6    | View extraction/indexing failures and retry individual documents | MVP      |
 | S7    | Preview extracted text                                           | MVP      |
-| S8    | Organize documents using folders, collections or tags            | Later    |
+| S8    | Organize documents into collections                              | MVP      |
 | S9    | Support image upload and visual semantic search                  | Later    |
 
 I'd distinguish **file storage** from **knowledge indexing**: a document may be uploaded successfully even when its indexing is pending or has failed.
 
-## **3. Models and Reindexing —&#x20;**`knowledge-settings`
+## **3. Models and Reindexing —&#x20;**`knowledge-admin`
 
 | Story | Feature                                               | Priority |
 | ----- | ----------------------------------------------------- | -------- |
@@ -99,13 +98,62 @@ Your three roles are a good starting point.
 
 | Role                 | Access                                                            |
 | -------------------- | ----------------------------------------------------------------- |
-| `knowledge-chat`     | Chat tab, search, view permitted source references                |
-| `knowledge-sources`  | Sources tab, upload, download, delete, retry indexing             |
-| `knowledge-settings` | Models and Reindexing tabs, manage models and initiate reindexing |
+| `knowledge-chat`     | Chat tab and search collections granted to this role              |
+| `knowledge-read-all` | Chat tab and search across all knowledge                          |
+| `knowledge-admin`    | Chat, Sources, models and reindexing                              |
+| `admin`              | All Knoba functionality                                         |
 
-Each tab should appear only when the user has its corresponding role. **Backend endpoints must enforce the same permissions**, independently of the UI.
+The existing `knowledge-sources` and `knowledge-settings` roles no longer grant
+Knoba access on their own. Assign `knowledge-admin` to users who manage either
+sources or models. Each tab appears only for authorized roles, and the backend
+enforces the same boundary.
 
-One important detail: a user with `knowledge-chat` but not `knowledge-sources` should still be able to read cited passages, without automatically gaining access to download or manage the original files.
+Users with only `knowledge-chat` or `knowledge-read-all` can read cited passages
+but cannot preview extracted documents, download originals or manage sources.
+Collection access is explicitly granted to application roles in Sources.
+Users need `knowledge-chat` (or a broader Knoba role) for the Chat tab and an
+active role grant for each collection they search. `knowledge-read-all`,
+`knowledge-admin`, and `admin` can search all active collections. The General
+collection grants read access to `knowledge-chat` for compatibility.
+Collection ownership is metadata, not an implicit access grant. Only
+`knowledge-admin` and `admin` can manage collections, sources, and models.
+Each document has one or more collection labels. Uploads default to General,
+but General can be removed after another collection is assigned. A user can
+search a document when any of its active collections is readable; leaving it
+in General therefore also grants access to roles that can read General.
+Search returns each passage once even when several labels match and identifies
+one readable collection. Deleting a non-empty collection is rejected, and
+adding or removing labels does not recreate chunks or embeddings. General
+cannot be deleted or deactivated.
+
+### Retrieval and Oracle Text
+
+`KNOBA_SEARCH_MODE` selects `SEMANTIC` (the default), `KEYWORD`, or `HYBRID`.
+`KNOBA_VECTOR_CANDIDATE_LIMIT` and `KNOBA_TEXT_CANDIDATE_LIMIT` default to 100
+and accept integers from 1 to 1000. `KNOBA_RRF_K` defaults to 60 and accepts
+integers from 1 to 10000. Hybrid retrieval combines independent candidate ranks
+using reciprocal rank fusion, not raw vector distances and text scores.
+Distance thresholds apply only to vector candidates. Search returns passages,
+not generated answers.
+
+The migration creates a multilingual Oracle Text `CONTEXT` index using
+`WORLD_LEXER`. `KNOBA_TEXT_SYNC_JOB` synchronizes committed changes once a
+minute, so newly indexed, updated, or deleted content is not necessarily
+reflected immediately in keyword search. The database installation must provide
+Oracle Text and the schema must have the privileges needed to create its text
+index and execute `CTXSYS.CTX_DDL` directly from its definer-rights package.
+The baseline grants this privilege before installing Knoba; migration
+`00000000000005_knoba_text_grant` also grants it on existing deployments.
+The migration account must be allowed to grant it. After the grant, Oracle
+revalidates an invalid Knoba package body on its next invocation. Validate the
+package and job execution in the target database. Questions are
+tokenized into literal terms, not interpreted as user-supplied Oracle Text
+syntax; keyword queries exceeding 32 terms or 3900 bytes are rejected.
+
+Oracle execution, search quality, access-control behavior, index maintenance
+overhead, latency and storage measurements still require validation on a
+representative database. Keep semantic as the default until comparative
+evaluation demonstrates an improvement from hybrid search.
 
 ## **5. Reusable capabilities vs Knoba-specific functionality**
 
@@ -356,8 +404,11 @@ Also at the end some Sandbox capability page would be nice.
 `benchmarks/knoba/dataset.json` is a synthetic English/Latvian corpus with
 known relevant sources and unanswerable questions. Run the benchmark against
 an **empty, isolated** deployment; it uploads documents and does not delete
-them. Use an account with the Knoba chat, sources and settings roles. The URL
+them. Use an account with the `knowledge-admin` or `admin` role. The URL
 must be the API base ending before `knoba/`; use HTTPS except on localhost.
+The v2 dataset adds exact identifiers, an error code, an abbreviation and a
+certificate-recovery paraphrase. Reports from different dataset versions are
+not comparable; rerun both configurations with the same dataset.
 
 Set `KNOBA_BENCH_URL` and `KNOBA_BENCH_TOKEN` in the environment, then run
 `node benchmarks/knoba/run.mjs native.json`. Configure a retrieval limit of

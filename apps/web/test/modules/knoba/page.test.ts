@@ -5,6 +5,9 @@ import { createI18n } from 'vue-i18n'
 import type { OvTableFetchRequest } from '@/components/api'
 import type { HttpClient } from '@/capabilities/http'
 import Knoba from '@/modules/knoba/pages/index.vue'
+import ModelsTab from '@/modules/knoba/components/ModelsTab.vue'
+import SourcesTab from '@/modules/knoba/components/SourcesTab.vue'
+import CollectionsSection from '@/modules/knoba/components/CollectionsSection.vue'
 import en from '@/modules/knoba/i18n/en.json'
 import de from '@/modules/knoba/i18n/de.json'
 import fr from '@/modules/knoba/i18n/fr.json'
@@ -35,7 +38,10 @@ const table = defineComponent({
   name: 'VOvTable',
   props: ['options'],
   emits: ['fetch', 'action'],
-  template: '<div>{{ options.search ? $t(options.search.placeholder) : "" }}</div>',
+  template: `<div>{{ options.search ? $t(options.search.placeholder) : "" }}
+    <span v-for="action in (options.actions || [])" :key="action.name">{{ $t(action.title || action.name) }}</span>
+    <span v-for="action in (options.columns.find((column) => column.name === 'actions')?.actions || [])"
+      :key="action.name">{{ $t(action.title || action.name) }}</span></div>`,
 })
 const tabs = defineComponent({
   emits: ['update:modelValue'],
@@ -70,11 +76,14 @@ async function setup(tab: 'sources' | 'models', locale: 'en' | 'de' | 'fr' = 'en
         VCardText: container,
         VCardTitle: container,
         VCardSubtitle: container,
+        VCardActions: container,
         VAlert: container,
         VTextarea: true,
-        VBtn: true,
+        VBtn: container,
         VFileInput: true,
+        VFileUpload: true,
         VTextField: true,
+        VSwitch: true,
       },
     },
   })
@@ -91,7 +100,22 @@ describe('Knoba tables', () => {
     ['de', 'Dokumente suchen'],
     ['fr', 'Rechercher des documents'],
   ] as const)('renders the search placeholder in %s', async (locale, expected) => {
-    expect((await setup('sources', locale)).findComponent(table).text()).toBe(expected)
+    expect((await setup('sources', locale)).findComponent(table).text()).toContain(expected)
+  })
+
+  it.each([
+    ['en', 'Manage collections', 'Document collections'],
+    ['de', 'Sammlungen verwalten', 'Dokumentsammlungen'],
+    ['fr', 'Gérer les collections', 'Collections du document'],
+  ] as const)('renders source collection actions in %s', async (locale, manage, memberships) => {
+    const wrapper = await setup('sources', locale)
+    expect(wrapper.text()).toContain(manage)
+    expect(wrapper.getComponent(SourcesTab).getComponent(table).text()).toContain(memberships)
+  })
+
+  it('does not place collections in the models tab', async () => {
+    const wrapper = await setup('models')
+    expect(wrapper.findComponent(CollectionsSection).exists()).toBe(false)
   })
 
   it.each([
@@ -105,7 +129,9 @@ describe('Knoba tables', () => {
       get.mockResolvedValueOnce({ data: page, error: null, status: 200, headers: null })
       const signal = new AbortController().signal
       const complete = vi.fn<OvTableFetchRequest['complete']>()
-      wrapper.findComponent(table).vm.$emit('fetch', {
+      const tabComponent =
+        tab === 'models' ? wrapper.getComponent(ModelsTab) : wrapper.getComponent(SourcesTab)
+      tabComponent.getComponent(table).vm.$emit('fetch', {
         cursor: 'opaque-input-token',
         limit: 5,
         search: 'needle',

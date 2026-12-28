@@ -25,6 +25,29 @@ describe('odbQuery', () => {
     expect(query.compile().sql).toBe(query.toSQL())
   })
 
+  it('joins independently filtered subqueries with schema and bind propagation', () => {
+    const source = odbTable('docs', (t) => ({ id: t.guid().primaryKey(), status: t.string() }))
+    const left = odbTable('left_rank', (t) => ({ id: t.guid().notNull() })).as('l')
+    const right = odbTable('right_rank', (t) => ({ id: t.guid().notNull() })).as('r')
+    const leftQuery = odbQuery()
+      .selectFrom(source)
+      .select(source.id)
+      .where(source.status, '=', 'READY')
+    const rightQuery = odbQuery()
+      .selectFrom(source)
+      .select(source.id)
+      .where(source.status, '=', 'DONE')
+    const query = odbQuery()
+      .selectFromSubquery(left, leftQuery)
+      .fullJoinSubquery(right, rightQuery, cond.eq(left.id, right.id))
+      .select([left.id, right.id])
+      .resolveSchema('APP')
+    expect(query.compile()).toEqual({
+      sql: 'SELECT l.id, r.id FROM (SELECT id FROM APP.docs WHERE status = :w0) l FULL OUTER JOIN (SELECT id FROM APP.docs WHERE status = :w1) r ON l.id = r.id',
+      bindings: { w0: 'READY', w1: 'DONE' },
+    })
+  })
+
   it('renders aliased updates with correlated existence checks and preserves update bindings', () => {
     const documents = odbTable('documents', (t) => ({
       id: t.guid().primaryKey(),

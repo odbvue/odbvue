@@ -4,6 +4,13 @@
   </v-alert>
   <v-card>
     <v-card-text>
+      <CollectionPicker
+        v-model="collection"
+        class="mb-3"
+        :label="t('knoba.collection')"
+        :disabled="searching"
+        allow-all
+      />
       <v-textarea
         v-model="question"
         :label="t('knoba.question')"
@@ -21,7 +28,9 @@
   </v-alert>
   <v-card v-for="result in results" :key="result.id" class="mt-3">
     <v-card-title>{{ result.fileName }}</v-card-title>
-    <v-card-subtitle>{{ t('knoba.chunk', { index: result.chunkIndex + 1 }) }}</v-card-subtitle>
+    <v-card-subtitle>
+      {{ result.collectionName }} - {{ t('knoba.chunk', { index: result.chunkIndex + 1 }) }}
+    </v-card-subtitle>
     <v-card-text>{{ result.content }}</v-card-text>
     <v-card-actions v-if="canPreview">
       <v-btn
@@ -48,6 +57,7 @@ import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
+import CollectionPicker from './CollectionPicker.vue'
 
 const props = defineProps<{ status?: components['schemas']['KnobaReadStatusResponse'] }>()
 const emit = defineEmits<{ refreshStatus: [] }>()
@@ -56,6 +66,7 @@ const auth = useAuth()
 const http = useHttp()
 const ui = useUi()
 const question = ref('')
+const collection = ref<{ id: string; collectionName: string }>()
 const searching = ref(false)
 const searched = ref(false)
 const results = ref<components['schemas']['KnobaChatSearchItemsItem'][]>([])
@@ -64,7 +75,7 @@ const previewText = ref('')
 const previewing = ref<string>()
 let previewRequest = 0
 const canPreview = computed(
-  () => auth.authenticated.value && (auth.hasRole('knowledge-sources') || auth.hasRole('admin')),
+  () => auth.authenticated.value && (auth.hasRole('knowledge-admin') || auth.hasRole('admin')),
 )
 const chatWarning = computed(() =>
   !props.status
@@ -108,7 +119,7 @@ async function search() {
   await ui.action('knoba.chat', async () => {
     const response = await http.post<components['schemas']['KnobaChatSearchResponse']>(
       '/knoba/chat/search',
-      { question: question.value },
+      { question: question.value, collectionId: collection.value?.id },
     )
     if (response.error || !response.data) throw response.error ?? new Error('knoba.searchError')
     results.value = response.data.items

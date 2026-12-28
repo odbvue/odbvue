@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, unlink } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +80,8 @@ test('benchmark uploads, waits, searches and records a report', async () => {
       },
     )
     const report = JSON.parse(await readFile(reportPath, 'utf8'))
-    assert.equal(report.generatedChunks, 10)
+    assert.equal(report.dataset, 'knoba-synthetic-v2')
+    assert.equal(report.generatedChunks, dataset.documents.length)
     assert.equal(report.recallAtK, 1)
     assert.equal(report.noAnswerResultFrequency, 0)
     assert.equal(report.results.length, dataset.questions.length)
@@ -91,6 +92,29 @@ test('benchmark uploads, waits, searches and records a report', async () => {
     await unlink(reportPath).catch((error) => {
       if (error.code !== 'ENOENT') throw error
     })
+  }
+})
+
+test('comparison rejects reports from different datasets', async () => {
+  const paths = ['v1', 'v2'].map((version) =>
+    join(tmpdir(), `knoba-evaluation-${version}-${randomUUID()}.json`),
+  )
+  try {
+    await Promise.all(
+      paths.map((path, index) =>
+        writeFile(path, JSON.stringify({ dataset: `knoba-synthetic-v${index + 1}` })),
+      ),
+    )
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL('./run.mjs', import.meta.url)),
+        '--compare',
+        ...paths,
+      ]),
+      /different or unspecified datasets/,
+    )
+  } finally {
+    await Promise.all(paths.map((path) => unlink(path)))
   }
 })
 

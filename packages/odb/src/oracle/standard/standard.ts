@@ -34,6 +34,37 @@ export type JsonValueOptions = {
 
 /** Typed expressions for Oracle SQL built-in functions and pseudocolumns. */
 export const odbOracle = {
+  /** Use a typed single-column query as a scalar SQL expression. */
+  scalarSubquery<T extends PlsqlType>(type: T, query: { toSQL(): string }): PlsqlExpression<T> {
+    return new PlsqlExpression(type, `(${query.toSQL()})`)
+  },
+
+  /** Concatenate ordered values, truncating rather than failing when the SQL result is too long. */
+  listAgg(value: PlsqlRenderable, separator: PlsqlRenderable): PlsqlExpression<'VARCHAR2'> {
+    const expression = renderPlsql(value)
+    return new PlsqlExpression(
+      'VARCHAR2',
+      `LISTAGG(${expression}, ${renderPlsql(separator)} ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY ${expression})`,
+    )
+  },
+
+  rowNumberOrdered(
+    order: readonly { expression: PlsqlRenderable; direction?: 'asc' | 'desc' }[],
+    partition?: PlsqlRenderable,
+  ): PlsqlExpression<'NUMBER'> {
+    if (
+      !order.length ||
+      order.some((item) => item.direction && !['asc', 'desc'].includes(item.direction))
+    ) {
+      throw new Error('rowNumberOrdered requires valid ordering')
+    }
+    const partitionSql = partition ? `PARTITION BY ${renderPlsql(partition)} ` : ''
+    return new PlsqlExpression(
+      'NUMBER',
+      `ROW_NUMBER() OVER (${partitionSql}ORDER BY ${order.map((item) => `${renderPlsql(item.expression)} ${(item.direction ?? 'asc').toUpperCase()}`).join(', ')})`,
+    )
+  },
+
   rowNumber(
     partition: PlsqlRenderable,
     order: readonly PlsqlRenderable[],

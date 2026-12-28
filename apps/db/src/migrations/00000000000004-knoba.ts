@@ -5,6 +5,10 @@ import {
   odbAIModels,
   aiModelCatalog,
   aiModels,
+  authRoles,
+  authRolePermissions,
+  authUserRoles,
+  authUsers,
   odbAuth,
   odbDbmsLock,
   odbDbmsLob,
@@ -17,6 +21,7 @@ import {
   odbJson,
   odbLiteral,
   odbOracle,
+  odbOracleText,
   odbPackage,
   odbQuery,
   resultField,
@@ -31,8 +36,24 @@ import {
   settingsStore,
   validateModelInstallRequest,
   type Package,
+  type PlsqlRenderable,
 } from '@odbvue/odb'
 import { knbCatalogSetup, knbModelCatalog, knbVocabularyStage } from '../knoba-model-catalog.js'
+
+const generalCollectionId = '00000000000000000000000000000000'
+const collectionPermissionPrefix = 'knoba.collection.read.'
+
+const knbCollections = odbTable('knb_collections', (table) => ({
+  id: table.guid().primaryKey(),
+  collectionName: table.string(200).notNull(),
+  description: table.string(2000),
+  ownerId: table.guid(),
+  active: table.boolean().notNull().default(true),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+  updatedAt: table.timestamp(),
+}))
+  .unique('knb_collections_uq_name', (columns) => [columns.collectionName])
+  .index('knb_collections_ix_active', (columns) => [columns.active, columns.id])
 
 const knbDocuments = odbTable('knb_documents', (table) => ({
   id: table.guid().primaryKey(),
@@ -59,6 +80,28 @@ const knbDocuments = odbTable('knb_documents', (table) => ({
   )
   .index('knb_documents_ix_owner', (columns) => [columns.ownerId, columns.createdAt, columns.id])
   .index('knb_documents_ix_status', (columns) => [columns.status, columns.updatedAt])
+
+const knbDocumentCollections = odbTable('knb_document_collections', (table) => ({
+  documentId: table.guid().notNull(),
+  collectionId: table.guid().notNull(),
+}))
+  .unique('knb_doc_collections_uq', (columns) => [columns.documentId, columns.collectionId])
+  .index('knb_doc_collections_ix_collection', (columns) => [
+    columns.collectionId,
+    columns.documentId,
+  ])
+  .foreignKey(
+    'knb_doc_collections_fk_document',
+    (columns) => [columns.documentId],
+    knbDocuments,
+    (columns) => [columns.id],
+  )
+  .foreignKey(
+    'knb_doc_collections_fk_collection',
+    (columns) => [columns.collectionId],
+    knbCollections,
+    (columns) => [columns.id],
+  )
 
 const knbChunks = odbTable('knb_chunks', (table) => ({
   id: table.guid().primaryKey(),
@@ -166,6 +209,65 @@ GRANT CREATE TABLE TO ${schema};`
   toSQLDown() {
     return ''
   },
+}
+
+function collectionAccess(actor: PlsqlRenderable, collectionId: PlsqlRenderable) {
+  const grants = authUserRoles.as('collection_grants')
+  const users = authUsers.as('collection_users')
+  const permissions = authRolePermissions.as('collection_permissions')
+  const active = [
+    cond.eq(grants.userId, actor),
+    cond.eq(users.enabled, true),
+    cond.lte(grants.validFrom, odbOracle.utcNow()),
+    cond.or([cond.isNull(grants.validTo), cond.gt(grants.validTo, odbOracle.utcNow())]),
+  ]
+  const global = odbQuery()
+    .selectFrom(grants)
+    .join(users, cond.eq(users.id, grants.userId))
+    .select(grants.role)
+    .where(cond.and(active))
+    .where(
+      cond.or([
+        cond.eq(grants.role, 'admin'),
+        cond.eq(grants.role, 'knowledge-admin'),
+        cond.eq(grants.role, 'knowledge-read-all'),
+      ]),
+    )
+  const specific = odbQuery()
+    .selectFrom(grants)
+    .join(users, cond.eq(users.id, grants.userId))
+    .join(permissions, cond.eq(permissions.role, grants.role))
+    .select(grants.role)
+    .where(cond.and(active))
+    .where(
+      cond.eq(
+        permissions.permission,
+        plsqlExpr.concat(odbLiteral(collectionPermissionPrefix), collectionId),
+      ),
+    )
+  return cond.or([cond.exists(global), cond.exists(specific)])
+}
+
+function readableDocumentCollections(
+  documentId: PlsqlRenderable,
+  actor: PlsqlRenderable,
+  collectionId?: { toSQL(): string },
+  first = false,
+) {
+  const membership = knbDocumentCollections.as('read_membership')
+  const collection = knbCollections.as('read_collection')
+  let query = odbQuery()
+    .selectFrom(membership)
+    .join(collection, cond.eq(collection.id, membership.collectionId))
+    .select(collection.id)
+    .where(cond.eq(membership.documentId, documentId))
+    .where(cond.eq(collection.active, true))
+    .where(collectionAccess(actor, collection.id))
+  if (collectionId) {
+    query = query.where(cond.or([cond.isNull(collectionId), cond.eq(collection.id, collectionId)]))
+  }
+  if (first) query = query.orderBy(collection.id).limit(1)
+  return query
 }
 
 export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba', (pkg) => {
@@ -1993,9 +2095,354 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     )
   })
 
+  pkg.proc('sync_text_index', {}, ({ body }) => {
+    body.call(odbOracleText.syncIndex(odbLiteral(`${odbEnv.schemaUsername}.KNB_CHUNKS_TEXT_IDX`)))
+  })
+
+  const listCollections = pkg.proc(
+    'list_collections',
+    {
+      in: {
+        actorId: odbType.guid(),
+        after: odbType.json(),
+        limit: odbType.integer(),
+        search: odbType.string(200),
+        activeOnly: odbType.integer(),
+      },
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { actorId, after, limit, search, activeOnly, items }, body }) => {
+      const outerCollection = knbCollections.as('knb_collections')
+      const { adminFlag } = body.variables({ adminFlag: odbType.integer() })
+      body.set(adminFlag, 0)
+      body.ifThen(
+        cond.or([
+          cond.eq(odbAuth.role.has(actorId, odbLiteral('admin')), true),
+          cond.eq(odbAuth.role.has(actorId, odbLiteral('knowledge-admin')), true),
+        ]),
+        (admin) => admin.set(adminFlag, 1),
+      )
+      const term = odbOracle.lower(odbOracle.trim(search))
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select([
+            knbCollections.id,
+            knbCollections.collectionName,
+            knbCollections.description,
+            knbCollections.ownerId,
+            knbCollections.active,
+            knbCollections.createdAt,
+            knbCollections.updatedAt,
+          ])
+          .where(collectionAccess(actorId, outerCollection.id))
+          .where(cond.or([cond.eq(knbCollections.active, true), cond.eq(adminFlag, 1)]))
+          .where(
+            cond.or([
+              cond.isNull(activeOnly),
+              cond.eq(activeOnly, 0),
+              cond.eq(knbCollections.active, true),
+            ]),
+          )
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(knbCollections.collectionName), term), 0),
+            ]),
+          )
+          .orderBy(knbCollections.id)
+          .paginate({ cursor: after, limit }),
+      )
+    },
+  )
+  defineService(listCollections, {
+    auth: {
+      match: 'any',
+      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
+    },
+    method: 'GET',
+    path: '/collections',
+    module: 'knoba',
+    basePath: '/knoba',
+    context: { userId: listCollections.parameters.actorId },
+    query: {
+      cursor: listCollections.parameters.after,
+      limit: listCollections.parameters.limit,
+      search: listCollections.parameters.search,
+      activeOnly: listCollections.parameters.activeOnly,
+    },
+    response: { items: listCollections.parameters.items },
+  })
+
+  const createCollection = pkg.proc(
+    'create_collection',
+    {
+      in: { actorId: odbType.guid(), name: odbType.string(200), description: odbType.string(2000) },
+      out: { id: odbType.guid() },
+    },
+    ({ params: { actorId, name, description, id }, body }) => {
+      body.ifThen(cond.isNull(odbOracle.trim(name)), (invalid) =>
+        invalid.invalid('KNOBA_COLLECTION_NAME_REQUIRED'),
+      )
+      body.set(id, odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())))
+      body.insertInto(knbCollections, {
+        id,
+        collectionName: odbOracle.trim(name),
+        description,
+        ownerId: actorId,
+        active: true,
+      })
+      body.when('DUP_VAL_ON_INDEX', (duplicate) =>
+        duplicate.invalid('KNOBA_COLLECTION_NAME_EXISTS'),
+      )
+    },
+  )
+  defineService(createCollection, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'POST',
+    path: '/collections',
+    module: 'knoba',
+    basePath: '/knoba',
+    context: { userId: createCollection.parameters.actorId },
+    body: {
+      name: createCollection.parameters.name,
+      description: createCollection.parameters.description,
+    },
+    response: { id: createCollection.parameters.id },
+  })
+
+  const updateCollection = pkg.proc(
+    'update_collection',
+    {
+      in: {
+        id: odbType.guid(),
+        name: odbType.string(200),
+        description: odbType.string(2000),
+        active: odbType.boolean(),
+      },
+    },
+    ({ params: { id, name, description, active }, body }) => {
+      const { found, activeFlag } = body.variables({
+        found: odbType.guid(),
+        activeFlag: odbType.integer(),
+      })
+      body.ifThen(cond.or([cond.isNull(odbOracle.trim(name)), cond.isNull(active)]), (invalid) =>
+        invalid.invalid('KNOBA_COLLECTION_INVALID'),
+      )
+      body.ifThen(cond.and([cond.eq(id, generalCollectionId), cond.eq(active, false)]), (invalid) =>
+        invalid.invalid('KNOBA_GENERAL_REQUIRED'),
+      )
+      body.set(activeFlag, 0)
+      body.ifThen(cond.eq(active, true), (enabled) => enabled.set(activeFlag, 1))
+      body.query(
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select(knbCollections.id)
+          .into(found)
+          .where(cond.eq(knbCollections.id, id))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .updateTable(knbCollections)
+          .set({
+            collectionName: odbOracle.trim(name),
+            description,
+            active: activeFlag,
+            updatedAt: odbOracle.utcNow(),
+          })
+          .where(cond.eq(knbCollections.id, id)),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
+      body.when('DUP_VAL_ON_INDEX', (duplicate) =>
+        duplicate.invalid('KNOBA_COLLECTION_NAME_EXISTS'),
+      )
+    },
+  )
+  defineService(updateCollection, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'PUT',
+    path: '/collections/:id',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: updateCollection.parameters.id },
+    body: {
+      name: updateCollection.parameters.name,
+      description: updateCollection.parameters.description,
+      active: updateCollection.parameters.active,
+    },
+    responseStatus: 204,
+  })
+
+  const deleteCollection = pkg.proc(
+    'delete_collection',
+    { in: { id: odbType.guid() } },
+    ({ params: { id }, body }) => {
+      const { found, count } = body.variables({ found: odbType.guid(), count: odbType.integer() })
+      body.ifThen(cond.eq(id, generalCollectionId), (invalid) =>
+        invalid.invalid('KNOBA_GENERAL_REQUIRED'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select(knbCollections.id)
+          .into(found)
+          .where(cond.eq(knbCollections.id, id))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(knbDocumentCollections)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(knbDocumentCollections.collectionId, id)),
+      )
+      body.ifThen(cond.gt(count, 0), (invalid) => invalid.invalid('KNOBA_COLLECTION_NOT_EMPTY'))
+      body.query(
+        odbQuery()
+          .deleteFrom(authRolePermissions)
+          .where(
+            cond.eq(
+              authRolePermissions.permission,
+              plsqlExpr.concat(odbLiteral(collectionPermissionPrefix), id),
+            ),
+          ),
+      )
+      body.query(odbQuery().deleteFrom(knbCollections).where(cond.eq(knbCollections.id, id)))
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
+    },
+  )
+  defineService(deleteCollection, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'DELETE',
+    path: '/collections/:id',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: deleteCollection.parameters.id },
+    responseStatus: 204,
+  })
+
+  const listCollectionRoles = pkg.proc(
+    'list_collection_roles',
+    {
+      in: {
+        id: odbType.guid(),
+        after: odbType.json(),
+        limit: odbType.integer(),
+        search: odbType.string(200),
+      },
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { id, after, limit, search, items }, body }) => {
+      const { found } = body.variables({ found: odbType.guid() })
+      body.query(
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select(knbCollections.id)
+          .into(found)
+          .where(cond.eq(knbCollections.id, id)),
+      )
+      const permissions = authRolePermissions.as('collection_role_permissions')
+      const outerRole = authRoles.as('odb_auth_roles')
+      const matching = odbQuery()
+        .selectFrom(permissions)
+        .select(permissions.role)
+        .where(cond.eq(permissions.role, outerRole.role))
+        .where(
+          cond.eq(
+            permissions.permission,
+            plsqlExpr.concat(odbLiteral(collectionPermissionPrefix), id),
+          ),
+        )
+      const term = odbOracle.lower(odbOracle.trim(search))
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(authRoles)
+          .select([authRoles.role, authRoles.description])
+          .selectAs(
+            odbOracle.caseWhen(cond.exists(matching), odbLiteral(1), odbLiteral(0), 'NUMBER'),
+            resultField('assigned', 'number', { nullable: false }),
+          )
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(authRoles.role), term), 0),
+            ]),
+          )
+          .orderBy(authRoles.role)
+          .paginate({ cursor: after, limit }),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
+    },
+  )
+  defineService(listCollectionRoles, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'GET',
+    path: '/collections/:id/roles',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: listCollectionRoles.parameters.id },
+    query: {
+      cursor: listCollectionRoles.parameters.after,
+      limit: listCollectionRoles.parameters.limit,
+      search: listCollectionRoles.parameters.search,
+    },
+    response: { items: listCollectionRoles.parameters.items },
+  })
+
+  const setCollectionRole = pkg.proc(
+    'set_collection_role',
+    { in: { id: odbType.guid(), role: authRoles.role, assigned: odbType.boolean() } },
+    ({ params: { id, role, assigned }, body }) => {
+      const { found, count } = body.variables({ found: odbType.guid(), count: odbType.integer() })
+      body.ifThen(cond.or([cond.isNull(odbOracle.trim(role)), cond.isNull(assigned)]), (invalid) =>
+        invalid.invalid('KNOBA_COLLECTION_ROLE_INVALID'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select(knbCollections.id)
+          .into(found)
+          .where(cond.eq(knbCollections.id, id))
+          .forUpdate(),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(authRoles)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(authRoles.role, role)),
+      )
+      body.ifThen(cond.eq(count, 0), (missing) => missing.notFound('KNOBA_ROLE_NOT_FOUND'))
+      const permission = plsqlExpr.concat(odbLiteral(collectionPermissionPrefix), id)
+      body.ifThen(
+        cond.eq(assigned, true),
+        (grant) => grant.call(odbAuth.permission.grant(role, permission)),
+        (revoke) => revoke.call(odbAuth.permission.revoke(role, permission)),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
+    },
+  )
+  defineService(setCollectionRole, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'PUT',
+    path: '/collections/:id/roles',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: setCollectionRole.parameters.id },
+    body: {
+      role: setCollectionRole.parameters.role,
+      assigned: setCollectionRole.parameters.assigned,
+    },
+    responseStatus: 204,
+  })
+
   const status = pkg.proc(
     'read_status',
     {
+      in: { actorId: odbType.guid() },
       out: {
         readyCount: odbType.integer(),
         queuedCount: odbType.integer(),
@@ -2006,12 +2453,21 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       },
     },
     ({ params, body }) => {
-      const { model, objectId, passagePrefix, queryPrefix } = body.variables({
+      const { model, objectId, passagePrefix, queryPrefix, adminFlag } = body.variables({
         model: odbType.string(128),
         objectId: odbType.number(),
         passagePrefix: odbType.string(64),
         queryPrefix: odbType.string(64),
+        adminFlag: odbType.integer(),
       })
+      body.set(adminFlag, 0)
+      body.ifThen(
+        cond.or([
+          cond.eq(odbAuth.role.has(params.actorId, odbLiteral('admin')), true),
+          cond.eq(odbAuth.role.has(params.actorId, odbLiteral('knowledge-admin')), true),
+        ]),
+        (admin) => admin.set(adminFlag, 1),
+      )
       body.query(
         odbQuery()
           .selectFrom(settingsStore)
@@ -2077,28 +2533,47 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
             params.failedCount,
             params.unindexedCount,
           )
-          .where(cond.ne(documents.status, 'DELETED')),
+          .where(cond.ne(documents.status, 'DELETED'))
+          .where(
+            cond.or([
+              cond.eq(adminFlag, 1),
+              cond.exists(readableDocumentCollections(documents.id, params.actorId)),
+            ]),
+          ),
       )
-      body.query(
-        odbQuery()
-          .selectFrom(knbJobs)
-          .select(odbOracle.count())
-          .into(params.reindexing)
-          .where(cond.eq(knbJobs.jobType, 'REINDEX'))
-          .where(cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')])),
+      body.set(params.reindexing, 0)
+      body.ifThen(cond.eq(adminFlag, 1), (admin) =>
+        admin.query(
+          odbQuery()
+            .selectFrom(knbJobs)
+            .select(odbOracle.count())
+            .into(params.reindexing)
+            .where(cond.eq(knbJobs.jobType, 'REINDEX'))
+            .where(
+              cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')]),
+            ),
+        ),
       )
     },
   )
   defineService(status, {
     auth: {
       match: 'any',
-      roles: ['knowledge-chat', 'knowledge-sources', 'knowledge-settings', 'admin'],
+      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     },
     method: 'GET',
     path: '/status',
     module: 'knoba',
     basePath: '/knoba',
-    response: status.parameters,
+    context: { userId: status.parameters.actorId },
+    response: {
+      readyCount: status.parameters.readyCount,
+      queuedCount: status.parameters.queuedCount,
+      indexingCount: status.parameters.indexingCount,
+      failedCount: status.parameters.failedCount,
+      unindexedCount: status.parameters.unindexedCount,
+      reindexing: status.parameters.reindexing,
+    },
   })
 
   const listDocuments = pkg.proc(
@@ -2108,10 +2583,14 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         after: odbType.json(),
         limit: odbType.integer(),
         search: odbType.string(255),
+        collectionId: odbType.guid(),
       },
       out: { items: odbType.resultset() },
     },
-    ({ params: { after, limit, search, items }, body }) => {
+    ({ params: { after, limit, search, collectionId, items }, body }) => {
+      const documentCollection = knbCollections.as('document_collection')
+      const membership = knbDocumentCollections.as('document_membership')
+      const outerDocument = knbDocuments.as('knb_documents')
       const { model, objectId, passagePrefix, queryPrefix } = body.variables({
         model: odbType.string(128),
         objectId: odbType.number(),
@@ -2152,6 +2631,17 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           knbDocuments.updatedAt,
         ])
         .selectAs(
+          odbOracle.scalarSubquery(
+            'VARCHAR2',
+            odbQuery()
+              .selectFrom(documentCollection)
+              .join(membership, cond.eq(membership.collectionId, documentCollection.id))
+              .select(odbOracle.listAgg(documentCollection.collectionName, odbLiteral(', ')))
+              .where(cond.eq(membership.documentId, outerDocument.id)),
+          ),
+          resultField('collectionNames', 'string', { nullable: true }),
+        )
+        .selectAs(
           odbOracle.caseWhen(
             cond.and([
               cond.eq(knbDocuments.status, 'READY'),
@@ -2175,6 +2665,18 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           resultField('searchStatus', 'string', { nullable: false }),
         )
         .where(cond.ne(knbDocuments.status, 'DELETED'))
+        .where(
+          cond.or([
+            cond.isNull(collectionId),
+            cond.exists(
+              odbQuery()
+                .selectFrom(membership)
+                .select(membership.documentId)
+                .where(cond.eq(membership.documentId, outerDocument.id))
+                .where(cond.eq(membership.collectionId, collectionId)),
+            ),
+          ]),
+        )
         .orderBy(knbDocuments.createdAt, 'desc')
         .orderBy(knbDocuments.id, 'desc')
       query = query.where(
@@ -2184,7 +2686,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(listDocuments, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/documents',
     module: 'knoba',
@@ -2193,6 +2695,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       cursor: listDocuments.parameters.after,
       limit: listDocuments.parameters.limit,
       search: listDocuments.parameters.search,
+      collectionId: listDocuments.parameters.collectionId,
     },
     response: { items: listDocuments.parameters.items },
   })
@@ -2206,14 +2709,33 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         mimeType: odbType.string(200),
         fileSize: odbType.number(),
         content: odbType.blob(),
+        collectionId: odbType.guid(),
       },
       out: { id: odbType.guid() },
     },
-    ({ params: { ownerId, fileName, mimeType, fileSize, content, id }, body }) => {
-      const { maxFileSizeMb, storageId, jobId } = body.variables({
+    ({ params: { ownerId, fileName, mimeType, fileSize, content, collectionId, id }, body }) => {
+      const { maxFileSizeMb, storageId, jobId, targetCollection } = body.variables({
         maxFileSizeMb: odbType.number(),
         storageId: odbType.guid(),
         jobId: odbType.guid(),
+        targetCollection: odbType.guid(),
+      })
+      body.block((find) => {
+        find.query(
+          odbQuery()
+            .selectFrom(knbCollections)
+            .select(knbCollections.id)
+            .into(targetCollection)
+            .where(
+              cond.eq(
+                knbCollections.id,
+                odbOracle.nvl(collectionId, odbLiteral(generalCollectionId)),
+              ),
+            )
+            .where(cond.eq(knbCollections.active, true))
+            .forUpdate(),
+        )
+        find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
       })
       body.ifThen(
         cond.or([
@@ -2266,6 +2788,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         fileSize,
         status: 'QUEUED',
       })
+      body.insertInto(knbDocumentCollections, { documentId: id, collectionId: targetCollection })
       body.call(
         odbStorage.ref.add(
           ownerId,
@@ -2279,7 +2802,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(uploadDocument, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'POST',
     path: '/documents',
     module: 'knoba',
@@ -2289,11 +2812,162 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
       fileName: uploadDocument.parameters.fileName,
       mimeType: uploadDocument.parameters.mimeType,
       fileSize: uploadDocument.parameters.fileSize,
+      collectionId: uploadDocument.parameters.collectionId,
     },
     context: { userId: uploadDocument.parameters.ownerId },
     response: {
       id: uploadDocument.parameters.id,
     },
+  })
+
+  const listDocumentCollections = pkg.proc(
+    'list_document_collections',
+    {
+      in: {
+        id: odbType.guid(),
+        after: odbType.json(),
+        limit: odbType.integer(),
+        search: odbType.string(200),
+      },
+      out: { items: odbType.resultset() },
+    },
+    ({ params: { id, after, limit, search, items }, body }) => {
+      const { found } = body.variables({ found: odbType.guid() })
+      body.query(
+        odbQuery()
+          .selectFrom(knbDocuments)
+          .select(knbDocuments.id)
+          .into(found)
+          .where(cond.eq(knbDocuments.id, id))
+          .where(cond.ne(knbDocuments.status, 'DELETED')),
+      )
+      const membership = knbDocumentCollections.as('assigned_membership')
+      const collection = knbCollections.as('knb_collections')
+      const assigned = cond.exists(
+        odbQuery()
+          .selectFrom(membership)
+          .select(membership.documentId)
+          .where(cond.eq(membership.documentId, id))
+          .where(cond.eq(membership.collectionId, collection.id)),
+      )
+      const term = odbOracle.lower(odbOracle.trim(search))
+      body.openFor(
+        items,
+        odbQuery()
+          .selectFrom(knbCollections)
+          .select([knbCollections.id, knbCollections.collectionName, knbCollections.active])
+          .selectAs(
+            odbOracle.caseWhen(assigned, odbLiteral(1), odbLiteral(0), 'NUMBER'),
+            resultField('assigned', 'number', { nullable: false }),
+          )
+          .where(cond.or([cond.eq(knbCollections.active, true), assigned]))
+          .where(
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(knbCollections.collectionName), term), 0),
+            ]),
+          )
+          .orderBy(knbCollections.id)
+          .paginate({ cursor: after, limit }),
+      )
+      body.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_DOCUMENT_NOT_FOUND'))
+    },
+  )
+  defineService(listDocumentCollections, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'GET',
+    path: '/documents/:id/collections',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: listDocumentCollections.parameters.id },
+    query: {
+      cursor: listDocumentCollections.parameters.after,
+      limit: listDocumentCollections.parameters.limit,
+      search: listDocumentCollections.parameters.search,
+    },
+    response: { items: listDocumentCollections.parameters.items },
+  })
+
+  const setDocumentCollection = pkg.proc(
+    'set_document_collection',
+    { in: { id: odbType.guid(), collectionId: odbType.guid(), assigned: odbType.boolean() } },
+    ({ params: { id, collectionId, assigned }, body }) => {
+      const { found, active, present, count } = body.variables({
+        found: odbType.guid(),
+        active: odbType.integer(),
+        present: odbType.integer(),
+        count: odbType.integer(),
+      })
+      body.ifThen(cond.isNull(assigned), (invalid) => invalid.invalid('KNOBA_COLLECTION_INVALID'))
+      body.block((find) => {
+        find.query(
+          odbQuery()
+            .selectFrom(knbCollections)
+            .select([knbCollections.id, knbCollections.active])
+            .into(found, active)
+            .where(cond.eq(knbCollections.id, collectionId))
+            .forUpdate(),
+        )
+        find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_COLLECTION_NOT_FOUND'))
+      })
+      body.ifThen(cond.and([cond.eq(assigned, true), cond.eq(active, 0)]), (invalid) =>
+        invalid.invalid('KNOBA_COLLECTION_INVALID'),
+      )
+      body.block((find) => {
+        find.query(
+          odbQuery()
+            .selectFrom(knbDocuments)
+            .select(knbDocuments.id)
+            .into(found)
+            .where(cond.eq(knbDocuments.id, id))
+            .where(cond.ne(knbDocuments.status, 'DELETED'))
+            .forUpdate(),
+        )
+        find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_DOCUMENT_NOT_FOUND'))
+      })
+      body.query(
+        odbQuery()
+          .selectFrom(knbDocumentCollections)
+          .select(odbOracle.count())
+          .into(present)
+          .where(cond.eq(knbDocumentCollections.documentId, id))
+          .where(cond.eq(knbDocumentCollections.collectionId, collectionId)),
+      )
+      body.ifThen(cond.and([cond.eq(assigned, true), cond.eq(present, 0)]), (add) =>
+        add.insertInto(knbDocumentCollections, { documentId: id, collectionId }),
+      )
+      body.ifThen(cond.and([cond.eq(assigned, false), cond.gt(present, 0)]), (remove) => {
+        remove.query(
+          odbQuery()
+            .selectFrom(knbDocumentCollections)
+            .select(odbOracle.count())
+            .into(count)
+            .where(cond.eq(knbDocumentCollections.documentId, id)),
+        )
+        remove.ifThen(cond.lte(count, 1), (invalid) =>
+          invalid.invalid('KNOBA_DOCUMENT_COLLECTION_REQUIRED'),
+        )
+        remove.query(
+          odbQuery()
+            .deleteFrom(knbDocumentCollections)
+            .where(cond.eq(knbDocumentCollections.documentId, id))
+            .where(cond.eq(knbDocumentCollections.collectionId, collectionId)),
+        )
+      })
+    },
+  )
+  defineService(setDocumentCollection, {
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
+    method: 'PUT',
+    path: '/documents/:id/collections',
+    module: 'knoba',
+    basePath: '/knoba',
+    uri: { id: setDocumentCollection.parameters.id },
+    body: {
+      collectionId: setDocumentCollection.parameters.collectionId,
+      assigned: setDocumentCollection.parameters.assigned,
+    },
+    responseStatus: 204,
   })
 
   const lockIndexing = pkg.proc('lock_indexing', {}, ({ body }) => {
@@ -2354,7 +3028,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(downloadDocument, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/documents/:id/download',
     module: 'knoba',
@@ -2388,7 +3062,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(previewDocument, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/documents/:id/text',
     module: 'knoba',
@@ -2424,6 +3098,11 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           .where(cond.or([cond.eq(knbJobs.status, 'QUEUED'), cond.eq(knbJobs.status, 'RUNNING')])),
       )
       body.query(odbQuery().deleteFrom(knbChunks).where(cond.eq(knbChunks.documentId, id)))
+      body.query(
+        odbQuery()
+          .deleteFrom(knbDocumentCollections)
+          .where(cond.eq(knbDocumentCollections.documentId, id)),
+      )
       body.query(
         odbQuery()
           .selectFrom(storageFiles)
@@ -2472,7 +3151,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(deleteDocument, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'DELETE',
     path: '/documents/:id',
     module: 'knoba',
@@ -2527,7 +3206,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(retryDocument, {
-    auth: { match: 'any', roles: ['knowledge-sources', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'POST',
     path: '/documents/:id/retry',
     module: 'knoba',
@@ -2568,7 +3247,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(listJobs, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/jobs',
     module: 'knoba',
@@ -2628,7 +3307,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(reindex, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'POST',
     path: '/reindex',
     module: 'knoba',
@@ -2746,7 +3425,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(listModels, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/models',
     module: 'knoba',
@@ -2847,7 +3526,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(listModelCatalog, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/models/catalog',
     module: 'knoba',
@@ -2883,7 +3562,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(listModelInstalls, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
     path: '/models/installs',
     module: 'knoba',
@@ -3026,7 +3705,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(installModel, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'POST',
     path: '/models',
     module: 'knoba',
@@ -3331,7 +4010,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
     },
   )
   defineService(selectModel, {
-    auth: { match: 'any', roles: ['knowledge-settings', 'admin'] },
+    auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'PUT',
     path: '/models/active',
     module: 'knoba',
@@ -3343,13 +4022,14 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
   const chatSearch = pkg.proc(
     'chat_search',
     {
-      in: { question: odbType.string(4000) },
+      in: { actorId: odbType.guid(), question: odbType.string(4000), collectionId: odbType.guid() },
       out: { items: odbType.resultset() },
     },
-    ({ params: { question, items }, body }) => {
+    ({ params: { actorId, question, collectionId, items }, body }) => {
       const chunks = knbChunks.as('c')
       const documents = knbDocuments.as('d')
       const vectors = knbVectors.as('v')
+      const collections = knbCollections.as('chat_collection')
       const {
         model,
         modelValue,
@@ -3372,6 +4052,14 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         observedModelObjectId,
         metricsJson,
         metrics,
+        mode,
+        vectorLimit,
+        textLimit,
+        rrfK,
+        textQuery,
+        textToken,
+        textPosition,
+        textEnabled,
       } = body.variables({
         model: odbType.string(128),
         modelValue: odbSettings.types.value,
@@ -3394,6 +4082,14 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         observedModelObjectId: odbType.number(),
         metricsJson: odbType.clob(),
         metrics: odbJson.object,
+        mode: odbType.string(16),
+        vectorLimit: odbType.number(),
+        textLimit: odbType.number(),
+        rrfK: odbType.number(),
+        textQuery: odbType.string(4000),
+        textToken: odbType.string(4000),
+        textPosition: odbType.integer(),
+        textEnabled: odbType.integer(),
       })
       body.ifThen(cond.isNull(odbOracle.trim(question)), (invalid) =>
         invalid.invalid('KNOBA_SEARCH_INVALID'),
@@ -3432,94 +4128,184 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         (invalid) =>
           invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba per-document limit')),
       )
-      body.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), modelValue, meta))
-      body.set(model, odbDbmsLob.substr(modelValue, 128, 1))
-      body.call(requireInstalledModel.invoke(model))
-      body.call(modelObject.invoke(model, currentModelObjectId))
-      body.block((lookup) => {
-        lookup.query(
-          odbQuery()
-            .selectFrom(knbModelCatalog)
-            .select(knbModelCatalog.distanceMetric)
-            .into(distanceMetric)
-            .where(cond.eq(knbModelCatalog.modelName, model)),
-        )
-        lookup.when('NO_DATA_FOUND', (custom) => custom.set(distanceMetric, 'COSINE'))
-      })
       body.query(
         odbQuery()
           .selectFrom(settingsStore)
-          .select(settingsStore.value)
-          .into(metricsJson)
-          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_DISTANCE_METRICS')),
-      )
-      body.set(metrics, odbJson.parse(metricsJson))
-      body.call(odbJson.onError(metrics, odbLiteral(1)))
-      body.ifThen(cond.eq(odbJson.has(metrics, model), true), (configured) =>
-        configured.set(distanceMetric, odbJson.getString(metrics, model)),
+          .select(odbOracle.upper(odbOracle.trim(odbDbmsLob.substr(settingsStore.value, 16, 1))))
+          .into(mode)
+          .where(cond.eq(settingsStore.id, 'KNOBA_SEARCH_MODE')),
       )
       body.ifThen(
         cond.or([
-          cond.isNull(distanceMetric),
-          cond.not(cond.regexpLike(distanceMetric, '^(COSINE|EUCLIDEAN|DOT)$', 'c')),
+          cond.isNull(mode),
+          cond.not(cond.regexpLike(mode, '^(SEMANTIC|KEYWORD|HYBRID)$', 'c')),
         ]),
-        (invalid) =>
-          invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba model distance metric')),
+        (invalid) => invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba search mode')),
       )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(settingsStore.value)
-          .into(thresholdJson)
-          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_DISTANCE')),
-      )
-      body.set(thresholds, odbJson.parse(thresholdJson))
-      body.call(odbJson.onError(thresholds, odbLiteral(1)))
-      body.set(maxDistance, null)
-      body.ifThen(cond.eq(odbJson.has(thresholds, model), true), (configured) => {
-        configured.set(maxDistance, odbJson.getNumber(thresholds, model))
-        configured.ifThen(
+      for (const [setting, value, maximum] of [
+        ['KNOBA_VECTOR_CANDIDATE_LIMIT', vectorLimit, 1000],
+        ['KNOBA_TEXT_CANDIDATE_LIMIT', textLimit, 1000],
+        ['KNOBA_RRF_K', rrfK, 10000],
+      ] as const) {
+        body.query(
+          odbQuery()
+            .selectFrom(settingsStore)
+            .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
+            .into(value)
+            .where(cond.eq(settingsStore.id, setting)),
+        )
+        body.ifThen(
           cond.or([
-            cond.isNull(maxDistance),
-            cond.and([cond.ne(distanceMetric, 'DOT'), cond.lt(maxDistance, 0)]),
-            cond.and([cond.eq(distanceMetric, 'COSINE'), cond.gt(maxDistance, 2)]),
+            cond.isNull(value),
+            cond.lt(value, 1),
+            cond.gt(value, maximum),
+            cond.ne(value, odbOracle.trunc(value)),
+          ]),
+          (invalid) => invalid.raiseApplicationError(-20001, odbLiteral(`Invalid ${setting}`)),
+        )
+      }
+      body.set(textEnabled, 0)
+      body.set(textQuery, 'knobatextplaceholder')
+      body.ifThen(cond.ne(mode, 'SEMANTIC'), (text) => {
+        text.ifThen(cond.gt(odbOracle.lengthb(question), 3900), (invalid) =>
+          invalid.invalid('KNOBA_TEXT_QUERY_TOO_LONG'),
+        )
+        text.set(textQuery, null)
+        text.set(textPosition, 1)
+        text.set(
+          textToken,
+          odbOracle.regexpSubstr(question, odbLiteral('[[:alnum:]][[:alnum:]_-]*'), {
+            position: 1,
+            occurrence: textPosition,
+          }),
+        )
+        text.while(cond.isNotNull(textToken), (next) => {
+          next.ifThen(
+            cond.or([
+              cond.gt(textPosition, 32),
+              cond.gt(
+                plsqlExpr.add(
+                  odbOracle.nvl(odbOracle.lengthb(textQuery), odbLiteral(0)),
+                  plsqlExpr.add(odbOracle.lengthb(textToken), 7),
+                ),
+                3900,
+              ),
+            ]),
+            (invalid) => invalid.invalid('KNOBA_TEXT_QUERY_TOO_LONG'),
+          )
+          next.ifThen(
+            cond.isNull(textQuery),
+            (first) => first.set(textQuery, plsqlExpr.concat('{', textToken, '}')),
+            (more) => more.set(textQuery, plsqlExpr.concat(textQuery, ' OR {', textToken, '}')),
+          )
+          next.set(textPosition, plsqlExpr.add(textPosition, 1))
+          next.set(
+            textToken,
+            odbOracle.regexpSubstr(question, odbLiteral('[[:alnum:]][[:alnum:]_-]*'), {
+              position: 1,
+              occurrence: textPosition,
+            }),
+          )
+        })
+        text.ifThen(
+          cond.isNotNull(textQuery),
+          (valid) => valid.set(textEnabled, 1),
+          (empty) => empty.set(textQuery, 'knobatextplaceholder'),
+        )
+      })
+      body.ifThen(cond.ne(mode, 'KEYWORD'), (semantic) => {
+        semantic.call(odbSettings.read(odbLiteral('KNOBA_ACTIVE_MODEL'), modelValue, meta))
+        semantic.set(model, odbDbmsLob.substr(modelValue, 128, 1))
+        semantic.call(requireInstalledModel.invoke(model))
+        semantic.call(modelObject.invoke(model, currentModelObjectId))
+        semantic.block((lookup) => {
+          lookup.query(
+            odbQuery()
+              .selectFrom(knbModelCatalog)
+              .select(knbModelCatalog.distanceMetric)
+              .into(distanceMetric)
+              .where(cond.eq(knbModelCatalog.modelName, model)),
+          )
+          lookup.when('NO_DATA_FOUND', (custom) => custom.set(distanceMetric, 'COSINE'))
+        })
+        semantic.query(
+          odbQuery()
+            .selectFrom(settingsStore)
+            .select(settingsStore.value)
+            .into(metricsJson)
+            .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_DISTANCE_METRICS')),
+        )
+        semantic.set(metrics, odbJson.parse(metricsJson))
+        semantic.call(odbJson.onError(metrics, odbLiteral(1)))
+        semantic.ifThen(cond.eq(odbJson.has(metrics, model), true), (configured) =>
+          configured.set(distanceMetric, odbJson.getString(metrics, model)),
+        )
+        semantic.ifThen(
+          cond.or([
+            cond.isNull(distanceMetric),
+            cond.not(cond.regexpLike(distanceMetric, '^(COSINE|EUCLIDEAN|DOT)$', 'c')),
           ]),
           (invalid) =>
-            invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba distance threshold')),
+            invalid.raiseApplicationError(
+              -20001,
+              odbLiteral('Invalid Knoba model distance metric'),
+            ),
         )
-      })
-      body.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
-      body.call(modelInputLimit.invoke(model, maxInputBytes))
-      body.ifThen(
-        cond.gt(odbOracle.lengthb(plsqlExpr.concat(queryPrefix, question)), maxInputBytes),
-        (invalid) => invalid.invalid('KNOBA_QUERY_TOO_LONG'),
-      )
-      body.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
-      body.ifThen(cond.isNotNull(vocabularyName), (tokenized) => {
-        tokenized.call(
-          tokenBudget.invoke(
-            plsqlExpr.concat(queryPrefix, question),
-            vocabularyName,
-            plsqlExpr.subtract(maxInputTokens, 32),
-            tokensFit,
+        semantic.query(
+          odbQuery()
+            .selectFrom(settingsStore)
+            .select(settingsStore.value)
+            .into(thresholdJson)
+            .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_DISTANCE')),
+        )
+        semantic.set(thresholds, odbJson.parse(thresholdJson))
+        semantic.call(odbJson.onError(thresholds, odbLiteral(1)))
+        semantic.set(maxDistance, null)
+        semantic.ifThen(cond.eq(odbJson.has(thresholds, model), true), (configured) => {
+          configured.set(maxDistance, odbJson.getNumber(thresholds, model))
+          configured.ifThen(
+            cond.or([
+              cond.isNull(maxDistance),
+              cond.and([cond.ne(distanceMetric, 'DOT'), cond.lt(maxDistance, 0)]),
+              cond.and([cond.eq(distanceMetric, 'COSINE'), cond.gt(maxDistance, 2)]),
+            ]),
+            (invalid) =>
+              invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba distance threshold')),
+          )
+        })
+        semantic.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
+        semantic.call(modelInputLimit.invoke(model, maxInputBytes))
+        semantic.ifThen(
+          cond.gt(odbOracle.lengthb(plsqlExpr.concat(queryPrefix, question)), maxInputBytes),
+          (invalid) => invalid.invalid('KNOBA_QUERY_TOO_LONG'),
+        )
+        semantic.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
+        semantic.ifThen(cond.isNotNull(vocabularyName), (tokenized) => {
+          tokenized.call(
+            tokenBudget.invoke(
+              plsqlExpr.concat(queryPrefix, question),
+              vocabularyName,
+              plsqlExpr.subtract(maxInputTokens, 32),
+              tokensFit,
+            ),
+          )
+          tokenized.ifThen(cond.eq(tokensFit, false), (invalid) =>
+            invalid.invalid('KNOBA_QUERY_TOO_LONG'),
+          )
+        })
+        semantic.call(
+          odbAIModels.embed(
+            model,
+            odbOracle.toClob(plsqlExpr.concat(queryPrefix, question)),
+            embedding,
           ),
         )
-        tokenized.ifThen(cond.eq(tokensFit, false), (invalid) =>
-          invalid.invalid('KNOBA_QUERY_TOO_LONG'),
+        semantic.call(modelObject.invoke(model, observedModelObjectId))
+        semantic.ifThen(cond.ne(observedModelObjectId, currentModelObjectId), (invalid) =>
+          invalid.raiseApplicationError(-20001, odbLiteral('Model changed during search; retry')),
         )
+        semantic.call(validateEmbedding.invoke(model, embedding, odbOracle.null(), queryDimensions))
       })
-      body.call(
-        odbAIModels.embed(
-          model,
-          odbOracle.toClob(plsqlExpr.concat(queryPrefix, question)),
-          embedding,
-        ),
-      )
-      body.call(modelObject.invoke(model, observedModelObjectId))
-      body.ifThen(cond.ne(observedModelObjectId, currentModelObjectId), (invalid) =>
-        invalid.raiseApplicationError(-20001, odbLiteral('Model changed during search; retry')),
-      )
-      body.call(validateEmbedding.invoke(model, embedding, odbOracle.null(), queryDimensions))
       const metricDistance = odbOracle.caseWhen(
         cond.eq(distanceMetric, 'EUCLIDEAN'),
         odbDbmsVector.distance(
@@ -3556,36 +4342,32 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
         odbOracle.null(),
         'NUMBER',
       )
-      const ranked = odbTable('ranked_passages', (table) => ({
-        id: table.guid().notNull(),
-        documentId: table.guid().notNull(),
-        chunkIndex: table.number().notNull(),
-        sourceOffset: table.number().notNull(),
-        sourceLength: table.number().notNull(),
-        content: table.clob().notNull(),
-        fileName: table.string(255).notNull(),
-        mimeType: table.string(200).notNull(),
-        distance: table.number().notNull(),
-        documentRank: table.number().notNull(),
-      })).as('r')
-      const candidates = odbQuery()
+      const vectorCandidates = odbTable('vector_candidates', (table) => ({
+        chunkId: table.guid().notNull(),
+        distance: table.number(),
+      })).as('vc')
+      const textCandidates = odbTable('text_candidates', (table) => ({
+        chunkId: table.guid().notNull(),
+        textScore: table.number().notNull(),
+      })).as('tc')
+      const vectorRanks = odbTable('vector_ranks', (table) => ({
+        chunkId: table.guid().notNull(),
+        distance: table.number(),
+        vectorRank: table.number().notNull(),
+      })).as('vr')
+      const textRanks = odbTable('text_ranks', (table) => ({
+        chunkId: table.guid().notNull(),
+        textRank: table.number().notNull(),
+      })).as('tr')
+      const vectorCandidatesQuery = odbQuery()
         .selectFrom(chunks)
         .join(documents, cond.eq(chunks.documentId, documents.id))
         .join(vectors, cond.eq(vectors.chunkId, chunks.id))
-        .selectAs(chunks.id, ranked.id)
-        .selectAs(chunks.documentId, ranked.documentId)
-        .selectAs(chunks.chunkIndex, ranked.chunkIndex)
-        .selectAs(chunks.sourceOffset, ranked.sourceOffset)
-        .selectAs(chunks.sourceLength, ranked.sourceLength)
-        .selectAs(chunks.content, ranked.content)
-        .selectAs(documents.fileName, ranked.fileName)
-        .selectAs(documents.mimeType, ranked.mimeType)
-        .selectAs(distance, resultField('distance', 'number', { nullable: false }))
-        .selectAs(
-          odbOracle.rowNumber(chunks.documentId, [distance, chunks.id]),
-          resultField('documentRank', 'number', { nullable: false }),
-        )
+        .selectAs(chunks.id, resultField('chunkId', 'guid', { nullable: false }))
+        .selectAs(distance, resultField('distance', 'number'))
+        .where(cond.ne(mode, 'KEYWORD'))
         .where(cond.and([cond.eq(documents.status, 'READY'), cond.eq(chunks.modelName, model)]))
+        .where(cond.exists(readableDocumentCollections(documents.id, actorId, collectionId)))
         .where(cond.eq(documents.embeddingDimensions, queryDimensions))
         .where(cond.eq(documents.modelObjectId, currentModelObjectId))
         .where(
@@ -3595,21 +4377,131 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           ),
         )
         .where(cond.or([cond.isNull(maxDistance), cond.lte(distance, maxDistance)]))
+        .orderBy(distance, 'asc')
+        .orderBy(chunks.id, 'asc')
+        .limit(vectorLimit)
+      const textScore = odbOracleText.score()
+      const textCandidatesQuery = odbQuery()
+        .selectFrom(chunks)
+        .join(documents, cond.eq(chunks.documentId, documents.id))
+        .selectAs(chunks.id, resultField('chunkId', 'guid', { nullable: false }))
+        .selectAs(textScore, resultField('textScore', 'number', { nullable: false }))
+        .where(cond.ne(mode, 'SEMANTIC'))
+        .where(cond.eq(textEnabled, 1))
+        .where(cond.eq(documents.status, 'READY'))
+        .where(cond.exists(readableDocumentCollections(documents.id, actorId, collectionId)))
+        .where(cond.gt(odbOracleText.contains(chunks.content, textQuery), 0))
+        .orderBy(textScore, 'desc')
+        .orderBy(chunks.id, 'asc')
+        .limit(textLimit)
+      const vectorRankQuery = odbQuery()
+        .selectFromSubquery(vectorCandidates, vectorCandidatesQuery)
+        .selectAs(vectorCandidates.chunkId, resultField('chunkId', 'guid', { nullable: false }))
+        .selectAs(vectorCandidates.distance, resultField('distance', 'number'))
+        .selectAs(
+          odbOracle.rowNumberOrdered([
+            { expression: vectorCandidates.distance },
+            { expression: vectorCandidates.chunkId },
+          ]),
+          resultField('vectorRank', 'number', { nullable: false }),
+        )
+      const textRankQuery = odbQuery()
+        .selectFromSubquery(textCandidates, textCandidatesQuery)
+        .selectAs(textCandidates.chunkId, resultField('chunkId', 'guid', { nullable: false }))
+        .selectAs(
+          odbOracle.rowNumberOrdered([
+            { expression: textCandidates.textScore, direction: 'desc' },
+            { expression: textCandidates.chunkId },
+          ]),
+          resultField('textRank', 'number', { nullable: false }),
+        )
+      const score = plsqlExpr.add(
+        odbOracle.caseWhen(
+          cond.isNotNull(vectorRanks.vectorRank),
+          plsqlExpr.divide(1, plsqlExpr.group(plsqlExpr.add(rrfK, vectorRanks.vectorRank))),
+          odbLiteral(0),
+          'NUMBER',
+        ),
+        odbOracle.caseWhen(
+          cond.isNotNull(textRanks.textRank),
+          plsqlExpr.divide(1, plsqlExpr.group(plsqlExpr.add(rrfK, textRanks.textRank))),
+          odbLiteral(0),
+          'NUMBER',
+        ),
+      )
+      const ranked = odbTable('ranked_passages', (table) => ({
+        id: table.guid().notNull(),
+        documentId: table.guid().notNull(),
+        collectionId: table.guid().notNull(),
+        collectionName: table.string(200).notNull(),
+        chunkIndex: table.number().notNull(),
+        sourceOffset: table.number().notNull(),
+        sourceLength: table.number().notNull(),
+        content: table.clob().notNull(),
+        fileName: table.string(255).notNull(),
+        mimeType: table.string(200).notNull(),
+        distance: table.number(),
+        score: table.number().notNull(),
+        documentRank: table.number().notNull(),
+      })).as('r')
+      const candidates = odbQuery()
+        .selectFromSubquery(vectorRanks, vectorRankQuery)
+        .fullJoinSubquery(textRanks, textRankQuery, cond.eq(vectorRanks.chunkId, textRanks.chunkId))
+        .join(chunks, cond.eq(chunks.id, odbOracle.nvl(vectorRanks.chunkId, textRanks.chunkId)))
+        .join(documents, cond.eq(chunks.documentId, documents.id))
+        .join(
+          collections,
+          cond.eq(
+            collections.id,
+            odbOracle.scalarSubquery(
+              'VARCHAR2',
+              readableDocumentCollections(documents.id, actorId, collectionId, true),
+            ),
+          ),
+        )
+        .selectAs(chunks.id, ranked.id)
+        .selectAs(chunks.documentId, ranked.documentId)
+        .selectAs(collections.id, resultField('collectionId', 'guid', { nullable: false }))
+        .selectAs(
+          collections.collectionName,
+          resultField('collectionName', 'string', { nullable: false }),
+        )
+        .selectAs(chunks.chunkIndex, ranked.chunkIndex)
+        .selectAs(chunks.sourceOffset, ranked.sourceOffset)
+        .selectAs(chunks.sourceLength, ranked.sourceLength)
+        .selectAs(chunks.content, ranked.content)
+        .selectAs(documents.fileName, ranked.fileName)
+        .selectAs(documents.mimeType, ranked.mimeType)
+        .selectAs(vectorRanks.distance, resultField('distance', 'number'))
+        .selectAs(score, resultField('score', 'number', { nullable: false }))
+        .selectAs(
+          odbOracle.rowNumberOrdered(
+            [{ expression: score, direction: 'desc' }, { expression: chunks.id }],
+            chunks.documentId,
+          ),
+          resultField('documentRank', 'number', { nullable: false }),
+        )
       body.openFor(
         items,
         odbQuery()
           .selectFromSubquery(ranked, candidates)
           .selectAs(ranked.id, resultField('id', 'guid', { nullable: false }))
           .selectAs(ranked.documentId, resultField('documentId', 'guid', { nullable: false }))
+          .selectAs(ranked.collectionId, resultField('collectionId', 'guid', { nullable: false }))
+          .selectAs(
+            ranked.collectionName,
+            resultField('collectionName', 'string', { nullable: false }),
+          )
           .selectAs(ranked.chunkIndex, resultField('chunkIndex', 'number', { nullable: false }))
           .selectAs(ranked.sourceOffset, resultField('sourceOffset', 'number', { nullable: false }))
           .selectAs(ranked.sourceLength, resultField('sourceLength', 'number', { nullable: false }))
           .selectAs(ranked.content, resultField('content', 'clob', { nullable: false }))
           .selectAs(ranked.fileName, resultField('fileName', 'string', { nullable: false }))
           .selectAs(ranked.mimeType, resultField('mimeType', 'string', { nullable: false }))
-          .selectAs(ranked.distance, resultField('distance', 'number', { nullable: false }))
+          .selectAs(ranked.distance, resultField('distance', 'number'))
+          .selectAs(ranked.score, resultField('score', 'number', { nullable: false }))
           .where(cond.lte(ranked.documentRank, perDocument))
-          .orderBy(ranked.distance, 'asc')
+          .orderBy(ranked.score, 'desc')
           .orderBy(ranked.id, 'asc')
           .limit(limit),
       )
@@ -3618,13 +4510,17 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
   defineService(chatSearch, {
     auth: {
       match: 'any',
-      roles: ['knowledge-chat', 'admin'],
+      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     },
     method: 'POST',
     path: '/chat/search',
     module: 'knoba',
     basePath: '/knoba',
-    body: { question: chatSearch.parameters.question },
+    context: { userId: chatSearch.parameters.actorId },
+    body: {
+      question: chatSearch.parameters.question,
+      collectionId: chatSearch.parameters.collectionId,
+    },
     response: { items: chatSearch.parameters.items },
   })
 
@@ -3638,10 +4534,30 @@ export const migration = defineMigration('00000000000004_knoba', {
   schema: odbEnv.schemaUsername,
 })
   .install(modelGrants)
+  .install(odbOracleText.grantExecute())
   .install(aiModels)
   .install(odbAIModels)
+  .install(knbCollections)
+  .upQuery(
+    odbQuery().insertInto(knbCollections).values({
+      id: generalCollectionId,
+      collectionName: 'General',
+      description: 'Default knowledge collection',
+      active: true,
+    }),
+  )
   .install(knbDocuments)
+  .install(knbDocumentCollections)
   .install(knbChunks)
+  .install(odbOracleText.worldLexer('KNB_CHUNKS_LEXER'))
+  .install(
+    odbOracleText.contextIndex(
+      'KNB_CHUNKS_TEXT_IDX',
+      knbChunks,
+      knbChunks.content,
+      'KNB_CHUNKS_LEXER',
+    ),
+  )
   .install(knbJobs)
   .install(knbModelCatalog)
   .install(knbVocabularyStage)
@@ -3649,7 +4565,19 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbModelInstalls)
   .install(knbVectorStorage)
   .install(knobaPackage)
-  .install(odbAuth.role.seed({ name: 'knowledge-chat', description: 'Ask and discover knowledge' }))
+  .install(
+    odbAuth.role.seed({
+      name: 'knowledge-chat',
+      description: 'Ask and discover knowledge',
+    }),
+  )
+  .install(
+    odbAuth.role.seed({
+      name: 'knowledge-admin',
+      description: 'Manage knowledge sources and models',
+    }),
+  )
+  .install(odbAuth.role.seed({ name: 'knowledge-read-all', description: 'Search all knowledge' }))
   .install(
     odbAuth.role.seed({ name: 'knowledge-sources', description: 'Manage knowledge sources' }),
   )
@@ -3686,6 +4614,26 @@ export const migration = defineMigration('00000000000004_knoba', {
         id: 'KNOBA_RETRIEVAL_LIMIT',
         value: '5',
         meta: { label: 'Knoba retrieval limit', type: 'number' },
+      },
+      {
+        id: 'KNOBA_SEARCH_MODE',
+        value: 'SEMANTIC',
+        meta: { label: 'Knoba search mode (SEMANTIC, KEYWORD or HYBRID)', type: 'string' },
+      },
+      {
+        id: 'KNOBA_VECTOR_CANDIDATE_LIMIT',
+        value: '100',
+        meta: { label: 'Knoba vector candidate limit', type: 'number' },
+      },
+      {
+        id: 'KNOBA_TEXT_CANDIDATE_LIMIT',
+        value: '100',
+        meta: { label: 'Knoba text candidate limit', type: 'number' },
+      },
+      {
+        id: 'KNOBA_RRF_K',
+        value: '60',
+        meta: { label: 'Knoba reciprocal rank fusion constant', type: 'number' },
       },
       {
         id: 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT',
@@ -3760,9 +4708,24 @@ export const migration = defineMigration('00000000000004_knoba', {
       description: 'Install queued Knoba embedding models',
     }),
   )
+  .install(
+    odbScheduler.seed({
+      name: 'KNOBA_TEXT_SYNC_JOB',
+      action: 'pck_knoba.sync_text_index',
+      schedule: 'FREQ=MINUTELY;INTERVAL=1',
+      description: 'Synchronize committed Knoba text index changes',
+    }),
+  )
+  .upCall(
+    odbAuth.permission.grant(
+      odbLiteral('knowledge-chat'),
+      odbLiteral(`${collectionPermissionPrefix}${generalCollectionId}`),
+    ),
+  )
   .upCall(odbScheduler.captureOutput(odbOracle.null()))
   .upCall(odbScheduler.enable(odbLiteral('KNOBA_INDEXING_JOB')))
   .upCall(odbScheduler.enable(odbLiteral('KNOBA_MODEL_INSTALL_JOB')))
+  .upCall(odbScheduler.enable(odbLiteral('KNOBA_TEXT_SYNC_JOB')))
   .upQuery(
     odbQuery()
       .insertInto(knbJobs)
