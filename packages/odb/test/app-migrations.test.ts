@@ -22,8 +22,6 @@ const migrations = {
     import('../../../apps/db/src/migrations/00000000000002-sandbox.js'),
   '00000000000003-admin': () => import('../../../apps/db/src/migrations/00000000000003-admin.js'),
   '00000000000004-knoba': () => import('../../../apps/db/src/migrations/00000000000004-knoba.js'),
-  '00000000000005-knoba-text-grant': () =>
-    import('../../../apps/db/src/migrations/00000000000005-knoba-text-grant.js'),
 }
 
 const load = async (file: keyof typeof migrations) => (await migrations[file]()).migration
@@ -1107,7 +1105,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain("CTXSYS.CTX_DDL.SYNC_INDEX(idx_name => 'ODBVUE.KNB_CHUNKS_TEXT_IDX')")
   })
 
-  it('grants Oracle Text execution before package installation and repairs existing schemas', async () => {
+  it('grants Oracle Text execution before package installation', async () => {
     const { migration } = await migrations['00000000000004-knoba']()
     const baseline = migration.compile().up().join('\n')
     const grant = 'GRANT EXECUTE ON CTXSYS.CTX_DDL TO ODBVUE;'
@@ -1115,11 +1113,6 @@ describe('app-owned ORDS migrations', () => {
     expect(baseline.indexOf(grant)).toBeLessThan(
       baseline.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_KNOBA_BLUE'),
     )
-    const repair = (
-      await import('../../../apps/db/src/migrations/00000000000005-knoba-text-grant.js')
-    ).migration.compile()
-    expect(repair.up().join('\n')).toContain(grant)
-    expect(repair.down().join('\n')).not.toContain('REVOKE')
   })
 
   it('requires Knoba administration for document previews', async () => {
@@ -1925,7 +1918,6 @@ describe('app-owned ORDS migrations', () => {
       '00000000000002_sandbox',
       '00000000000003_admin',
       '00000000000004_knoba',
-      '00000000000005_knoba_text_grant',
     ])
     expect(ordered.map((migration) => migration.applications().map((app) => app.name))).toEqual([
       [],
@@ -1933,7 +1925,6 @@ describe('app-owned ORDS migrations', () => {
       ['pck_sandbox'],
       ['pck_admin'],
       ['pck_knoba'],
-      [],
     ])
     expect(compiled.map((migration) => migration.blueGreenObjects)).toEqual([
       [],
@@ -1941,7 +1932,6 @@ describe('app-owned ORDS migrations', () => {
       ['pck_sandbox'],
       ['pck_admin'],
       ['pck_ai_models', 'knb_catalog_setup', 'pck_knoba'],
-      [],
     ])
     const up = compiled.map((migration) => migration.up().join('\n'))
     for (const [index, marker] of [

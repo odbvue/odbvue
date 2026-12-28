@@ -142,9 +142,8 @@ minute, so newly indexed, updated, or deleted content is not necessarily
 reflected immediately in keyword search. The database installation must provide
 Oracle Text and the schema must have the privileges needed to create its text
 index and execute `CTXSYS.CTX_DDL` directly from its definer-rights package.
-The baseline grants this privilege before installing Knoba; migration
-`00000000000005_knoba_text_grant` also grants it on existing deployments.
-The migration account must be allowed to grant it. After the grant, Oracle
+The baseline grants this privilege before installing Knoba. The migration
+account must be allowed to grant it. After the grant, Oracle
 revalidates an invalid Knoba package body on its next invocation. Validate the
 package and job execution in the target database. Questions are
 tokenized into literal terms, not interpreted as user-supplied Oracle Text
