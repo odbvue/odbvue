@@ -1,5 +1,10 @@
 # OdbVue contributor instructions
 
+## Change validation
+
+- After implementing changes, run the affected parts through `pnpm check`. This runs formatting fixes, lint, type-checking, and unit tests for the affected package(s).
+- Do not run E2E tests or database checks through MCP or `ov d*` commands unless explicitly asked to do so.
+
 ## Database authoring and validation
 
 - Author database logic and migrations with the typed TypeScript builders in `@odbvue/odb`, including queries, control flow, schema changes, and Oracle package calls.
