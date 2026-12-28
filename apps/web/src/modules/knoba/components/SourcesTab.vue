@@ -18,12 +18,6 @@
       accept=".txt,.md,.csv,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.htm,.rtf"
       @update:model-value="upload"
     />
-    <CollectionPicker
-      v-model="filterCollection"
-      class="mt-4"
-      :label="t('knoba.filterCollection')"
-      allow-all
-    />
     <v-ov-table
       ref="documentsTable"
       class="mt-4"
@@ -83,7 +77,7 @@ import { useI18n } from 'vue-i18n'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
-import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
+import type { OvFormSelectionField, OvTableFetchRequest, OvTableOptions } from '@/components/api'
 import CollectionPicker from './CollectionPicker.vue'
 import CollectionsSection from './CollectionsSection.vue'
 
@@ -94,7 +88,7 @@ const ui = useUi()
 const files = ref<File[]>([])
 type CollectionChoice = { id: string; collectionName: string }
 const uploadCollection = ref<CollectionChoice>()
-const filterCollection = ref<CollectionChoice>()
+const collectionFilterItems = ref(new Map<string, { title: string; value: string }>())
 const showCollections = ref(false)
 const collectionsChanged = ref(false)
 const showMemberships = ref(false)
@@ -109,10 +103,42 @@ const previewText = ref('')
 const confirmDelete = ref(false)
 const selectedDocument = ref<{ id: string; fileName: string; fileSize: number }>()
 const working = ref(false)
+const collectionFilter: OvFormSelectionField = {
+  type: 'autocomplete',
+  name: 'collectionId',
+  label: 'knoba.filterCollection',
+  placeholder: 'knoba.allCollections',
+  clearable: true,
+  minSearchLength: 1,
+  async fetchItems(search) {
+    const result = await ui.action('knoba.collections', async () => {
+      const { data, error } = await http.get<components['schemas']['KnobaListCollectionsResponse']>(
+        '/knoba/collections',
+        {
+          query: { search: search.trim(), limit: 25, activeOnly: 1 },
+        },
+      )
+      if (error || !data) throw error ?? new Error('knoba.collectionsError')
+      return data.items.map(({ id, collectionName }) => ({
+        title: collectionName,
+        value: id,
+      }))
+    })
+    if (!result.ok || !result.data) return []
+    collectionFilterItems.value = new Map([
+      ...collectionFilterItems.value,
+      ...result.data.map((item) => [item.value, item] as const),
+    ])
+    return result.data
+  },
+}
 const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   canRefresh: true,
   search: { placeholder: 'knoba.searchDocuments' },
+  filter: {
+    fields: [{ ...collectionFilter, items: [...collectionFilterItems.value.values()] }],
+  },
   actions: [
     {
       name: 'knoba.manageCollections',
@@ -215,6 +241,7 @@ async function fetchDocuments({
   cursor,
   limit,
   search: searchTerm,
+  filter,
   signal,
   complete,
 }: OvTableFetchRequest) {
@@ -222,7 +249,12 @@ async function fetchDocuments({
     const { data, error } = await http.get<components['schemas']['KnobaListDocumentsResponse']>(
       '/knoba/documents',
       {
-        query: { cursor, limit, search: searchTerm, collectionId: filterCollection.value?.id },
+        query: {
+          cursor,
+          limit,
+          search: searchTerm,
+          collectionId: filter?.collectionId?.[0] || undefined,
+        },
         signal,
       },
     )
@@ -279,18 +311,11 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
   }
 }
 
-watch(filterCollection, () => {
-  void documentsTable.value?.fetch('first')
-})
 watch(showCollections, (open) => {
   if (!open && collectionsChanged.value) {
     collectionsChanged.value = false
     uploadCollection.value = undefined
-    if (filterCollection.value) {
-      filterCollection.value = undefined
-    } else {
-      void documentsTable.value?.fetch('first')
-    }
+    void documentsTable.value?.fetch('first')
   }
 })
 watch(showMemberships, (open) => {

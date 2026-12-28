@@ -128,5 +128,6 @@
   "errors.KNOBA_MODEL_INSTALL_ACTIVE": "L'installation de ce modèle est déjà planifiée ou en cours.",
   "errors.AI_MODEL_NAME_INVALID": "Saisissez un nom de modèle Oracle valide.",
   "errors.AI_MODEL_URI_INVALID": "Saisissez une URL ONNX Oracle Object Storage valide.",
-  "knoba.moduleDescription": "Recherche de connaissances native Oracle."
+  "knoba.moduleDescription": "Recherche de connaissances native Oracle.",
+  "apply": "apply"
 }

@@ -86,6 +86,7 @@ const options: OvTableOptions = {
     {
       name: 'actions',
       label: 'knoba.actions',
+      align: 'right',
       actions: [
         {
           name: 'knoba.editCollection',
@@ -115,6 +116,7 @@ const roleOptions: OvTableOptions = {
     {
       name: 'actions',
       label: 'knoba.actions',
+      align: 'right',
       actions: [
         {
           name: 'knoba.grantRead',
