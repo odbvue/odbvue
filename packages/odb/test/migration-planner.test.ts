@@ -117,6 +117,27 @@ describe('migration planner', () => {
     expect(migration.up().join('\n')).toContain(`APP.${ODB_MIGRATION_OBJECTS_TABLE}`)
   })
 
+  it('rejects package compilation errors before swapping the blue-green synonym', () => {
+    const pkg = odbPackage('pck_test', (definition) => {
+      definition.proc('run', {}, () => {})
+    })
+    const statements = defineMigration('upgrade', { schema: 'APP' }).install(pkg).compile().up()
+    const check = statements.findIndex((statement) => statement.includes('FROM all_errors'))
+    const swap = statements.findIndex((statement) =>
+      statement.includes('CREATE OR REPLACE SYNONYM'),
+    )
+    const registry = statements.findIndex((statement) =>
+      statement.includes(`MERGE INTO APP.${ODB_MIGRATION_OBJECTS_TABLE}`),
+    )
+    expect(check).toBeGreaterThan(0)
+    expect(check).toBeLessThan(swap)
+    expect(swap).toBeLessThan(registry)
+    expect(statements[check]).toContain("owner = 'APP' AND name = 'PCK_TEST_BLUE'")
+    expect(statements[check]).toContain("attribute = 'ERROR'")
+    expect(statements[check]).toContain('Package APP.PCK_TEST_BLUE compilation failed at line ')
+    expect(statements[check]).toContain('WHEN NO_DATA_FOUND THEN')
+  })
+
   it('moves one migration when no target is provided', () => {
     expect(planMigrations(migrations, [], { direction: 'up' }).steps).toEqual([
       { ...migrations[0], direction: 'up' },

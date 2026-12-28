@@ -280,15 +280,19 @@ Also at the end some Sandbox capability page would be nice.
   prefixes are immutable to avoid invalidating existing embeddings; use a new
   ID and model name for a different configuration. The catalog is empty until
   settings are imported.
-  For vocabulary-aware chunking, supply all of `vocabulary_file`,
-  `vocabulary_format` (`xlm` or `bert`), `vocabulary_cased` (boolean), and
-  `max_input_tokens` (42–1,000). Paths are relative to the settings file.
+  For vocabulary-aware chunking, supply all of `vocabulary_url`,
+  `vocabulary_sha256` (the file's SHA-256 digest), `vocabulary_format` (`xlm`
+  or `bert`), `vocabulary_cased` (boolean), and `max_input_tokens` (42–1,000).
   `xlm` reads a Unigram `tokenizer.json`; `bert` reads a one-token-per-line
   vocabulary file. Use files matching the installed ONNX artifact: upstream
   tokenizer files are not proof that an Oracle-augmented artifact is identical.
-  `ov ss` imports missing vocabularies into Oracle, deduplicating identical
-  format, casing and token lists. Vocabulary creation may persist even when a
-  subsequent settings update fails; rerunning setup reuses it.
+  `ov ss` stores the source and grants the configured host HTTPS access; model
+  installation downloads and verifies the file before creating the vocabulary.
+  Downloads are limited to 32 MiB and 500,000 tokens. Identical file digests,
+  formats and casing reuse a vocabulary, including on retry. Only Hugging Face
+  redirects to its approved CDN are followed; mirror URLs must serve files
+  directly. Vocabulary creation may persist if a later installation step fails.
+  Existing installed models keep their current vocabulary when settings change.
   The installer uses the configured
   URL without a database credential, so the database must have network access
   and the URL must itself permit access. Pre-authenticated URLs are secrets;
@@ -296,7 +300,8 @@ Also at the end some Sandbox capability page would be nice.
   settings Vault master key in production; the local fallback is for development
   only. Model licenses and sizes describe the upstream models; artifact
   checksums have not been independently verified.
-- Advanced installation accepts an Oracle-compatible HTTPS Oracle Object
+- Custom model URLs are not offered in the Knoba dialog; configure models in
+  `ov ss`. The legacy API still accepts an Oracle-compatible HTTPS Oracle Object
   Storage `.onnx` URL. Its URL is encrypted temporarily and removed after
   success or failure; interrupted work retains it until the next recovery run.
   Model requests are queued and processed asynchronously by the

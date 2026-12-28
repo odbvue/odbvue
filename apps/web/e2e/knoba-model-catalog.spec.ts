@@ -336,19 +336,6 @@ for (const { locale, messages, viewport } of [
     await page.getByRole('tab', { name: messages['knoba.models'] }).click()
     await page.getByRole('button', { name: messages['knoba.installModel'] }).click()
     const catalog = page.getByRole('dialog')
-    await catalog.getByRole('button', { name: messages['knoba.customModel'] }).click()
-    const install = catalog
-      .getByRole('button', { name: messages['knoba.installModel'], exact: true })
-      .last()
-    const installAndReindex = catalog
-      .getByRole('button', { name: messages['knoba.installAndReindex'], exact: true })
-      .last()
-    const first = await install.boundingBox()
-    const second = await installAndReindex.boundingBox()
-    if (!first || !second) throw new Error('Custom model install actions are not visible')
-    const gap =
-      second.y > first.y ? second.y - first.y - first.height : second.x - first.x - first.width
-    expect(gap).toBeGreaterThanOrEqual(7.5)
     await catalog
       .getByRole('button', { name: messages['knoba.installAndReindex'], exact: true })
       .first()

@@ -10,6 +10,7 @@ import {
   authUserRoles,
   authUsers,
   odbAuth,
+  odbDbmsCrypto,
   odbDbmsLock,
   odbDbmsLob,
   odbDbmsOutput,
@@ -30,6 +31,8 @@ import {
   odbStorage,
   odbTable,
   odbType,
+  odbUtlHttp,
+  odbUtlRaw,
   plsqlExpr,
   storageFiles,
   storageRefs,
@@ -37,8 +40,662 @@ import {
   validateModelInstallRequest,
   type Package,
   type PlsqlRenderable,
+  type PlsqlStatement,
+  type ProcedureBody,
 } from '@odbvue/odb'
-import { knbCatalogSetup, knbModelCatalog, knbVocabularyStage } from '../knoba-model-catalog.js'
+
+export const knbModelCatalog = odbTable('knb_model_catalog', (table) => ({
+  id: table.string(64).primaryKey(),
+  modelName: table.string(123).notNull(),
+  label: table.string(128).notNull(),
+  languages: table.string(128).notNull(),
+  dimensions: table.number().precision(10).notNull(),
+  maxInputBytes: table.number().precision(10),
+  vocabularyName: table.string(128),
+  maxInputTokens: table.number().precision(10),
+  distanceMetric: table.string(16).notNull().default('COSINE'),
+  sizeMb: table.number().notNull(),
+  license: table.string(64).notNull(),
+  settingId: table.string(128).notNull(),
+  entryName: table.string(255).notNull(),
+  passagePrefix: table.string(64),
+  queryPrefix: table.string(64),
+})).unique('knb_model_catalog_uq_name', (columns) => [columns.modelName])
+
+export const knbVocabularyStage = odbTable('knb_vocabulary_stage', (table) => ({
+  token: table.string(4000).notNull(),
+})).globalTemporary('preserve')
+
+export const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
+  modelName: table.string(123).primaryKey(),
+  settingId: table.string(128).notNull(),
+  entryName: table.string(255),
+  temporarySource: table.string(1).notNull(),
+  reindexAfterInstall: table.string(1).notNull().default('N'),
+  status: table.string(16).notNull(),
+  dimensions: table.number().precision(10),
+  error: table.string(2000),
+  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
+  updatedAt: table.timestamp(),
+}))
+  .check('knb_model_installs_status', "status IN ('QUEUED', 'RUNNING', 'INSTALLED', 'FAILED')")
+  .check('knb_model_installs_source', "temporary_source IN ('Y', 'N')")
+  .index('knb_model_installs_queue', (columns) => [columns.status, columns.createdAt])
+
+export const knbCatalogSetup: Package<Record<never, never>> & {
+  configure: (
+    id: PlsqlRenderable,
+    modelName: PlsqlRenderable,
+    label: PlsqlRenderable,
+    languages: PlsqlRenderable,
+    dimensions: PlsqlRenderable,
+    sizeMb: PlsqlRenderable,
+    license: PlsqlRenderable,
+    entryName: PlsqlRenderable,
+    passagePrefix: PlsqlRenderable,
+    queryPrefix: PlsqlRenderable,
+    uri: PlsqlRenderable,
+    distanceMetric: PlsqlRenderable,
+    maxInputBytes: PlsqlRenderable,
+    vocabularyName: PlsqlRenderable,
+    maxInputTokens: PlsqlRenderable,
+  ) => PlsqlStatement
+  createVocabulary: (
+    vocabularyName: PlsqlRenderable,
+    format: PlsqlRenderable,
+    cased: PlsqlRenderable,
+  ) => PlsqlStatement
+  installVocabulary: (catalogId: PlsqlRenderable) => PlsqlStatement
+} = odbPackage('knb_catalog_setup', (pkg) => {
+  const configure = pkg.proc(
+    'configure',
+    {
+      in: {
+        id: odbType.string(64),
+        modelName: odbType.string(123),
+        label: odbType.string(128),
+        languages: odbType.string(128),
+        dimensions: odbType.integer(),
+        sizeMb: odbType.number(),
+        license: odbType.string(64),
+        entryName: odbType.string(255),
+        passagePrefix: odbType.string(64),
+        queryPrefix: odbType.string(64),
+        uri: odbType.string(2000),
+        distanceMetric: odbType.string(16),
+        maxInputBytes: odbType.number(),
+        vocabularyName: odbType.string(128),
+        maxInputTokens: odbType.number(),
+      },
+    },
+    ({ params, body }) => {
+      const {
+        id,
+        modelName,
+        label,
+        languages,
+        dimensions,
+        sizeMb,
+        license,
+        entryName,
+        passagePrefix,
+        queryPrefix,
+        uri,
+        distanceMetric,
+        maxInputBytes,
+        vocabularyName,
+        maxInputTokens,
+      } = params
+      const { settingId, oldName, oldDimensions, oldPassage, oldQuery, existing, active } =
+        body.variables({
+          settingId: odbType.string(128),
+          oldName: odbType.string(123),
+          oldDimensions: odbType.integer(),
+          oldPassage: odbType.string(64),
+          oldQuery: odbType.string(64),
+          existing: odbType.integer(),
+          active: odbType.integer(),
+        })
+      validateModelInstallRequest(body, modelName, uri, 'zip')
+      body.ifThen(
+        cond.or([
+          cond.isNull(id),
+          cond.not(cond.regexpLike(id, '^[a-z0-9]+(-[a-z0-9]+)*$', 'c')),
+          cond.isNull(label),
+          cond.isNull(languages),
+          cond.isNull(license),
+          cond.isNull(dimensions),
+          cond.lt(dimensions, 1),
+          cond.gt(dimensions, 65535),
+          cond.isNull(distanceMetric),
+          cond.not(cond.regexpLike(distanceMetric, '^(COSINE|EUCLIDEAN|DOT)$', 'c')),
+          cond.and([
+            cond.isNotNull(maxInputBytes),
+            cond.or([
+              cond.lt(maxInputBytes, 1),
+              cond.gt(maxInputBytes, 4000),
+              cond.ne(maxInputBytes, odbOracle.trunc(maxInputBytes)),
+            ]),
+          ]),
+          cond.or([
+            cond.and([cond.isNull(vocabularyName), cond.isNotNull(maxInputTokens)]),
+            cond.and([cond.isNotNull(vocabularyName), cond.isNull(maxInputTokens)]),
+          ]),
+          cond.and([
+            cond.isNotNull(vocabularyName),
+            cond.not(cond.regexpLike(vocabularyName, '^KNB_V_[A-F0-9]{32}$', 'c')),
+          ]),
+          cond.and([
+            cond.isNotNull(maxInputTokens),
+            cond.or([
+              cond.lt(maxInputTokens, 42),
+              cond.gt(maxInputTokens, 1000),
+              cond.ne(maxInputTokens, odbOracle.trunc(maxInputTokens)),
+            ]),
+          ]),
+          cond.isNull(sizeMb),
+          cond.lte(sizeMb, 0),
+          cond.isNull(entryName),
+          cond.not(cond.regexpLike(entryName, '^[A-Za-z0-9_.-]+[.]onnx$', 'i')),
+          cond.regexpLike(passagePrefix, '[[:cntrl:]]'),
+          cond.regexpLike(queryPrefix, '[[:cntrl:]]'),
+        ]),
+        (invalid) => invalid.invalid('KNOBA_CATALOG_CONFIG_INVALID'),
+      )
+      body.set(
+        settingId,
+        plsqlExpr.concat(
+          'KNOBA_MODEL_',
+          odbOracle.upper(odbOracle.replace(id, odbLiteral('-'), odbLiteral('_'))),
+        ),
+      )
+      body.set(existing, 1)
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select([
+              knbModelCatalog.modelName,
+              knbModelCatalog.dimensions,
+              knbModelCatalog.passagePrefix,
+              knbModelCatalog.queryPrefix,
+            ])
+            .into(oldName, oldDimensions, oldPassage, oldQuery)
+            .where(cond.eq(knbModelCatalog.id, id))
+            .forUpdate(),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => missing.set(existing, 0))
+      })
+      body.ifThen(
+        cond.and([
+          cond.eq(existing, 1),
+          cond.or([
+            cond.ne(oldName, odbOracle.upper(modelName)),
+            cond.ne(oldDimensions, dimensions),
+            cond.ne(
+              odbOracle.nvl(oldPassage, odbOracle.chr(1)),
+              odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
+            ),
+            cond.ne(
+              odbOracle.nvl(oldQuery, odbOracle.chr(1)),
+              odbOracle.nvl(queryPrefix, odbOracle.chr(1)),
+            ),
+          ]),
+        ]),
+        (conflict) => conflict.conflict('KNOBA_CATALOG_IDENTITY_IMMUTABLE'),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(knbModelInstalls)
+          .select(odbOracle.count())
+          .into(active)
+          .where(cond.eq(knbModelInstalls.modelName, odbOracle.upper(modelName)))
+          .where(
+            cond.or([
+              cond.eq(knbModelInstalls.status, 'QUEUED'),
+              cond.eq(knbModelInstalls.status, 'RUNNING'),
+            ]),
+          ),
+      )
+      body.ifThen(cond.gt(active, 0), (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'))
+      body.ifThen(
+        cond.eq(existing, 0),
+        (insert) =>
+          insert.insertInto(knbModelCatalog, {
+            id,
+            modelName: odbOracle.upper(modelName),
+            label,
+            languages,
+            dimensions,
+            distanceMetric,
+            maxInputBytes,
+            vocabularyName,
+            maxInputTokens,
+            sizeMb,
+            license,
+            settingId,
+            entryName,
+            passagePrefix,
+            queryPrefix,
+          }),
+        (update) =>
+          update.query(
+            odbQuery()
+              .updateTable(knbModelCatalog)
+              .set({
+                label,
+                languages,
+                sizeMb,
+                license,
+                entryName,
+                distanceMetric,
+                maxInputBytes,
+              })
+              .where(cond.eq(knbModelCatalog.id, id)),
+          ),
+      )
+      body.call(odbSettings.write(settingId, uri, odbLiteral('{"secret":"Y","type":"string"}')))
+    },
+  )
+  const createVocabulary = pkg.proc(
+    'create_vocabulary',
+    {
+      in: {
+        vocabularyName: odbType.string(128),
+        format: odbType.string(4),
+        cased: odbType.number(),
+      },
+    },
+    ({ params: { vocabularyName, format, cased }, body }) => {
+      body.ifThen(
+        cond.or([
+          cond.isNull(vocabularyName),
+          cond.not(cond.regexpLike(vocabularyName, '^KNB_V_[A-F0-9]{32}$', 'c')),
+          cond.isNull(format),
+          cond.not(cond.regexpLike(format, '^(xlm|bert)$', 'c')),
+          cond.isNull(cased),
+          cond.and([cond.ne(cased, 0), cond.ne(cased, 1)]),
+        ]),
+        (invalid) => invalid.invalid('KNOBA_VOCABULARY_CONFIG_INVALID'),
+      )
+      const owner = odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('CURRENT_USER'))
+      const options = {
+        tableName: plsqlExpr.concat(owner, '.KNB_VOCABULARY_STAGE'),
+        columnName: odbLiteral('TOKEN'),
+        vocabularyName: plsqlExpr.concat(owner, '.', vocabularyName),
+        format,
+      }
+      body.ifThen(
+        cond.eq(cased, 1),
+        (sensitive) =>
+          sensitive.call(odbDbmsVectorChain.createVocabulary({ ...options, cased: true })),
+        (insensitive) =>
+          insensitive.call(odbDbmsVectorChain.createVocabulary({ ...options, cased: false })),
+      )
+    },
+  )
+  const installVocabulary = pkg.proc(
+    'install_vocabulary',
+    { in: { catalogId: odbType.string(64) } },
+    ({ params: { catalogId }, body }) => {
+      const {
+        settingId,
+        config,
+        meta,
+        object,
+        url,
+        currentUrl,
+        location,
+        sha,
+        format,
+        cased,
+        maxTokens,
+        name,
+        count,
+        distinctCount,
+        request,
+        response,
+        context,
+        open,
+        timeout,
+        timeoutChanged,
+        attempts,
+        finished,
+        piece,
+        bytes,
+        blob,
+        text,
+        dest,
+        src,
+        lang,
+        warning,
+        model,
+        vocabulary,
+        entry,
+        token,
+        position,
+        end,
+      } = body.variables({
+        settingId: odbType.string(128),
+        config: odbSettings.types.value,
+        meta: odbSettings.types.meta,
+        object: odbJson.object,
+        url: odbType.string(2000),
+        currentUrl: odbType.string(4000),
+        location: odbType.string(4000),
+        sha: odbType.string(64),
+        format: odbType.string(4),
+        cased: odbType.number(),
+        maxTokens: odbType.number(),
+        name: odbType.string(128),
+        count: odbType.integer(),
+        distinctCount: odbType.integer(),
+        request: odbUtlHttp.request,
+        response: odbUtlHttp.response,
+        context: odbUtlHttp.context,
+        open: odbType.boolean(),
+        timeout: odbType.integer(),
+        timeoutChanged: odbType.boolean(),
+        attempts: odbType.integer(),
+        finished: odbType.boolean(),
+        piece: odbType.raw(8192),
+        bytes: odbType.integer(),
+        blob: odbType.blob(),
+        text: odbType.clob(),
+        dest: odbType.integer(),
+        src: odbType.integer(),
+        lang: odbType.integer(),
+        warning: odbType.integer(),
+        model: odbJson.object,
+        vocabulary: odbJson.array,
+        entry: odbJson.array,
+        token: odbType.string(4000),
+        position: odbType.integer(),
+        end: odbType.integer(),
+      })
+      const fail = (target: ProcedureBody) =>
+        target.raiseApplicationError(-20001, odbLiteral('Tokenizer installation failed'))
+      const addToken = (target: ProcedureBody) => {
+        target.ifThen(
+          cond.or([
+            cond.isNull(token),
+            cond.gt(odbOracle.lengthb(token), 4000),
+            cond.gt(odbOracle.instr(token, odbOracle.chr(0)), 0),
+            cond.gt(odbOracle.instr(token, odbOracle.chr(10)), 0),
+            cond.gt(odbOracle.instr(token, odbOracle.chr(13)), 0),
+          ]),
+          fail,
+        )
+        target.insertInto(knbVocabularyStage, { token })
+        target.set(count, plsqlExpr.add(count, 1))
+        target.ifThen(cond.gt(count, 500000), fail)
+      }
+      body.set(open, false)
+      body.set(timeoutChanged, false)
+      body.set(
+        settingId,
+        plsqlExpr.concat(
+          'KNOBA_VOCAB_',
+          odbOracle.upper(odbOracle.replace(catalogId, odbLiteral('-'), odbLiteral('_'))),
+        ),
+      )
+      body.query(
+        odbQuery()
+          .selectFrom(settingsStore)
+          .select(odbOracle.count())
+          .into(count)
+          .where(cond.eq(settingsStore.id, settingId)),
+      )
+      body.ifThen(cond.eq(count, 0), (missing) => missing.return())
+      body.call(odbSettings.read(settingId, config, meta))
+      body.set(object, odbJson.parse(config))
+      body.call(odbJson.onError(object, odbLiteral(1)))
+      body.set(url, odbJson.getString(object, odbLiteral('url')))
+      body.set(sha, odbOracle.upper(odbJson.getString(object, odbLiteral('sha256'))))
+      body.set(format, odbJson.getString(object, odbLiteral('format')))
+      body.set(maxTokens, odbJson.getNumber(object, odbLiteral('maxInputTokens')))
+      body.ifThen(cond.ne(odbJson.isBoolean(odbJson.get(object, odbLiteral('cased'))), true), fail)
+      body.set(cased, 0)
+      body.ifThen(cond.eq(odbJson.getBoolean(object, odbLiteral('cased')), true), (yes) =>
+        yes.set(cased, 1),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(url),
+          cond.not(cond.regexpLike(url, '^https://[a-z0-9][a-z0-9.-]*/[^[:space:]#]*$', 'i')),
+          cond.isNull(sha),
+          cond.not(cond.regexpLike(sha, '^[A-F0-9]{64}$', 'c')),
+          cond.isNull(format),
+          cond.not(cond.regexpLike(format, '^(xlm|bert)$', 'c')),
+          cond.isNull(maxTokens),
+          cond.lt(maxTokens, 42),
+          cond.gt(maxTokens, 1000),
+          cond.ne(maxTokens, odbOracle.trunc(maxTokens)),
+        ]),
+        fail,
+      )
+      body.set(name, plsqlExpr.concat('KNB_V_', odbOracle.substr(sha, 1, 30)))
+      body.ifThen(
+        cond.eq(format, 'xlm'),
+        (yes) => yes.set(name, plsqlExpr.concat(name, '1')),
+        (no) => no.set(name, plsqlExpr.concat(name, '0')),
+      )
+      body.set(name, plsqlExpr.concat(name, odbOracle.toChar(cased)))
+      const existing = odbTable('all_vector_vocab', (table) => ({
+        vocabOwner: table.string(128),
+        vocabName: table.string(128),
+      }))
+      body.query(
+        odbQuery()
+          .selectFrom(existing)
+          .select(odbOracle.count())
+          .into(count)
+          .where(
+            cond.eq(
+              existing.vocabOwner,
+              odbOracle.sysContext(odbLiteral('USERENV'), odbLiteral('CURRENT_USER')),
+            ),
+          )
+          .where(cond.eq(existing.vocabName, name)),
+      )
+      body.ifThen(cond.eq(count, 0), (download) => {
+        download.set(currentUrl, url)
+        download.set(attempts, 0)
+        download.set(finished, false)
+        download.set(bytes, 0)
+        download.call(odbDbmsLob.createTemporary(blob, true, odbDbmsLob.CALL))
+        download.set(context, odbUtlHttp.createRequestContext(false))
+        download.call(odbUtlHttp.getTransferTimeout(timeout))
+        download.call(odbUtlHttp.setTransferTimeout(odbLiteral(60)))
+        download.set(timeoutChanged, true)
+        download.while(cond.and([cond.eq(finished, false), cond.lt(attempts, 4)]), (loop) => {
+          loop.set(attempts, plsqlExpr.add(attempts, 1))
+          loop.set(
+            request,
+            odbUtlHttp.beginRequest(currentUrl, odbLiteral('GET'), odbLiteral('HTTP/1.1'), context),
+          )
+          loop.call(odbUtlHttp.setFollowRedirect(request, odbLiteral(0)))
+          loop.set(response, odbUtlHttp.getResponse(request))
+          loop.set(open, true)
+          loop.ifThen(
+            cond.eq(response.field('status_code', 'NUMBER'), 200),
+            (ok) => {
+              ok.block((read) => {
+                read.while(cond.eq(odbLiteral(1), 1), (part) => {
+                  part.call(odbUtlHttp.readRaw(response, piece, odbLiteral(8192)))
+                  part.set(bytes, plsqlExpr.add(bytes, odbUtlRaw.length(piece)))
+                  part.ifThen(cond.gt(bytes, 33554432), fail)
+                  part.call(odbDbmsLob.writeAppend(blob, odbUtlRaw.length(piece), piece))
+                })
+                read.when(odbUtlHttp.END_OF_BODY, (done) => done.null())
+              })
+              ok.set(finished, true)
+            },
+            (redirect) => {
+              redirect.ifThen(
+                cond.or([
+                  cond.not(cond.regexpLike(url, '^https://huggingface[.]co/', 'i')),
+                  cond.not(
+                    cond.or([
+                      cond.eq(response.field('status_code', 'NUMBER'), 301),
+                      cond.eq(response.field('status_code', 'NUMBER'), 302),
+                      cond.eq(response.field('status_code', 'NUMBER'), 303),
+                      cond.eq(response.field('status_code', 'NUMBER'), 307),
+                      cond.eq(response.field('status_code', 'NUMBER'), 308),
+                    ]),
+                  ),
+                ]),
+                fail,
+              )
+              redirect.call(odbUtlHttp.getHeaderByName(response, odbLiteral('Location'), location))
+              redirect.ifThen(
+                cond.regexpLike(location, '^/[^/]', 'c'),
+                (relative) =>
+                  relative.set(currentUrl, plsqlExpr.concat('https://huggingface.co', location)),
+                (absolute) => {
+                  absolute.ifThen(
+                    cond.not(
+                      cond.regexpLike(
+                        location,
+                        '^https://(huggingface[.]co|us[.]aws[.]cdn[.]hf[.]co)/[^[:space:]#]*$',
+                        'i',
+                      ),
+                    ),
+                    fail,
+                  )
+                  absolute.set(currentUrl, location)
+                },
+              )
+            },
+          )
+          loop.call(odbUtlHttp.endResponse(response))
+          loop.set(open, false)
+        })
+        download.ifThen(cond.eq(finished, false), fail)
+        download.call(odbUtlHttp.setTransferTimeout(timeout))
+        download.set(timeoutChanged, false)
+        download.call(odbUtlHttp.destroyRequestContext(context))
+        download.set(context, null)
+        download.ifThen(
+          cond.or([
+            cond.eq(bytes, 0),
+            cond.ne(odbOracle.rawToHex(odbDbmsCrypto.hash(blob, odbDbmsCrypto.HASH_SH256)), sha),
+          ]),
+          fail,
+        )
+        download.set(dest, 1)
+        download.set(src, 1)
+        download.set(lang, 0)
+        download.call(odbDbmsLob.createTemporary(text, true, odbDbmsLob.CALL))
+        download.call(
+          odbDbmsLob.convertToClob(
+            text,
+            blob,
+            odbDbmsLob.LOBMAXSIZE,
+            dest,
+            src,
+            odbOracle.nlsCharsetId(odbLiteral('AL32UTF8')),
+            lang,
+            warning,
+          ),
+        )
+        download.ifThen(cond.ne(warning, 0), fail)
+        download.call(odbDbmsLob.freeTemporary(blob))
+        download.set(blob, null)
+        download.query(odbQuery().deleteFrom(knbVocabularyStage))
+        download.set(count, 0)
+        download.ifThen(
+          cond.eq(format, 'xlm'),
+          (xlm) => {
+            xlm.set(model, odbJson.parse(text))
+            xlm.call(odbJson.onError(model, odbLiteral(1)))
+            xlm.set(model, odbJson.asObject(odbJson.get(model, odbLiteral('model'))))
+            xlm.call(odbJson.onError(model, odbLiteral(1)))
+            xlm.ifThen(cond.ne(odbJson.getString(model, odbLiteral('type')), 'Unigram'), fail)
+            xlm.set(vocabulary, odbJson.getArray(model, odbLiteral('vocab')))
+            xlm.ifThen(
+              cond.or([
+                cond.eq(odbJson.getSize(vocabulary), 0),
+                cond.gt(odbJson.getSize(vocabulary), 500000),
+              ]),
+              fail,
+            )
+            xlm.forRange(
+              'vocabulary_index',
+              0,
+              plsqlExpr.subtract(odbJson.getSize(vocabulary), 1),
+              (i, each) => {
+                each.set(entry, odbJson.asArray(odbJson.get(vocabulary, i)))
+                each.set(token, odbJson.getString(entry, odbLiteral(0)))
+                addToken(each)
+              },
+            )
+          },
+          (bert) => {
+            bert.set(position, 1)
+            bert.while(cond.lte(position, odbDbmsLob.getLength(text)), (line) => {
+              line.set(
+                end,
+                plsqlExpr.cast<'PLS_INTEGER'>(odbDbmsLob.instr(text, odbOracle.chr(10), position)),
+              )
+              line.ifThen(cond.eq(end, 0), (last) =>
+                last.set(
+                  end,
+                  plsqlExpr.cast<'PLS_INTEGER'>(plsqlExpr.add(odbDbmsLob.getLength(text), 1)),
+                ),
+              )
+              line.ifThen(cond.gt(plsqlExpr.subtract(end, position), 4001), fail)
+              line.set(token, odbDbmsLob.substr(text, plsqlExpr.subtract(end, position), position))
+              line.ifThen(cond.eq(odbOracle.substr(token, -1), odbOracle.chr(13)), (cr) =>
+                cr.set(
+                  token,
+                  odbOracle.substr(token, 1, plsqlExpr.subtract(odbOracle.length(token), 1)),
+                ),
+              )
+              addToken(line)
+              line.set(position, plsqlExpr.add(end, 1))
+            })
+          },
+        )
+        download.query(
+          odbQuery()
+            .selectFrom(knbVocabularyStage)
+            .select(odbOracle.countDistinct(knbVocabularyStage.token))
+            .into(distinctCount),
+        )
+        download.ifThen(cond.or([cond.eq(count, 0), cond.ne(count, distinctCount)]), fail)
+        download.call(createVocabulary.invoke(name, format, cased))
+        download.query(odbQuery().deleteFrom(knbVocabularyStage))
+        download.call(odbDbmsLob.freeTemporary(text))
+        download.set(text, null)
+      })
+      body.query(
+        odbQuery()
+          .updateTable(knbModelCatalog)
+          .set({ vocabularyName: name, maxInputTokens: maxTokens })
+          .where(cond.eq(knbModelCatalog.id, catalogId)),
+      )
+      body.whenOthers((handler) => {
+        for (const [condition, statement] of [
+          [cond.eq(open, true), odbUtlHttp.endResponse(response)],
+          [cond.isNotNull(context), odbUtlHttp.destroyRequestContext(context)],
+          [cond.eq(timeoutChanged, true), odbUtlHttp.setTransferTimeout(timeout)],
+          [cond.eq(odbDbmsLob.isTemporary(blob), 1), odbDbmsLob.freeTemporary(blob)],
+          [cond.eq(odbDbmsLob.isTemporary(text), 1), odbDbmsLob.freeTemporary(text)],
+        ] as const) {
+          handler.ifThen(condition, (then) =>
+            then.block((cleanup) => {
+              cleanup.call(statement)
+              cleanup.whenOthers((ignored) => ignored.null())
+            }),
+          )
+        }
+        handler.raise()
+      })
+    },
+  )
+  return { configure, createVocabulary, installVocabulary }
+})
 
 const generalCollectionId = '00000000000000000000000000000000'
 const collectionPermissionPrefix = 'knoba.collection.read.'
@@ -157,22 +814,6 @@ export const knbJobs = odbTable('knb_index_jobs', (table) => ({
     columns.createdAt,
     columns.id,
   ])
-
-const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
-  modelName: table.string(123).primaryKey(),
-  settingId: table.string(128).notNull(),
-  entryName: table.string(255),
-  temporarySource: table.string(1).notNull(),
-  reindexAfterInstall: table.string(1).notNull().default('N'),
-  status: table.string(16).notNull(),
-  dimensions: table.number().precision(10),
-  error: table.string(2000),
-  createdAt: table.timestamp().notNull().defaultUtcTimestamp(),
-  updatedAt: table.timestamp(),
-}))
-  .check('knb_model_installs_status', "status IN ('QUEUED', 'RUNNING', 'INSTALLED', 'FAILED')")
-  .check('knb_model_installs_source', "temporary_source IN ('Y', 'N')")
-  .index('knb_model_installs_queue', (columns) => [columns.status, columns.createdAt])
 
 const knbVectors = odbTable('knb_chunk_vectors', (table) => ({
   chunkId: table.guid().primaryKey(),
@@ -3623,7 +4264,8 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
                 .select([modelCatalog.modelName, modelCatalog.settingId, modelCatalog.entryName])
                 .into(name, settingId, entryName)
                 .where(cond.eq(modelCatalog.id, catalogId))
-                .where(cond.isNotNull(sourceSettings.value)),
+                .where(cond.isNotNull(sourceSettings.value))
+                .forUpdate(),
             )
             find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_MODEL_UNAVAILABLE'))
           })
@@ -3849,6 +4491,7 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
           pending.settingId,
           pending.entryName,
           pending.temporarySource,
+          catalog.id,
           catalog.dimensions,
         ])
         .where(cond.eq(pending.status, 'QUEUED'))
@@ -3927,6 +4570,15 @@ export const knobaPackage: Package<Record<never, never>> = odbPackage('pck_knoba
               invalid.raiseApplicationError(-20001, error)
             },
           )
+          work.ifThen(cond.isNotNull(installation.column('id')), (catalogModel) => {
+            catalogModel.set(
+              error,
+              odbLiteral(
+                'Tokenizer installation failed. Check its URL, checksum and network access.',
+              ),
+            )
+            catalogModel.call(knbCatalogSetup.installVocabulary(installation.column('id')))
+          })
           work.set(error, installationError)
           work.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
             temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
@@ -4639,8 +5291,8 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbJobs)
   .install(knbModelCatalog)
   .install(knbVocabularyStage)
-  .install(knbCatalogSetup)
   .install(knbModelInstalls)
+  .install(knbCatalogSetup)
   .install(knbVectorStorage)
   .install(knobaPackage)
   .install(

@@ -78,6 +78,9 @@ vi.mock('../../../cli/src/adapters/secrets-store.js', () => ({
     get() {
       return state.schema
     }
+    load() {
+      process.env.ODBVUE_ADB_SCHEMA_USERNAME = state.schema.trim()
+    }
   },
 }))
 vi.mock('../../../cli/src/adapters/config-store.js', () => ({
@@ -631,139 +634,87 @@ describe('CLI SMTP, JWT, and application URL settings setup', () => {
     expect(state.connection.commit).toHaveBeenCalledOnce()
   })
 
-  it('imports a shared vocabulary once and maps both models to its content fingerprint', async () => {
+  it('stores tokenizer configuration without downloading it and grants its exact hosts', async () => {
     const config = {
       ...modelCatalogEntry,
-      vocabulary_file: 'tokens.json',
+      vocabulary_url: 'https://huggingface.co/example/resolve/revision/tokenizer.json',
+      vocabulary_sha256: 'a'.repeat(64),
       vocabulary_format: 'xlm',
       vocabulary_cased: true,
       max_input_tokens: 512,
     }
-    state.readFile
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          ...completeSettingsFile,
-          knoba_model_catalog: { small: config, base: { ...config, model_name: 'E5_BASE' } },
-        }),
-      )
-      .mockResolvedValue(
-        JSON.stringify({
-          model: {
-            type: 'Unigram',
-            vocab: [
-              ['one', 0],
-              ['two', 1],
-            ],
-          },
-        }),
-      )
-    state.connection.execute.mockResolvedValueOnce({ rows: [] })
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: { small: config, base: { ...config, model_name: 'E5_BASE' } },
+      }),
+    )
     await runSetupSettings('settings.json')
-    expect(state.connection.executeMany).toHaveBeenCalledOnce()
-    expect(state.connection.executeMany.mock.calls[0]).toEqual([
-      'INSERT INTO APP.knb_vocabulary_stage (token) VALUES (:token)',
-      [{ token: 'one' }, { token: 'two' }],
-    ])
-    const create = state.connection.execute.mock.calls.find(([sql]) =>
-      sql.includes('APP.knb_catalog_setup.create_vocabulary'),
-    )
-    expect(create?.[1]).toEqual({
-      vocabulary_name: expect.stringMatching(/^KNB_V_[A-F0-9]{32}$/),
-      vocabulary_format: 'xlm',
-      vocabulary_cased: 1,
+    const [sql, values] = state.connection.execute.mock.calls[0]!
+    expect(sql).toContain("APP.odb_settings.write('KNOBA_VOCAB_SMALL', :vocab_small")
+    expect(sql).toContain('APP.odb_acl.add_http(:model_0_vocabulary_host, 443)')
+    expect(sql).toContain("APP.odb_acl.add_http('us.aws.cdn.hf.co', 443)")
+    expect(sql).not.toContain(config.vocabulary_url)
+    expect(values).toMatchObject({
+      model_0_vocabulary_name: null,
+      model_0_max_input_tokens: null,
+      model_0_vocabulary_host: 'huggingface.co',
+      vocab_small: JSON.stringify({
+        url: config.vocabulary_url,
+        sha256: config.vocabulary_sha256,
+        format: 'xlm',
+        cased: true,
+        maxInputTokens: 512,
+      }),
     })
-    const settingsCall = state.connection.execute.mock.calls.find(([sql]) =>
-      sql.includes('APP.knb_catalog_setup.configure'),
-    )
-    expect(settingsCall?.[1]).toMatchObject({
-      model_0_vocabulary_name: create?.[1]?.vocabulary_name,
-      model_1_vocabulary_name: create?.[1]?.vocabulary_name,
-      model_0_max_input_tokens: 512,
-      model_1_max_input_tokens: 512,
-    })
+    expect(state.readFile).toHaveBeenCalledOnce()
+    expect(state.connection.executeMany).not.toHaveBeenCalled()
     expect(state.connection.commit).toHaveBeenCalledOnce()
   })
 
-  it('rejects invalid vocabulary input before opening a database connection', async () => {
-    state.readFile
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          ...completeSettingsFile,
-          knoba_model_catalog: {
-            small: {
-              ...modelCatalogEntry,
-              vocabulary_file: 'tokens.json',
-              vocabulary_format: 'xlm',
-              vocabulary_cased: true,
-              max_input_tokens: 512,
-            },
+  it.each([
+    { vocabulary_url: 'http://example.test/tokens', vocabulary_sha256: 'a'.repeat(64) },
+    { vocabulary_url: 'https://example.test/tokens', vocabulary_sha256: 'bad' },
+    { vocabulary_url: 'https://example.test/tokens', vocabulary_sha256: null },
+  ])('rejects invalid or incomplete tokenizer sources before connecting', async (source) => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: {
+          small: {
+            ...modelCatalogEntry,
+            ...source,
+            vocabulary_format: 'bert',
+            vocabulary_cased: false,
+            max_input_tokens: 256,
           },
-        }),
-      )
-      .mockResolvedValueOnce(
-        JSON.stringify({ model: { type: 'Unigram', vocab: [['same'], ['same']] } }),
-      )
-    await expect(runSetupSettings('settings.json')).rejects.toThrow(
-      'Invalid or duplicate model vocabulary tokens',
+        },
+      }),
     )
+    await expect(runSetupSettings('settings.json')).rejects.toThrow()
     expect(state.connected).not.toHaveBeenCalled()
   })
 
-  it('reuses an existing vocabulary without staging tokens', async () => {
-    state.readFile
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          ...completeSettingsFile,
-          knoba_model_catalog: {
-            small: {
-              ...modelCatalogEntry,
-              vocabulary_file: 'vocab.txt',
-              vocabulary_format: 'bert',
-              vocabulary_cased: false,
-              max_input_tokens: 256,
-            },
+  it('rejects tokenizer metadata that exceeds the database setting size', async () => {
+    state.readFile.mockResolvedValue(
+      JSON.stringify({
+        ...completeSettingsFile,
+        knoba_model_catalog: {
+          small: {
+            ...modelCatalogEntry,
+            vocabulary_url: `https://example.test/${'x'.repeat(1900)}`,
+            vocabulary_sha256: 'a'.repeat(64),
+            vocabulary_format: 'bert',
+            vocabulary_cased: false,
+            max_input_tokens: 256,
           },
-        }),
-      )
-      .mockResolvedValueOnce('one\ntwo\n')
-    state.connection.execute.mockResolvedValueOnce({ rows: [{ VOCAB_NAME: 'present' }] })
-    await runSetupSettings('settings.json')
-    expect(state.connection.executeMany).not.toHaveBeenCalled()
-    expect(
-      state.connection.execute.mock.calls.some(([sql]) =>
-        sql.includes('APP.knb_catalog_setup.create_vocabulary'),
-      ),
-    ).toBe(false)
-    expect(state.connection.commit).toHaveBeenCalledOnce()
-  })
-
-  it('does not write settings when vocabulary creation fails', async () => {
-    state.readFile
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          ...completeSettingsFile,
-          knoba_model_catalog: {
-            small: {
-              ...modelCatalogEntry,
-              vocabulary_file: 'vocab.txt',
-              vocabulary_format: 'bert',
-              vocabulary_cased: false,
-              max_input_tokens: 256,
-            },
-          },
-        }),
-      )
-      .mockResolvedValueOnce('one\ntwo\n')
-    state.connection.execute
-      .mockResolvedValueOnce({ rows: [] })
-      .mockRejectedValueOnce(new Error('Vocabulary creation failed'))
-    await expect(runSetupSettings('settings.json')).rejects.toThrow('Vocabulary creation failed')
-    expect(
-      state.connection.execute.mock.calls.some(([sql]) =>
-        sql.includes('APP.knb_catalog_setup.configure'),
-      ),
-    ).toBe(false)
-    expect(state.connection.commit).not.toHaveBeenCalled()
+        },
+      }),
+    )
+    await expect(runSetupSettings('settings.json')).rejects.toThrow(
+      'Tokenizer configuration is too long',
+    )
+    expect(state.connected).not.toHaveBeenCalled()
   })
 
   it('rolls back catalog setup if database configuration fails', async () => {

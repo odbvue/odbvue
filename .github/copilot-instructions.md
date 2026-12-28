@@ -2,7 +2,7 @@
 
 ## Change validation
 
-- After implementing changes, run the affected parts through `pnpm check`. This runs formatting fixes, lint, type-checking, and unit tests for the affected package(s).
+- After implementing change, run the affected parts through `pnpm check`. This runs formatting fixes, lint, type-checking, and unit tests for the affected package(s). But start running and fixing only after all changes in that session are implemented, to avoid partial checks and inconsistent states.
 - Do not run E2E tests or database checks through MCP or `ov d*` commands unless explicitly asked to do so.
 
 ## Database authoring and validation

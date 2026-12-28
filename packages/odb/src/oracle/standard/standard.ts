@@ -390,6 +390,9 @@ export const odbOracle = {
       ? new PlsqlExpression('NUMBER', 'COUNT(*)')
       : call('NUMBER', 'COUNT', [value])
   },
+  countDistinct(value: PlsqlRenderable): PlsqlExpression<'NUMBER'> {
+    return new PlsqlExpression('NUMBER', `COUNT(DISTINCT ${renderPlsql(value)})`)
+  },
 
   /** `CHR(<code>)` -> VARCHAR2 */
   chr(code: PlsqlRenderable | number): PlsqlExpression<'VARCHAR2'> {

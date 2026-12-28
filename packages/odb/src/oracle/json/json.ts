@@ -3,6 +3,7 @@ import {
   PlsqlStatement,
   renderPlsql,
   type PlsqlRenderable,
+  type PlsqlValue,
 } from '../../schema/attribute.js'
 
 function method<T extends string>(
@@ -36,6 +37,9 @@ export const odbJson = {
   asObject(element: PlsqlRenderable): PlsqlExpression<'JSON_OBJECT_T'> {
     return new PlsqlExpression('JSON_OBJECT_T', `TREAT(${renderPlsql(element)} AS JSON_OBJECT_T)`)
   },
+  asArray(element: PlsqlRenderable): PlsqlExpression<'JSON_ARRAY_T'> {
+    return new PlsqlExpression('JSON_ARRAY_T', `TREAT(${renderPlsql(element)} AS JSON_ARRAY_T)`)
+  },
   onError(value: PlsqlRenderable, mode: PlsqlRenderable): PlsqlStatement {
     return new PlsqlStatement(`${renderPlsql(value)}.on_error(${renderPlsql(mode)})`)
   },
@@ -60,7 +64,10 @@ export const odbJson = {
   getBoolean(object: PlsqlRenderable, key: PlsqlRenderable): PlsqlExpression<'BOOLEAN'> {
     return method('BOOLEAN', object, 'get_boolean', key)
   },
-  getArray(object: PlsqlRenderable, key: PlsqlRenderable): PlsqlExpression<'JSON_ARRAY_T'> {
+  getArray(
+    object: string | PlsqlValue<'JSON_OBJECT_T'>,
+    key: PlsqlRenderable,
+  ): PlsqlExpression<'JSON_ARRAY_T'> {
     return method('JSON_ARRAY_T', object, 'get_array', key)
   },
   getSize(array: PlsqlRenderable): PlsqlExpression<'NUMBER'> {

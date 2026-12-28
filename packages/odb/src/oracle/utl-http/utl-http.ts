@@ -59,6 +59,13 @@ export const odbUtlHttp = {
   getResponse(request: PlsqlRenderable): PlsqlExpression<'UTL_HTTP.RESP'> {
     return new PlsqlExpression('UTL_HTTP.RESP', `UTL_HTTP.GET_RESPONSE(${renderPlsql(request)})`)
   },
+  getHeaderByName(
+    response: PlsqlRenderable,
+    name: PlsqlRenderable,
+    value: PlsqlRenderable,
+  ): PlsqlStatement {
+    return call('GET_HEADER_BY_NAME', response, name, value)
+  },
   readRaw(
     response: PlsqlRenderable,
     buffer: PlsqlRenderable,

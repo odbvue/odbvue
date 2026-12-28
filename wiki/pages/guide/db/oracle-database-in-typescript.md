@@ -452,7 +452,7 @@ How it works:
 
 - Each package is created under a colored physical name, e.g. `PCK_APP_BLUE` / `PCK_APP_GREEN`.
 - A stable synonym (`PCK_APP`) points at the active color. All callers reference the synonym, so they resolve to whichever color is live.
-- On each redeploy the framework compiles the **idle** color (the copy nobody is using), then repoints the synonym. Because the recompiled copy is never in use, there is no library-cache lock contention (`ORA-04021`).
+- On each redeploy the framework compiles the **idle** color (the copy nobody is using), checks Oracle's compilation errors, then repoints the synonym. If compilation fails, the migration reports the first error without switching the synonym or updating the registry. Because the recompiled copy is never in use, there is no library-cache lock contention (`ORA-04021`).
 - The active color per object is tracked in the ODB-owned `odb_migration_objects` registry table.
 - `down` reverts by swapping the synonym back to the previous color, which is still present — an instant rollback with no recompile. The first install's `down` drops the package and synonym outright.
 

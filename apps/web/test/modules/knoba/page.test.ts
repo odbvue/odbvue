@@ -160,7 +160,7 @@ describe('Knoba tables', () => {
     })
   })
 
-  it('only queues custom installation and reindexing after confirmation and preserves errors', async () => {
+  it('only queues catalog installation and reindexing after confirmation and preserves errors', async () => {
     const error = Object.assign(new Error('failed'), { status: 500, request: '/knoba/models' })
     post.mockResolvedValue({ data: null, error, status: 500, headers: null })
     const wrapper = mount(ModelsTab, {
@@ -181,29 +181,18 @@ describe('Knoba tables', () => {
           VOvTable: table,
           VOvDialog: dialog,
           VBtn: { template: '<button><slot /></button>' },
-          VTextField: {
-            props: ['modelValue'],
-            emits: ['update:modelValue'],
-            template:
-              '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-          },
+          VTextField: true,
         },
       },
     })
     wrappers.push(wrapper)
     wrapper.getComponent(table).vm.$emit('action', 'knoba.installModel', [])
     await flushPromises()
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === en['knoba.customModel'])!
-      .trigger('click')
-    const fields = wrapper.findAll('input')
-    await fields[0]!.setValue(' CUSTOM ')
-    await fields[1]!.setValue(' https://example.test/model.onnx ')
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === en['knoba.installAndReindex'])!
-      .trigger('click')
+    const catalog = wrapper.findAllComponents(table)[1]!
+    expect(wrapper.text()).not.toContain('Advanced: install from a custom URL')
+    const row = { id: 'mini', modelName: 'MINI', availability: 'AVAILABLE' }
+    catalog.vm.$emit('action', 'knoba.installAndReindex', [], row)
+    await flushPromises()
     const confirm = wrapper
       .findAllComponents(dialog)
       .find((item) => item.props('title') === en['knoba.installAndReindex'])!
@@ -211,15 +200,12 @@ describe('Knoba tables', () => {
     confirm.vm.$emit('update:modelValue', false)
     await flushPromises()
     expect(post).not.toHaveBeenCalled()
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === en['knoba.installAndReindex'])!
-      .trigger('click')
+    catalog.vm.$emit('action', 'knoba.installAndReindex', [], row)
+    await flushPromises()
     confirm.vm.$emit('submit')
     await flushPromises()
     expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/models', {
-      modelName: 'CUSTOM',
-      uri: 'https://example.test/model.onnx',
+      catalogId: 'mini',
       reindexAfterInstall: true,
     })
     expect(wrapper.findAllComponents(dialog)[0]!.props('modelValue')).toBe(true)

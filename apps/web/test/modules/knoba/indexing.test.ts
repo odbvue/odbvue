@@ -1033,6 +1033,7 @@ describe('Knoba indexing feedback', () => {
       const actions = (catalog.props('options') as OvTableOptions).columns[2]!
       expect(actions.align).toBe('right')
       expect(OvActionFormat('AVAILABLE', actions.actions![0]!)).not.toHaveProperty('hidden', true)
+      expect(OvActionFormat('FAILED', actions.actions![0]!)).not.toHaveProperty('hidden', true)
       expect(OvActionFormat('INSTALLED', actions.actions![0]!)).toHaveProperty('hidden', true)
       const details = (catalog.props('options') as OvTableOptions).expand!.items
       expect(details.map(({ label }) => label)).toEqual([
@@ -1086,7 +1087,7 @@ describe('Knoba indexing feedback', () => {
     expect(wrapper.findAllComponents(table)).toHaveLength(1)
   })
 
-  it('does not request unconfigured models and clears a custom URL on failure', async () => {
+  it('does not request unconfigured models and reports catalog installation failures', async () => {
     const wrapper = await setup()
     await click(wrapper, 'models-tab')
     wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
@@ -1098,20 +1099,31 @@ describe('Knoba indexing feedback', () => {
     })
     await flushPromises()
     expect(post).not.toHaveBeenCalled()
-    await click(wrapper, en['knoba.customModel'])
-    const inputs = wrapper.findAll('input')
-    await inputs[0]!.setValue('MY_MODEL')
-    await inputs[1]!.setValue('https://objectstorage.example/secret.onnx')
     const error = Object.assign(new Error('Conflict'), { status: 409, request: '/knoba/models' })
     post.mockResolvedValueOnce({ data: null, error, status: 409, headers: null })
-    await click(wrapper, en['knoba.installModel'])
-    expect(post).toHaveBeenCalledWith('/knoba/models', {
-      modelName: 'MY_MODEL',
-      uri: 'https://objectstorage.example/secret.onnx',
+    catalog.vm.$emit('action', 'knoba.installModel', [], {
+      id: 'mini',
+      modelName: 'MINI',
+      availability: 'AVAILABLE',
     })
-    expect((inputs[1]!.element as HTMLInputElement).value).toBe('')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'mini' })
     expect(notify).toHaveBeenCalledWith(error)
     expect(success).not.toHaveBeenCalled()
     expect(refetch).not.toHaveBeenCalled()
+  })
+
+  it('allows a failed catalog installation to be retried', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'models-tab')
+    wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
+    await flushPromises()
+    wrapper.findAllComponents(table)[1]!.vm.$emit('action', 'knoba.installModel', [], {
+      id: 'mini',
+      modelName: 'MINI',
+      availability: 'FAILED',
+    })
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'mini' })
   })
 })

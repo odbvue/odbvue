@@ -3,13 +3,13 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 
 import { Column, emitColumnDef, type ColumnOptions, type ColumnType } from './schema/column.js'
-import { odbLiteral, PlsqlStatement } from './schema/attribute.js'
+import { cond, odbLiteral, plsqlExpr, PlsqlStatement } from './schema/attribute.js'
 import { odbOrdsSchema } from './ords.js'
 import { odbQuery } from './query/index.js'
 import { odbOracle } from './oracle/index.js'
 import { type Schema } from './schema/schema.js'
-import { type Table } from './schema/table.js'
-import { odbBlock, type AnyQueryBuilder } from './schema/package.js'
+import { odbTable, type Table } from './schema/table.js'
+import { odbBlock, odbType, type AnyQueryBuilder } from './schema/package.js'
 import type { OdbApplication } from './schema/package.js'
 import { emitApplicationOrdsDownSql, emitApplicationOrdsSql } from './application.js'
 import { compileApplicationEndpoints } from './schema/package.js'
@@ -115,6 +115,48 @@ function physicalName(objectName: string, color: BlueGreenColor): string {
 /** Repoint the stable synonym at the colored physical object. */
 function synonymSwapSql(schema: string, publicName: string, physical: string): string {
   return `CREATE OR REPLACE SYNONYM ${schema}.${publicName} FOR ${schema}.${physical};`
+}
+
+function packageCompilationCheck(schema: string, physical: string): string {
+  const errors = odbTable('all_errors', (table) => ({
+    owner: table.string(128),
+    objectName: table.string('name', 128),
+    type: table.string(12),
+    attribute: table.string(9),
+    sequence: table.number(),
+    line: table.number(),
+    text: table.string(4000),
+  }))
+  return odbBlock((body) => {
+    const { line, detail } = body.variables({
+      line: odbType.number(),
+      detail: odbType.string(1500),
+    })
+    body.block((check) => {
+      check.query(
+        odbQuery()
+          .selectFrom(errors)
+          .select([errors.line, odbOracle.substrb(errors.text, 1, 1500)])
+          .into(line, detail)
+          .where(cond.eq(errors.owner, odbLiteral(schema)))
+          .where(cond.eq(errors.objectName, odbLiteral(physical)))
+          .where(cond.or([cond.eq(errors.type, 'PACKAGE'), cond.eq(errors.type, 'PACKAGE BODY')]))
+          .where(cond.eq(errors.attribute, 'ERROR'))
+          .orderBy(errors.sequence)
+          .limit(1),
+      )
+      check.raiseApplicationError(
+        -20001,
+        plsqlExpr.concat(
+          `Package ${schema}.${physical} compilation failed at line `,
+          odbOracle.toChar(line),
+          ': ',
+          detail,
+        ),
+      )
+      check.when('NO_DATA_FOUND', (none) => none.null())
+    })
+  })
 }
 
 /** Drop the synonym, tolerating a missing synonym (ORA-01434 / ORA-01432). */
@@ -354,6 +396,7 @@ export class MigrationBuilder {
           const entry = resolvePlanEntry(plan, artifact.objectName)
           const physical = physicalName(artifact.objectName, entry.color)
           sql.push(artifact.toSQLUp({ schema, physicalName: physical }))
+          sql.push(packageCompilationCheck(schema, physical))
           sql.push(synonymSwapSql(schema, artifact.objectName, physical))
           sql.push(
             registryMergeSql(schema, artifact.objectName, 'PACKAGE', entry.color, migrationName),

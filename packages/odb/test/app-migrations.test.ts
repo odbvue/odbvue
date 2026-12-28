@@ -1690,6 +1690,50 @@ describe('app-owned ORDS migrations', () => {
     expect(prefixes).toContain('p_query := NULL')
   })
 
+  it('installs a bounded, verified tokenizer before completing a catalog model installation', async () => {
+    const { knbCatalogSetup } = await migrations['00000000000004-knoba']()
+    const sql = knbCatalogSetup.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_vocabulary(', sql.indexOf('PACKAGE BODY'))
+    const installer = sql.slice(start, sql.indexOf('END install_vocabulary;', start))
+    expect(installer).toContain('FROM odb_settings_store WHERE id = l_setting_id')
+    expect(installer).toContain('FROM all_vector_vocab')
+    expect(installer).toContain('UTL_HTTP.SET_FOLLOW_REDIRECT(l_request, 0)')
+    expect(installer).toContain('us[.]aws[.]cdn[.]hf[.]co')
+    expect(installer).toContain('l_bytes > 33554432')
+    expect(installer).toContain(
+      'RAWTOHEX(DBMS_CRYPTO.HASH(l_blob, DBMS_CRYPTO.HASH_SH256)) != l_sha',
+    )
+    expect(installer).toContain("l_model.get_string('type') != 'Unigram'")
+    expect(installer).toContain('l_vocabulary.get_size() > 500000')
+    expect(installer).toContain('TREAT(l_vocabulary.get(l_vocabulary_index) AS JSON_ARRAY_T)')
+    expect(installer).not.toContain('l_vocabulary.get_array(')
+    expect(installer).toContain('COUNT(DISTINCT token)')
+    expect(installer.indexOf('create_vocabulary(l_name, l_format, l_cased)')).toBeLessThan(
+      installer.indexOf('UPDATE knb_model_catalog SET vocabulary_name = l_name'),
+    )
+    expect(installer).toContain('UTL_HTTP.END_RESPONSE(l_response)')
+    expect(installer).toContain('DBMS_LOB.FREETEMPORARY(l_blob)')
+    expect(installer).toContain('RAISE;')
+    const configureStart = sql.indexOf('PROCEDURE configure(', sql.indexOf('PACKAGE BODY'))
+    const configure = sql.slice(configureStart, sql.indexOf('END configure;', configureStart))
+    expect(configure).toContain('WHERE id = p_id FOR UPDATE')
+    expect(configure).toContain("status = 'QUEUED' OR status = 'RUNNING'")
+    expect(configure).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const knoba = knobaPackage.toSQLUp()
+    const queueStart = knoba.indexOf('PROCEDURE install_model(', knoba.indexOf('PACKAGE BODY'))
+    const queue = knoba.slice(queueStart, knoba.indexOf('END install_model;', queueStart))
+    expect(queue).toContain('settings.value IS NOT NULL FOR UPDATE')
+    const workerStart = knoba.indexOf('PROCEDURE install_model_job IS')
+    const worker = knoba.slice(workerStart, knoba.indexOf('END install_model_job;', workerStart))
+    expect(worker.indexOf('knb_catalog_setup.install_vocabulary(installation.id)')).toBeGreaterThan(
+      0,
+    )
+    expect(worker.indexOf('knb_catalog_setup.install_vocabulary(installation.id)')).toBeLessThan(
+      worker.indexOf("status = 'INSTALLED'"),
+    )
+  })
+
   it('qualifies the catalog installation lookup when both tables have an id', async () => {
     const { knobaPackage } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })

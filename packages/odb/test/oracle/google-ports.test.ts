@@ -87,6 +87,9 @@ describe('Oracle ports used by Google OIDC', () => {
     expect(odbJson.parse('document').toSQL()).toBe('JSON_OBJECT_T.PARSE(document)')
     expect(odbJson.parseArray('document').toSQL()).toBe('JSON_ARRAY_T.PARSE(document)')
     expect(odbJson.asObject('element').toSQL()).toBe('TREAT(element AS JSON_OBJECT_T)')
+    expect(odbJson.asArray(odbJson.get('array', odbLiteral(0))).toSQL()).toBe(
+      'TREAT(array.get(0) AS JSON_ARRAY_T)',
+    )
     expect(odbJson.onError('object', odbLiteral(1)).toSQL()).toBe('object.on_error(1)')
     expect(odbJson.has('object', odbLiteral("a'b")).toSQL()).toBe("object.has('a''b')")
     expect(odbJson.getKeys('object').toSQL()).toBe('object.get_keys()')

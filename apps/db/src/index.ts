@@ -1,1 +1,1 @@
-export { knbCatalogSetup, knbVocabularyStage } from './knoba-model-catalog.js'
+export { knbCatalogSetup, knbVocabularyStage } from './migrations/00000000000004-knoba.js'

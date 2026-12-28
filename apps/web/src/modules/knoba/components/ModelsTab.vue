@@ -14,34 +14,6 @@
         @fetch="fetchCatalog"
         @action="catalogAction"
       />
-      <v-btn variant="text" @click="showCustom = !showCustom">
-        {{ t('knoba.customModel') }}
-      </v-btn>
-      <div v-if="showCustom">
-        <p>{{ t('knoba.modelInstallHint') }}</p>
-        <v-text-field v-model="newModelName" :label="t('knoba.modelName')" />
-        <v-text-field
-          v-model="modelUri"
-          type="password"
-          autocomplete="off"
-          :label="t('knoba.modelUri')"
-        />
-        <div class="d-flex flex-wrap ga-2">
-          <v-btn
-            :loading="installing"
-            :disabled="installing || !newModelName.trim() || !modelUri.trim()"
-            @click="installCustom(false)"
-          >
-            {{ t('knoba.installModel') }}
-          </v-btn>
-          <v-btn
-            :disabled="installing || !newModelName.trim() || !modelUri.trim()"
-            @click="installCustom(true)"
-          >
-            {{ t('knoba.installAndReindex') }}
-          </v-btn>
-        </div>
-      </div>
     </template>
   </v-ov-dialog>
   <v-ov-dialog
@@ -88,9 +60,6 @@ const http = useHttp()
 const ui = useUi()
 const modelsTable = useTemplateRef('modelsTable')
 const showCatalog = ref(false)
-const showCustom = ref(false)
-const newModelName = ref('')
-const modelUri = ref('')
 const installing = ref(false)
 const activeModel = ref<string | null>(null)
 const selectedModel = ref('')
@@ -100,7 +69,7 @@ const confirmReindex = ref(false)
 const confirmInstallReindex = ref(false)
 const pendingInstall = ref<{
   modelName: string
-  body: { catalogId: string } | { modelName: string; uri: string }
+  body: { catalogId: string }
 }>()
 const working = ref(false)
 const busy = computed(
@@ -112,12 +81,6 @@ const busy = computed(
     props.status.indexingCount > 0,
 )
 
-watch(showCatalog, (open) => {
-  if (!open) {
-    showCustom.value = false
-    modelUri.value = ''
-  }
-})
 watch(confirmInstallReindex, (open) => {
   if (!open) pendingInstall.value = undefined
 })
@@ -242,6 +205,7 @@ const catalogOptions = computed<OvTableOptions>(() => ({
           key: 'availability',
           format: [
             { rules: { type: 'equals', params: 'AVAILABLE' }, icon: '$mdiDownload' },
+            { rules: { type: 'equals', params: 'FAILED' }, icon: '$mdiDownload' },
             { hidden: true },
           ],
         },
@@ -251,6 +215,7 @@ const catalogOptions = computed<OvTableOptions>(() => ({
           key: 'availability',
           format: [
             { rules: { type: 'equals', params: 'AVAILABLE' }, icon: '$mdiDatabaseRefresh' },
+            { rules: { type: 'equals', params: 'FAILED' }, icon: '$mdiDatabaseRefresh' },
             { hidden: true },
           ],
         },
@@ -335,10 +300,7 @@ async function reindex() {
   }
 }
 
-async function requestInstall(
-  body: { catalogId: string } | { modelName: string; uri: string },
-  reindexAfterInstall = false,
-) {
+async function requestInstall(body: { catalogId: string }, reindexAfterInstall = false) {
   if (installing.value) return
   installing.value = true
   const result = await ui.action('knoba.models.install', async () => {
@@ -349,7 +311,6 @@ async function requestInstall(
     if (error) throw error
   })
   installing.value = false
-  modelUri.value = ''
   if (result.ok) {
     showCatalog.value = false
     ui.success(reindexAfterInstall ? 'knoba.installAndReindexRequested' : 'knoba.installRequested')
@@ -367,7 +328,7 @@ function catalogAction(action: string, _rows: unknown, row?: unknown) {
     'modelName' in row &&
     typeof row.modelName === 'string' &&
     'availability' in row &&
-    row.availability === 'AVAILABLE'
+    (row.availability === 'AVAILABLE' || row.availability === 'FAILED')
   ) {
     const body = { catalogId: row.id }
     if (action === 'knoba.installAndReindex') {
@@ -376,17 +337,6 @@ function catalogAction(action: string, _rows: unknown, row?: unknown) {
     } else {
       void requestInstall(body)
     }
-  }
-}
-
-function installCustom(reindexAfterInstall: boolean) {
-  if (!newModelName.value.trim() || !modelUri.value.trim()) return
-  const body = { modelName: newModelName.value.trim(), uri: modelUri.value.trim() }
-  if (reindexAfterInstall) {
-    pendingInstall.value = { modelName: body.modelName, body }
-    confirmInstallReindex.value = true
-  } else {
-    void requestInstall(body)
   }
 }
 
