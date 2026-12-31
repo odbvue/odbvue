@@ -74,8 +74,8 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knobaPackage)
   .install(
     odbAuth.role.seed({
-      name: 'knowledge-chat',
-      description: 'Ask and discover knowledge',
+      name: 'knowledge-search',
+      description: 'Search knowledge',
     }),
   )
   .install(
@@ -121,7 +121,7 @@ export const migration = defineMigration('00000000000004_knoba', {
   )
   .upCall(
     odbAuth.permission.grant(
-      odbLiteral('knowledge-chat'),
+      odbLiteral('knowledge-search'),
       odbLiteral(`${collectionPermissionPrefix}${generalCollectionId}`),
     ),
   )

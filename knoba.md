@@ -21,13 +21,9 @@ knowledge base; ownership is retained as metadata. The shared storage
 capability currently imposes a separate 10 MiB upload limit, so the effective
 file limit is the lower of that limit and the Knoba setting.
 
-The search upgrade migrations preserve existing Knoba documents, extracted
-text, chunks and embeddings. They copy the `knowledge-chat` role assignments,
-validity periods and permissions to `knowledge-search` before replacing the
-service and removing the old role. Identical grants and permissions are safe to
-retry. If a user already has a `knowledge-search` assignment with different
-validity dates, the copy fails rather than overwriting it; resolve the conflict
-before retrying.
+Knoba is in the prototyping phase and is deployed from scratch. Its schema,
+services and final roles are defined together in one baseline migration; this
+does not migrate data or role assignments from an earlier Knoba deployment.
 
 Knoba has three tabs:
 
@@ -217,7 +213,7 @@ That gives us a practical feature scope without prematurely turning the framewor
   - `knb_index_jobs` for queued, running, completed and failed indexing work.
   - `knb_settings` for active model and retrieval configuration.
 - Introduce `odbAIModels` as a generic database capability for the model catalog and local ONNX model operations. It must not import or reference Knoba tables.
-- Seed the three application roles: `knowledge-chat`, `knowledge-sources`, and `knowledge-settings`.
+- Seed the application roles: `knowledge-search`, `knowledge-admin`, `knowledge-read-all`, `knowledge-sources`, and `knowledge-settings`.
 - Seed Knoba chunk/retrieval defaults and add one scheduler entry for async document/reindex work.
 
 ### 2. API contracts
