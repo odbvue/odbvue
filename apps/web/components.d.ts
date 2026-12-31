@@ -13,7 +13,6 @@ declare module 'vue' {
   export interface GlobalComponents {
     AuditTable: typeof import('./src/modules/admin/components/AuditTable.vue')['default']
     CapabilityDetails: typeof import('./src/modules/sandbox/components/CapabilityDetails.vue')['default']
-    ChatTab: typeof import('./src/modules/knoba/components/ChatTab.vue')['default']
     CollectionPicker: typeof import('./src/modules/knoba/components/CollectionPicker.vue')['default']
     CollectionsSection: typeof import('./src/modules/knoba/components/CollectionsSection.vue')['default']
     DocumentPreview: typeof import('./src/modules/knoba/components/DocumentPreview.vue')['default']

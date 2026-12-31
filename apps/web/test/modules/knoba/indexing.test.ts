@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
-import { VBtn, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
+import { VBtn, VSpacer, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
 import Knoba from '@/modules/knoba/pages/_parent.vue'
 import KnobaSearch from '@/modules/knoba/pages/index.vue'
 import KnobaSources from '@/modules/knoba/pages/sources.vue'
@@ -156,6 +156,7 @@ async function setup(locale: keyof typeof messages = 'en', initial = '/knoba') {
           VCardSubtitle: container,
           VCardText: container,
           VCardActions: container,
+          VSpacer: true,
           VAlert: { template: '<div role="status"><slot /></div>' },
           VTextarea: textarea,
           VTextField: {
@@ -510,7 +511,7 @@ describe('Knoba indexing feedback', () => {
           plugins: [
             router,
             createI18n({ legacy: false, locale: 'en', messages }),
-            createVuetify({ components: { VBtn, VTab, VTabs, VWindow, VWindowItem } }),
+            createVuetify({ components: { VBtn, VSpacer, VTab, VTabs, VWindow, VWindowItem } }),
           ],
           stubs: {
             VContainer: container,
