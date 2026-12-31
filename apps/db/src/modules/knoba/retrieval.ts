@@ -1,7 +1,9 @@
 import {
   cond,
+  CURSOR_PAGE_DEFAULTS,
   defineService,
   odbAIModels,
+  odbAudit,
   odbDbmsLob,
   odbDbmsVector,
   odbJson,
@@ -16,6 +18,7 @@ import {
   plsqlExpr,
   settingsStore,
   type Package,
+  type ProcedureBody,
 } from '@odbvue/odb'
 import { knbModelCatalog, knbCollections, knbDocuments, knbChunks, knbVectors } from './schema.js'
 import type { registerModelHelpers } from './models.js'
@@ -34,17 +37,27 @@ export function registerRetrieval(
     modelObject,
     requireInstalledModel,
   } = helpers
-  const chatSearch = pkg.proc(
-    'chat_search',
+  const search = pkg.proc(
+    'search',
     {
-      in: { actorId: odbType.guid(), question: odbType.string(4000), collectionId: odbType.guid() },
-      out: { items: odbType.resultset() },
+      in: {
+        actorId: odbType.guid(),
+        question: odbType.string(4000),
+        collectionId: odbType.guid(),
+        documentId: odbType.guid(),
+        after: odbType.json(),
+        limit: odbType.integer(),
+      },
+      out: { items: odbType.resultset(), rankingMethod: odbType.string(16) },
     },
-    ({ params: { actorId, question, collectionId, items }, body }) => {
+    ({
+      params: { actorId, question, collectionId, documentId, after, limit, items, rankingMethod },
+      body,
+    }) => {
       const chunks = knbChunks.as('c')
       const documents = knbDocuments.as('d')
       const vectors = knbVectors.as('v')
-      const collections = knbCollections.as('chat_collection')
+      const collections = knbCollections.as('search_collection')
       const {
         model,
         modelValue,
@@ -52,7 +65,7 @@ export function registerRetrieval(
         embedding,
         passagePrefix,
         queryPrefix,
-        limit,
+        retrievalLimit,
         perDocument,
         thresholdJson,
         thresholds,
@@ -75,6 +88,8 @@ export function registerRetrieval(
         textToken,
         textPosition,
         textEnabled,
+        resultCount,
+        auditAttributes,
       } = body.variables({
         model: odbType.string(128),
         modelValue: odbSettings.types.value,
@@ -82,7 +97,7 @@ export function registerRetrieval(
         embedding: odbType.clob(),
         passagePrefix: odbType.string(64),
         queryPrefix: odbType.string(64),
-        limit: odbType.number(),
+        retrievalLimit: odbType.number(),
         perDocument: odbType.number(),
         thresholdJson: odbType.clob(),
         thresholds: odbJson.object,
@@ -105,6 +120,8 @@ export function registerRetrieval(
         textToken: odbType.string(4000),
         textPosition: odbType.integer(),
         textEnabled: odbType.integer(),
+        resultCount: odbType.integer(),
+        auditAttributes: odbJson.object,
       })
       body.ifThen(cond.isNull(odbOracle.trim(question)), (invalid) =>
         invalid.invalid('KNOBA_SEARCH_INVALID'),
@@ -113,15 +130,15 @@ export function registerRetrieval(
         odbQuery()
           .selectFrom(settingsStore)
           .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-          .into(limit)
+          .into(retrievalLimit)
           .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_LIMIT')),
       )
       body.ifThen(
         cond.or([
-          cond.isNull(limit),
-          cond.lt(limit, 1),
-          cond.gt(limit, 100),
-          cond.ne(limit, odbOracle.trunc(limit)),
+          cond.isNull(retrievalLimit),
+          cond.lt(retrievalLimit, 1),
+          cond.gt(retrievalLimit, 100),
+          cond.ne(retrievalLimit, odbOracle.trunc(retrievalLimit)),
         ]),
         (invalid) =>
           invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba retrieval limit')),
@@ -156,6 +173,20 @@ export function registerRetrieval(
           cond.not(cond.regexpLike(mode, '^(SEMANTIC|KEYWORD|HYBRID)$', 'c')),
         ]),
         (invalid) => invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba search mode')),
+      )
+      body.set(
+        rankingMethod,
+        odbOracle.caseWhen(
+          cond.eq(mode, 'SEMANTIC'),
+          odbLiteral('SEMANTIC_RANK'),
+          odbOracle.caseWhen(
+            cond.eq(mode, 'KEYWORD'),
+            odbLiteral('KEYWORD_RANK'),
+            odbLiteral('HYBRID_RRF'),
+            'VARCHAR2',
+          ),
+          'VARCHAR2',
+        ),
       )
       for (const [setting, value, maximum] of [
         ['KNOBA_VECTOR_CANDIDATE_LIMIT', vectorLimit, 1000],
@@ -445,7 +476,7 @@ export function registerRetrieval(
         ),
       )
       const ranked = odbTable('ranked_passages', (table) => ({
-        id: table.guid().notNull(),
+        id: table.guid().primaryKey(),
         documentId: table.guid().notNull(),
         collectionId: table.guid().notNull(),
         collectionName: table.string(200).notNull(),
@@ -455,6 +486,7 @@ export function registerRetrieval(
         content: table.clob().notNull(),
         fileName: table.string(255).notNull(),
         mimeType: table.string(200).notNull(),
+        fileSize: table.number().notNull(),
         distance: table.number(),
         score: table.number().notNull(),
         documentRank: table.number().notNull(),
@@ -487,6 +519,7 @@ export function registerRetrieval(
         .selectAs(chunks.content, ranked.content)
         .selectAs(documents.fileName, ranked.fileName)
         .selectAs(documents.mimeType, ranked.mimeType)
+        .selectAs(documents.fileSize, ranked.fileSize)
         .selectAs(vectorRanks.distance, resultField('distance', 'number'))
         .selectAs(score, resultField('score', 'number', { nullable: false }))
         .selectAs(
@@ -496,46 +529,152 @@ export function registerRetrieval(
           ),
           resultField('documentRank', 'number', { nullable: false }),
         )
+      const selected = odbQuery()
+        .selectFromSubquery(ranked, candidates)
+        .select([
+          ranked.id,
+          ranked.documentId,
+          ranked.collectionId,
+          ranked.collectionName,
+          ranked.chunkIndex,
+          ranked.sourceOffset,
+          ranked.sourceLength,
+          ranked.content,
+          ranked.fileName,
+          ranked.mimeType,
+          ranked.fileSize,
+          ranked.distance,
+          ranked.score,
+        ])
+        .selectAs(
+          odbOracle.rowNumberOrdered([
+            { expression: ranked.score, direction: 'desc' },
+            { expression: ranked.id },
+          ]),
+          resultField('position', 'number', { nullable: false }),
+        )
+        .where(
+          cond.or([
+            cond.and([cond.isNull(documentId), cond.eq(ranked.documentRank, 1)]),
+            cond.and([
+              cond.eq(ranked.documentId, documentId),
+              cond.lte(ranked.documentRank, perDocument),
+            ]),
+          ]),
+        )
+        .orderBy(ranked.score, 'desc')
+        .orderBy(ranked.id, 'asc')
+        .limit(retrievalLimit)
+      const page = odbTable('search_page', (table) => ({
+        id: table.guid().primaryKey(),
+        documentId: table.guid().notNull(),
+        collectionId: table.guid().notNull(),
+        collectionName: table.string(200).notNull(),
+        chunkIndex: table.number().notNull(),
+        sourceOffset: table.number().notNull(),
+        sourceLength: table.number().notNull(),
+        content: table.clob().notNull(),
+        fileName: table.string(255).notNull(),
+        mimeType: table.string(200).notNull(),
+        fileSize: table.number().notNull(),
+        distance: table.number(),
+        score: table.number().notNull(),
+        position: table.number().notNull(),
+      }))
+      const countPage = odbTable('count_page', (table) => ({
+        id: table.guid().primaryKey(),
+        score: table.number().notNull(),
+      }))
+      body.query(
+        odbQuery()
+          .selectFromSubquery(
+            countPage,
+            odbQuery()
+              .selectFromSubquery(page, selected)
+              .select([page.id, page.score])
+              .orderBy(page.score, 'desc')
+              .orderBy(page.id, 'asc')
+              .paginate({ cursor: after, limit }),
+          )
+          .select(odbOracle.count())
+          .into(resultCount),
+      )
+      body.ifThen(
+        cond.gt(resultCount, odbOracle.nvl(limit, odbLiteral(CURSOR_PAGE_DEFAULTS.defaultLimit))),
+        (extra) =>
+          extra.set(
+            resultCount,
+            odbOracle.nvl(limit, odbLiteral(CURSOR_PAGE_DEFAULTS.defaultLimit)),
+          ),
+      )
       body.openFor(
         items,
         odbQuery()
-          .selectFromSubquery(ranked, candidates)
-          .selectAs(ranked.id, resultField('id', 'guid', { nullable: false }))
-          .selectAs(ranked.documentId, resultField('documentId', 'guid', { nullable: false }))
-          .selectAs(ranked.collectionId, resultField('collectionId', 'guid', { nullable: false }))
-          .selectAs(
-            ranked.collectionName,
-            resultField('collectionName', 'string', { nullable: false }),
-          )
-          .selectAs(ranked.chunkIndex, resultField('chunkIndex', 'number', { nullable: false }))
-          .selectAs(ranked.sourceOffset, resultField('sourceOffset', 'number', { nullable: false }))
-          .selectAs(ranked.sourceLength, resultField('sourceLength', 'number', { nullable: false }))
-          .selectAs(ranked.content, resultField('content', 'clob', { nullable: false }))
-          .selectAs(ranked.fileName, resultField('fileName', 'string', { nullable: false }))
-          .selectAs(ranked.mimeType, resultField('mimeType', 'string', { nullable: false }))
-          .selectAs(ranked.distance, resultField('distance', 'number'))
-          .selectAs(ranked.score, resultField('score', 'number', { nullable: false }))
-          .where(cond.lte(ranked.documentRank, perDocument))
-          .orderBy(ranked.score, 'desc')
-          .orderBy(ranked.id, 'asc')
-          .limit(limit),
+          .selectFromSubquery(page, selected)
+          .select([
+            page.id,
+            page.documentId,
+            page.collectionId,
+            page.collectionName,
+            page.chunkIndex,
+            page.sourceOffset,
+            page.sourceLength,
+            page.content,
+            page.fileName,
+            page.mimeType,
+            page.fileSize,
+            page.distance,
+            page.score,
+            page.position,
+          ])
+          .orderBy(page.score, 'desc')
+          .orderBy(page.id, 'asc')
+          .paginate({ cursor: after, limit }),
       )
+      const auditSearch = (target: ProcedureBody, outcome: 'success' | 'failure') => {
+        target.set(auditAttributes, odbJson.newObject())
+        for (const [key, value] of Object.entries({
+          'user.id': actorId,
+          'event.name': odbLiteral('knoba.search'),
+          'event.outcome': odbLiteral(outcome),
+          'search.query': question,
+          'search.mode': mode,
+          'search.collection.id': collectionId,
+          'search.result_count': resultCount,
+          'search.ranking_method': rankingMethod,
+        })) {
+          target.call(odbJson.put(auditAttributes, odbLiteral(key), value))
+        }
+        target.call(
+          odbAudit[outcome === 'success' ? 'info' : 'error'](
+            odbLiteral('Knoba search'),
+            odbJson.toClob(auditAttributes),
+          ),
+        )
+      }
+      auditSearch(body, 'success')
+      body.whenOthers((failed) => {
+        auditSearch(failed, 'failure')
+        failed.raise()
+      })
     },
   )
-  defineService(chatSearch, {
+  defineService(search, {
     auth: {
       match: 'any',
-      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
+      roles: ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     },
     method: 'POST',
-    path: '/chat/search',
+    path: '/search',
     module: 'knoba',
     basePath: '/knoba',
-    context: { userId: chatSearch.parameters.actorId },
+    context: { userId: search.parameters.actorId },
     body: {
-      question: chatSearch.parameters.question,
-      collectionId: chatSearch.parameters.collectionId,
+      question: search.parameters.question,
+      collectionId: search.parameters.collectionId,
+      documentId: search.parameters.documentId,
     },
-    response: { items: chatSearch.parameters.items },
+    query: { cursor: search.parameters.after, limit: search.parameters.limit },
+    response: { items: search.parameters.items, rankingMethod: search.parameters.rankingMethod },
   })
 }

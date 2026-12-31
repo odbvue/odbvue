@@ -329,6 +329,7 @@ export class MigrationBuilder {
   private readonly _upQueries: AnyQueryBuilder[] = []
   private readonly _downQueries: AnyQueryBuilder[] = []
   private readonly _upCalls: PlsqlStatement[] = []
+  private readonly _downCalls: PlsqlStatement[] = []
 
   constructor(
     private readonly _name: string,
@@ -374,6 +375,15 @@ export class MigrationBuilder {
       throw new Error('upCall requires an unqualified schema-owned package call.')
     }
     this._upCalls.push(statement)
+    return this
+  }
+
+  /** Call a migration-schema-owned package during rollback. */
+  downCall(statement: PlsqlStatement): this {
+    if (!/^[A-Za-z][A-Za-z0-9_$#]*\.[A-Za-z][A-Za-z0-9_$#]*\(/.test(statement.toSQL())) {
+      throw new Error('downCall requires an unqualified schema-owned package call.')
+    }
+    this._downCalls.push(statement)
     return this
   }
 
@@ -433,6 +443,11 @@ export class MigrationBuilder {
         )
       }
       sql.push(...this._downRaw)
+      sql.push(
+        ...this._downCalls.map((statement) =>
+          odbBlock((body) => body.call(new PlsqlStatement(`${schema}.${statement.toSQL()}`))),
+        ),
+      )
       sql.push(...this._downQueries.map((q) => emitMigrationQuery(q, schema)))
       for (const artifact of this._installs.toReversed()) {
         if (this._retainedInstalls.has(artifact)) continue

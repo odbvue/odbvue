@@ -64,7 +64,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function setup(tab: 'sources' | 'models', locale: 'en' | 'de' | 'fr' = 'en') {
+async function setup(tab: 'sources' | 'settings', locale: 'en' | 'de' | 'fr' = 'en') {
   get.mockResolvedValue({
     data: { readyCount: 1, unindexedCount: 0, reindexing: 0, indexingCount: 0 },
     error: null,
@@ -106,11 +106,20 @@ async function setup(tab: 'sources' | 'models', locale: 'en' | 'de' | 'fr' = 'en
 
 describe('Knoba tables', () => {
   it.each([
-    ['en', 'AI Models'],
-    ['de', 'KI-Modelle'],
-    ['fr', "Modèles d'IA"],
-  ] as const)('renders the AI Models tab in %s', async (locale, label) => {
-    const wrapper = await setup('models', locale)
+    ['en', 'Search'],
+    ['de', 'Suche'],
+    ['fr', 'Recherche'],
+  ] as const)('renders the Search tab in %s', async (locale, label) => {
+    const wrapper = await setup('sources', locale)
+    expect(wrapper.getComponent(tabs).text()).toContain(label)
+  })
+
+  it.each([
+    ['en', 'Settings'],
+    ['de', 'Einstellungen'],
+    ['fr', 'Paramètres'],
+  ] as const)('renders the Settings tab in %s', async (locale, label) => {
+    const wrapper = await setup('settings', locale)
     expect(wrapper.getComponent(tabs).text()).toContain(label)
   })
 
@@ -177,13 +186,13 @@ describe('Knoba tables', () => {
   })
 
   it('does not place collections in the models tab', async () => {
-    const wrapper = await setup('models')
+    const wrapper = await setup('settings')
     expect(wrapper.findComponent(CollectionsSection).exists()).toBe(false)
   })
 
   it.each([
     ['sources', '/knoba/documents', true],
-    ['models', '/knoba/models', false],
+    ['settings', '/knoba/models', false],
   ] as const)(
     'forwards opaque cursors and completes %s table fetches',
     async (tab, url, searchable) => {
@@ -193,7 +202,7 @@ describe('Knoba tables', () => {
       const signal = new AbortController().signal
       const complete = vi.fn<OvTableFetchRequest['complete']>()
       const tabComponent =
-        tab === 'models' ? wrapper.getComponent(ModelsTab) : wrapper.getComponent(SourcesTab)
+        tab === 'settings' ? wrapper.getComponent(ModelsTab) : wrapper.getComponent(SourcesTab)
       tabComponent.getComponent(table).vm.$emit('fetch', {
         cursor: 'opaque-input-token',
         limit: 5,

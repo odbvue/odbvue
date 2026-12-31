@@ -156,7 +156,7 @@ export function registerDocuments(
   defineService(status, {
     auth: {
       match: 'any',
-      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
+      roles: ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     },
     method: 'GET',
     path: '/status',

@@ -1,0 +1,106 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import DocumentPreview from '@/modules/knoba/components/DocumentPreview.vue'
+import en from '@/modules/knoba/i18n/en.json'
+
+const { get, error } = vi.hoisted(() => ({
+  get: vi.fn<
+    (
+      url: string,
+      options?: { responseType: string },
+    ) => Promise<{
+      data: unknown
+      error: Error | null
+    }>
+  >(),
+  error: vi.fn<(reason: unknown) => void>(),
+}))
+vi.mock('@/capabilities/http', () => ({ useHttp: () => ({ get }) }))
+vi.mock('@/capabilities/ui', () => ({
+  useUi: () => ({
+    action: async (_key: string, operation: () => Promise<unknown>) => {
+      try {
+        return { ok: true, data: await operation() }
+      } catch (reason) {
+        error(reason)
+        return { ok: false }
+      }
+    },
+  }),
+}))
+
+const dialog = {
+  props: ['modelValue'],
+  template: '<div v-if="modelValue"><slot name="content" /></div>',
+}
+const wrappers: ReturnType<typeof mount>[] = []
+function setup(mimeType: string) {
+  const wrapper = mount(DocumentPreview, {
+    props: { modelValue: true, document: { id: 'doc/1', mimeType } },
+    global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+      stubs: { VOvDialog: dialog, VProgressCircular: true },
+    },
+  })
+  wrappers.push(wrapper)
+  return wrapper
+}
+
+afterEach(() => {
+  wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  get.mockReset()
+  error.mockReset()
+})
+
+describe('Knoba document preview', () => {
+  it('previews supported originals using the protected download and revokes their URL on close', async () => {
+    const create = vi.fn<(blob: Blob) => string>(() => 'blob:preview')
+    const revoke = vi.fn<(url: string) => void>()
+    vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: revoke })
+    get.mockResolvedValue({ data: new Blob(['hello']), error: null })
+    const wrapper = setup('text/plain')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/download', { responseType: 'blob' })
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ type: 'text/plain' })
+    expect(wrapper.get('iframe').attributes('src')).toBe('blob:preview')
+    expect(wrapper.get('iframe').attributes()).toHaveProperty('sandbox')
+    await wrapper.setProps({ modelValue: false })
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:preview')
+  })
+
+  it('uses extracted text for unsupported formats', async () => {
+    get.mockResolvedValue({ data: { items: [{ text: 'Extracted' }] }, error: null })
+    const wrapper = setup('application/msword')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/text')
+    expect(wrapper.text()).toContain('Extracted')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it('does not render a response received after the dialog is closed', async () => {
+    const pending = Promise.withResolvers<{ data: Blob; error: null }>()
+    const create = vi.fn<(blob: Blob) => string>(() => 'blob:preview')
+    vi.stubGlobal('URL', {
+      createObjectURL: create,
+      revokeObjectURL: vi.fn<(url: string) => void>(),
+    })
+    get.mockReturnValue(pending.promise)
+    const wrapper = setup('text/plain')
+    await wrapper.setProps({ modelValue: false })
+    pending.resolve({ data: new Blob(['late']), error: null })
+    await flushPromises()
+    expect(create).not.toHaveBeenCalled()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it('reports preview failures and closes the dialog', async () => {
+    get.mockResolvedValue({ data: null, error: new Error('Forbidden') })
+    const wrapper = setup('application/msword')
+    await flushPromises()
+    expect(error).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
+  })
+})

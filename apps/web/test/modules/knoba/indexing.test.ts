@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, onMounted, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createVuetify } from 'vuetify'
@@ -7,6 +7,7 @@ import { VBtn, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
 import Knoba from '@/modules/knoba/pages/index.vue'
 import CollectionPicker from '@/modules/knoba/components/CollectionPicker.vue'
 import CollectionsSection from '@/modules/knoba/components/CollectionsSection.vue'
+import SourcesTab from '@/modules/knoba/components/SourcesTab.vue'
 import en from '@/modules/knoba/i18n/en.json'
 import de from '@/modules/knoba/i18n/de.json'
 import fr from '@/modules/knoba/i18n/fr.json'
@@ -20,11 +21,12 @@ import {
 import type { components } from '@/api/openapi.generated'
 import type { HttpClient, HttpResponse } from '@/capabilities/http'
 
-const { get, post, put, remove, notify, success, roles } = vi.hoisted(() => ({
+const { get, post, put, remove, download, notify, success, roles } = vi.hoisted(() => ({
   get: vi.fn<HttpClient['get']>(),
   post: vi.fn<HttpClient['post']>(),
   put: vi.fn<HttpClient['put']>(),
   remove: vi.fn<HttpClient['delete']>(),
+  download: vi.fn<HttpClient['download']>(),
   notify: vi.fn<(error: unknown) => void>(),
   success: vi.fn<(message: string) => void>(),
   roles: new Set<string>(),
@@ -32,7 +34,9 @@ const { get, post, put, remove, notify, success, roles } = vi.hoisted(() => ({
 vi.mock('@/capabilities/auth', () => ({
   useAuth: () => ({ authenticated: ref(true), hasRole: (role: string) => roles.has(role) }),
 }))
-vi.mock('@/capabilities/http', () => ({ useHttp: () => ({ get, post, put, delete: remove }) }))
+vi.mock('@/capabilities/http', () => ({
+  useHttp: () => ({ get, post, put, download, delete: remove }),
+}))
 vi.mock('@/capabilities/ui', () => ({
   useUi: () => ({
     success,
@@ -67,16 +71,38 @@ const refetch = vi.fn<() => Promise<boolean>>()
 const table = defineComponent({
   props: { options: { type: Object, required: true } },
   emits: ['fetch', 'action'],
-  setup(_props, { expose }) {
+  setup(props, { expose, emit }) {
     expose({ fetch: refetch })
+    const items = ref<{ fileName?: string }[]>([])
+    onMounted(() => {
+      if (
+        props.options.columns.some((column: { actions?: { name: string }[] }) =>
+          column.actions?.some((action) => action.name === 'knoba.matchingPassages'),
+        )
+      ) {
+        const collectionId = props.options.filter?.fields.find(
+          (field: { name: string }) => field.name === 'collectionId',
+        )?.value
+        emit('fetch', {
+          limit: 5,
+          filter: collectionId ? { collectionId: [collectionId] } : {},
+          signal: new AbortController().signal,
+          complete: (page?: { items: { fileName?: string }[] }) => {
+            if (page) items.value = page.items
+          },
+        })
+      }
+    })
+    return { items }
   },
-  template: '<div class="table"></div>',
+  template:
+    '<div class="table"><span v-for="item in items" :key="item.fileName">{{ item.fileName }}</span></div>',
 })
 const tabs = defineComponent({
   emits: ['update:modelValue'],
-  template: `<div><button @click="$emit('update:modelValue', 'chat')">chat-tab</button>
+  template: `<div><button @click="$emit('update:modelValue', 'search')">search-tab</button>
     <button @click="$emit('update:modelValue', 'sources')">sources-tab</button>
-    <button @click="$emit('update:modelValue', 'models')">models-tab</button><slot /></div>`,
+    <button @click="$emit('update:modelValue', 'settings')">settings-tab</button><slot /></div>`,
 })
 const dialog = defineComponent({
   props: ['modelValue', 'content', 'title'],
@@ -118,6 +144,7 @@ async function setup(locale: keyof typeof messages = 'en') {
             '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
         VFileUpload: true,
+        VProgressCircular: true,
         VBtn: {
           props: ['disabled', 'loading'],
           template: '<button :disabled="disabled"><slot /></button>',
@@ -141,6 +168,17 @@ async function click(wrapper: ReturnType<typeof mount>, text: string) {
   await flushPromises()
 }
 
+function searchTable(wrapper: ReturnType<typeof mount>) {
+  return wrapper.findAllComponents(table).find((component) => {
+    const options = component.props('options') as OvTableOptions
+    return options.columns.some((column) =>
+      column.actions?.some(
+        (action) => typeof action !== 'string' && action.name === 'knoba.matchingPassages',
+      ),
+    )
+  })!
+}
+
 async function selectUploadCollection(wrapper: ReturnType<typeof mount>) {
   wrapper
     .findAllComponents(CollectionPicker)
@@ -150,7 +188,7 @@ async function selectUploadCollection(wrapper: ReturnType<typeof mount>) {
 }
 
 async function enterReindexing(wrapper: ReturnType<typeof mount>) {
-  await click(wrapper, 'models-tab')
+  await click(wrapper, 'settings-tab')
   const component = wrapper.findComponent(table)
   get.mockResolvedValueOnce(response({ items: [], activeModel: 'DOC_MODEL' }))
   component.vm.$emit('fetch', {
@@ -170,6 +208,7 @@ beforeEach(() => {
   post.mockReset().mockResolvedValue(response({ id: 'batch', count: 1 }))
   put.mockReset().mockResolvedValue(response({ jobId: 'batch' }))
   remove.mockReset().mockResolvedValue(response(undefined))
+  download.mockReset().mockResolvedValue()
   refetch.mockReset().mockResolvedValue(true)
   notify.mockReset()
   success.mockReset()
@@ -286,26 +325,63 @@ describe('Knoba indexing feedback', () => {
 
   it('searches a selected collection and manages multiple document labels', async () => {
     const wrapper = await setup()
-    wrapper
-      .findAllComponents(CollectionPicker)
-      .find((picker) => picker.props('label') === en['knoba.collection'])!
-      .vm.$emit('update:modelValue', { id: 'ops', collectionName: 'Operations' })
     await wrapper.find('textarea').setValue('find the error')
     post.mockResolvedValueOnce(response({ items: [] }))
     await click(wrapper, en['knoba.ask'])
-    expect(post).toHaveBeenCalledWith('/knoba/chat/search', {
-      question: 'find the error',
-      collectionId: 'ops',
+    const options = searchTable(wrapper).props('options') as OvTableOptions
+    const filter = options.filter?.fields.find((field) => field.name === 'collectionId')
+    if (filter?.type !== 'autocomplete' || !('fetchItems' in filter) || !filter.fetchItems)
+      throw new Error('Missing filter')
+    get.mockResolvedValueOnce(
+      response({ items: [{ id: 'ops', collectionName: 'Operations' }], nextCursor: 'next' }),
+    )
+    expect(await filter.fetchItems(' ops ')).toEqual([{ title: 'Operations', value: 'ops' }])
+    expect(get).toHaveBeenLastCalledWith('/knoba/collections', {
+      query: { search: 'ops', limit: 25, activeOnly: 1 },
     })
+    post.mockResolvedValueOnce(response({ items: [] }))
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      filter: { collectionId: ['ops'] },
+      signal: new AbortController().signal,
+      complete: vi.fn<OvTableFetchRequest['complete']>(),
+    })
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith(
+      '/knoba/search',
+      { question: 'find the error', collectionId: 'ops' },
+      expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
+    )
+    await wrapper.find('textarea').setValue('another question')
+    post.mockResolvedValueOnce(response({ items: [] }))
+    await click(wrapper, en['knoba.ask'])
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { question: 'another question', collectionId: 'ops' },
+      expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
+    )
+    post.mockResolvedValueOnce(response({ items: [] }))
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      filter: {},
+      signal: new AbortController().signal,
+      complete: vi.fn<OvTableFetchRequest['complete']>(),
+    })
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { question: 'another question', collectionId: undefined },
+      expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
+    )
     await click(wrapper, 'sources-tab')
-    const documents = wrapper.findComponent(table)
+    const documents = wrapper.getComponent(SourcesTab).getComponent(table)
     documents.vm.$emit('action', 'knoba.documentCollections', undefined, {
       id: 'document',
       fileName: 'file.txt',
       fileSize: 10,
     })
     await flushPromises()
-    const memberships = wrapper.findAllComponents(table)[1]!
+    const memberships = wrapper.getComponent(SourcesTab).findAllComponents(table)[1]!
     const complete = vi.fn<OvTableFetchRequest['complete']>()
     const signal = new AbortController().signal
     const page = { items: [], nextCursor: 'next' }
@@ -366,17 +442,17 @@ describe('Knoba indexing feedback', () => {
     {
       name: 'admin',
       granted: ['admin'],
-      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.models']],
+      labels: [en['knoba.search'], en['knoba.sources'], en['knoba.settings']],
     },
     {
       name: 'knowledge administrator',
       granted: ['knowledge-admin'],
-      labels: [en['knoba.chat'], en['knoba.sources'], en['knoba.models']],
+      labels: [en['knoba.search'], en['knoba.sources'], en['knoba.settings']],
     },
     {
       name: 'read all',
       granted: ['knowledge-read-all'],
-      labels: [en['knoba.chat']],
+      labels: [en['knoba.search']],
     },
   ])('switches authorized tabs on the first click for $name', async ({ granted, labels }) => {
     roles.clear()
@@ -405,6 +481,7 @@ describe('Knoba indexing feedback', () => {
           VAlert: container,
           VTextarea: true,
           VFileUpload: true,
+          VProgressCircular: true,
           VOvTable: table,
           VOvDialog: true,
           ModelsTab: { template: '<div data-tab-content="models" />' },
@@ -418,7 +495,7 @@ describe('Knoba indexing feedback', () => {
     expect(wrapper.findAll('[role="tab"]')[0]!.attributes('aria-selected')).toBe('true')
     const content = {
       [en['knoba.sources']]: '.table',
-      [en['knoba.models']]: '[data-tab-content="models"]',
+      [en['knoba.settings']]: '[data-tab-content="models"]',
     }
     for (const label of labels.slice(1).flatMap((next) => [next, labels[0]!])) {
       const tab = wrapper.findAll('[role="tab"]').find((item) => item.text() === label)!
@@ -445,7 +522,7 @@ describe('Knoba indexing feedback', () => {
       const file = new File(['content'], 'document.txt', { type: 'text/plain' })
       wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
       await flushPromises()
-      await tab(en['knoba.models']).trigger('click')
+      await tab(en['knoba.settings']).trigger('click')
       await tab(en['knoba.sources']).trigger('click')
       await flushPromises()
       expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', file, {
@@ -475,11 +552,15 @@ describe('Knoba indexing feedback', () => {
       expect(wrapper.text()).toContain(messages[locale]['knoba.unindexedNotice'])
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noIndexedDocuments'])
       expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
-      expect(post).toHaveBeenCalledWith('/knoba/chat/search', { question: 'question' })
+      expect(post).toHaveBeenCalledWith(
+        '/knoba/search',
+        { question: 'question', collectionId: undefined },
+        expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
+      )
       get.mockResolvedValueOnce(response(ready))
-      await click(wrapper, 'chat-tab')
+      await click(wrapper, 'search-tab')
       await click(wrapper, 'sources-tab')
-      await click(wrapper, 'chat-tab')
+      await click(wrapper, 'search-tab')
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.unindexedNotice'])
       expect(wrapper.find('textarea').element.value).toBe('question')
       expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
@@ -495,30 +576,28 @@ describe('Knoba indexing feedback', () => {
     'previews cited text through the protected source endpoint in %s',
     async (locale) => {
       const wrapper = await setup(locale)
-      post.mockResolvedValueOnce(
-        response({
-          items: [
-            {
-              id: 'chunk',
-              documentId: 'document',
-              collectionId: 'collection',
-              collectionName: 'General',
-              chunkIndex: 0,
-              sourceOffset: 1,
-              sourceLength: 15,
-              content: 'Matched passage',
-              fileName: 'source.txt',
-              mimeType: 'text/plain',
-              distance: 0.1,
-              score: 0.016,
-            },
-          ],
-        }),
-      )
+      const document = {
+        id: 'chunk',
+        documentId: 'document',
+        collectionId: 'collection',
+        collectionName: 'General',
+        chunkIndex: 0,
+        sourceOffset: 1,
+        sourceLength: 15,
+        content: 'Matched passage',
+        fileName: 'source.txt',
+        mimeType: 'application/msword',
+        fileSize: 10,
+        distance: 0.1,
+        score: 0.016,
+        position: 1,
+      }
+      post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
       await wrapper.find('textarea').setValue('question')
       await click(wrapper, messages[locale]['knoba.ask'])
       get.mockResolvedValueOnce(response({ items: [{ text: 'Extracted source' }] }))
-      await click(wrapper, messages[locale]['knoba.previewText'])
+      searchTable(wrapper).vm.$emit('action', 'knoba.preview', [], document)
+      await flushPromises()
       expect(get).toHaveBeenCalledWith('/knoba/documents/document/text')
       expect(wrapper.find('.dialog').text()).toContain('Extracted source')
     },
@@ -526,30 +605,127 @@ describe('Knoba indexing feedback', () => {
 
   it('does not offer source preview to chat-only users', async () => {
     roles.clear()
-    roles.add('knowledge-chat')
+    roles.add('knowledge-search')
     const wrapper = await setup()
-    post.mockResolvedValueOnce(
-      response({
-        items: [
-          {
-            id: 'chunk',
-            documentId: 'document',
-            chunkIndex: 0,
-            sourceOffset: 1,
-            sourceLength: 15,
-            content: 'Matched passage',
-            fileName: 'source.txt',
-            mimeType: 'text/plain',
-            distance: 0.1,
-          },
-        ],
-      }),
-    )
+    post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'KEYWORD_RANK' }))
     await wrapper.find('textarea').setValue('question')
     await click(wrapper, en['knoba.ask'])
-    expect(wrapper.text()).toContain('Matched passage')
-    expect(wrapper.text()).not.toContain(en['knoba.previewText'])
+    const options = searchTable(wrapper).props('options') as OvTableOptions
+    expect(JSON.stringify(options)).not.toContain('knoba.preview')
+    expect(JSON.stringify(options)).not.toContain('knoba.downloadDocument')
     expect(get).not.toHaveBeenCalledWith('/knoba/documents/document/text')
+  })
+
+  it('forwards opaque cursors and shows highlighted matching passages', async () => {
+    const wrapper = await setup()
+    const document = {
+      id: 'chunk',
+      documentId: 'document',
+      collectionId: 'collection',
+      collectionName: 'General',
+      chunkIndex: 0,
+      sourceOffset: 1,
+      sourceLength: 15,
+      content: 'Matched passage',
+      fileName: 'source.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 10,
+      distance: 0.1,
+      score: 0.016,
+      position: 1,
+    }
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    await wrapper.find('textarea').setValue('matched')
+    await click(wrapper, en['knoba.ask'])
+    const options = searchTable(wrapper).props('options') as OvTableOptions
+    const relevance = options.columns.find((column) => column.name === 'position')!
+    expect(
+      ['1', '2', '3', '4', '5'].map((rank) => OvFieldFormat(rank, relevance.format).text),
+    ).toEqual(['★★★★★', '★★★★☆', '★★★☆☆', '★★☆☆☆', '★☆☆☆☆'])
+    const page = { items: [document], rankingMethod: 'KEYWORD_RANK', nextCursor: 'opaque-next' }
+    post.mockResolvedValueOnce(response(page))
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    const signal = new AbortController().signal
+    searchTable(wrapper).vm.$emit('fetch', { cursor: 'opaque-input', limit: 5, signal, complete })
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { question: 'matched', collectionId: undefined },
+      { query: { cursor: 'opaque-input', limit: 5 }, signal },
+    )
+    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], document)
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { question: 'matched', collectionId: undefined, documentId: 'document' },
+      { query: { limit: 100 } },
+    )
+    expect(wrapper.get('mark').text()).toBe('Matched')
+  })
+
+  it('uses the displayed result collection for passages after a filter request fails', async () => {
+    const wrapper = await setup()
+    const document = {
+      id: 'chunk',
+      documentId: 'document',
+      collectionId: 'ops',
+      collectionName: 'Operations',
+      chunkIndex: 0,
+      sourceOffset: 1,
+      sourceLength: 10,
+      content: 'Result',
+      fileName: 'source.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 10,
+      score: 0.1,
+      position: 1,
+    }
+    post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'KEYWORD_RANK' }))
+    await wrapper.find('textarea').setValue('result')
+    await click(wrapper, en['knoba.ask'])
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      filter: { collectionId: ['ops'] },
+      signal: new AbortController().signal,
+      complete: vi.fn<OvTableFetchRequest['complete']>(),
+    })
+    await flushPromises()
+    post.mockRejectedValueOnce(new Error('Search failed'))
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      filter: {},
+      signal: new AbortController().signal,
+      complete: vi.fn<OvTableFetchRequest['complete']>(),
+    })
+    await flushPromises()
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], document)
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { question: 'result', collectionId: 'ops', documentId: 'document' },
+      { query: { limit: 100 } },
+    )
+  })
+
+  it('downloads the original through the existing protected endpoint', async () => {
+    const wrapper = await setup()
+    post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'SEMANTIC_RANK' }))
+    await wrapper.find('textarea').setValue('question')
+    await click(wrapper, en['knoba.ask'])
+    searchTable(wrapper).vm.$emit('action', 'knoba.downloadDocument', [], {
+      documentId: 'document',
+      fileName: 'source.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 10,
+    })
+    await flushPromises()
+    expect(download).toHaveBeenCalledWith('/knoba/documents/document/download', 'source.pdf', {
+      expectedSize: 10,
+    })
   })
 
   it.each([
@@ -560,7 +736,7 @@ describe('Knoba indexing feedback', () => {
     'clears previous chat results while searching and after %s %s failures',
     async (locale, failure) => {
       const wrapper = await setup(locale)
-      const previous: components['schemas']['KnobaChatSearchItemsItem'] = {
+      const previous: components['schemas']['KnobaSearchItemsItem'] = {
         id: 'previous',
         documentId: 'document',
         collectionId: 'collection',
@@ -573,22 +749,23 @@ describe('Knoba indexing feedback', () => {
         mimeType: 'text/plain',
         distance: 0.1,
         score: 0.016,
+        fileSize: 10,
+        position: 1,
       }
       post.mockResolvedValueOnce(response({ items: [previous] }))
       await wrapper.find('textarea').setValue('first question')
       await click(wrapper, messages[locale]['knoba.ask'])
-      expect(wrapper.text()).toContain(previous.content)
+      expect(wrapper.text()).toContain(previous.fileName)
 
       const pending = Promise.withResolvers<HttpResponse<never>>()
       post.mockReturnValueOnce(pending.promise)
       await wrapper.find('textarea').setValue('second question')
       await click(wrapper, messages[locale]['knoba.ask'])
-      expect(wrapper.text()).not.toContain(previous.content)
       expect(wrapper.text()).not.toContain(previous.fileName)
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
       const error = Object.assign(new Error('Search failed'), {
         status: 500,
-        request: '/knoba/chat/search',
+        request: '/knoba/search',
       })
       if (failure === 'rejection') {
         pending.reject(error)
@@ -602,16 +779,15 @@ describe('Knoba indexing feedback', () => {
       }
       await flushPromises()
       expect(notify).toHaveBeenCalledOnce()
-      expect(wrapper.text()).not.toContain(previous.content)
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
       expect(wrapper.find('textarea').element.value).toBe('second question')
 
       post.mockResolvedValueOnce(
-        response({ items: [{ ...previous, id: 'current', content: 'Current search passage' }] }),
+        response({ items: [{ ...previous, id: 'current', fileName: 'current.txt' }] }),
       )
       await click(wrapper, messages[locale]['knoba.ask'])
-      expect(wrapper.text()).toContain('Current search passage')
-      expect(wrapper.text()).not.toContain(previous.content)
+      expect(wrapper.text()).toContain('current.txt')
+      expect(wrapper.text()).not.toContain(previous.fileName)
       expect(notify).toHaveBeenCalledOnce()
     },
   )
@@ -855,7 +1031,7 @@ describe('Knoba indexing feedback', () => {
     const file = new File(['content'], 'document.txt', { type: 'text/plain' })
     wrapper.findComponent({ name: 'VFileUpload' }).vm.$emit('update:modelValue', [file])
     await flushPromises()
-    await click(wrapper, 'models-tab')
+    await click(wrapper, 'settings-tab')
     await click(wrapper, 'sources-tab')
     expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/documents', file, {
       query: {
@@ -965,7 +1141,7 @@ describe('Knoba indexing feedback', () => {
   it('does not allow reindexing when index status cannot be loaded', async () => {
     const wrapper = await setup()
     get.mockRejectedValueOnce(new Error('Status unavailable'))
-    await click(wrapper, 'models-tab')
+    await click(wrapper, 'settings-tab')
     const component = wrapper.findComponent(table)
     const actions = (component.props('options') as OvTableOptions).columns.find(
       (column) => column.name === 'actions',
@@ -984,7 +1160,7 @@ describe('Knoba indexing feedback', () => {
     'localizes catalog languages and installation states in %s',
     async (locale) => {
       const wrapper = await setup(locale)
-      await click(wrapper, 'models-tab')
+      await click(wrapper, 'settings-tab')
       const installations = wrapper.findComponent(table)
       const active = (installations.props('options') as OvTableOptions).columns.find(
         (column) => column.name === 'activeModel',
@@ -1039,7 +1215,7 @@ describe('Knoba indexing feedback', () => {
     'searches and queues pinned Hugging Face models in %s',
     async (locale) => {
       const wrapper = await setup(locale)
-      await click(wrapper, 'models-tab')
+      await click(wrapper, 'settings-tab')
       wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
       await flushPromises()
       const search = wrapper.findAllComponents(table)[1]!
@@ -1110,7 +1286,7 @@ describe('Knoba indexing feedback', () => {
 
   it('reports malformed Hugging Face search results without displaying them', async () => {
     const wrapper = await setup()
-    await click(wrapper, 'models-tab')
+    await click(wrapper, 'settings-tab')
     wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
     await flushPromises()
     get.mockResolvedValueOnce(

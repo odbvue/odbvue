@@ -224,6 +224,42 @@ describe('query-owned cursor pagination', () => {
     expect(source).toContain('ODB_ERROR|400|CURSOR_LIMIT_INVALID')
   })
 
+  it('binds POST cursor scope to JSON body search fields', () => {
+    const pkg = odbPackage('pck_search_pages', (builder) => {
+      const search = builder.proc(
+        'search',
+        {
+          in: { after: odbType.json(), limit: odbType.integer(), question: odbType.string(4000) },
+          out: { items: odbType.resultset() },
+        },
+        ({ params, body }) =>
+          body.openFor(
+            params.items,
+            odbQuery()
+              .selectFrom(records)
+              .select(records.id)
+              .orderBy(records.id)
+              .paginate({ cursor: params.after, limit: params.limit }),
+          ),
+      )
+      defineService(search, {
+        auth: 'authenticated',
+        method: 'POST',
+        path: '/search',
+        query: { cursor: search.parameters.after, limit: search.parameters.limit },
+        body: { question: search.parameters.question },
+        response: { items: search.parameters.items },
+      })
+      return { search }
+    })
+    const source = compileApplicationEndpoints(pkg)[0]!.toNode().source
+    expect(source).toContain(
+      "'question' VALUE LOWER(RAWTOHEX(STANDARD_HASH(JSON_VALUE(v_body, '$.question' RETURNING VARCHAR2(32767)), 'SHA256')))",
+    )
+    expect(source.indexOf('v_body_json :=')).toBeLessThan(source.indexOf('v_page_scope FROM dual'))
+    expect(source).not.toContain("'question' VALUE :question")
+  })
+
   it('inherits shared and package limits while allowing service overrides', () => {
     const pkg = fixture({ pagination: { defaultLimit: 50, maxLimit: 200 } }, { maxLimit: 150 })
     const node = compileApplicationEndpoints(pkg)[0]!.toNode()

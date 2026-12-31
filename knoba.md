@@ -1,6 +1,6 @@
 # **Knoba — high-level feature stories**
 
-**Knoba** is an Oracle-native knowledge base module for OdbVue. Users can upload and organize documents, search their contents through AI-powered chat, and manage local AI models and indexing jobs.
+**Knoba** is an Oracle-native knowledge base module for OdbVue. Users can upload and organize documents, search their contents, and manage local AI models and indexing jobs.
 
 Uploads accept TXT, Markdown, CSV, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX,
 HTML and RTF files. TXT, Markdown and CSV must be UTF-8. Other formats are
@@ -21,12 +21,13 @@ knowledge base; ownership is retained as metadata. The shared storage
 capability currently imposes a separate 10 MiB upload limit, so the effective
 file limit is the lower of that limit and the Knoba setting.
 
-Collections and search changes are included in the Knoba baseline migration
-`00000000000004_knoba` and require a database redeployment; editing an applied
-migration does not rerun it. **There is no in-place upgrade migration.**
-Redeploying an existing database does not automatically preserve its documents,
-extracted text, chunks, or embeddings. Back up existing data and plan and test
-its migration separately before redeploying.
+The search upgrade migrations preserve existing Knoba documents, extracted
+text, chunks and embeddings. They copy the `knowledge-chat` role assignments,
+validity periods and permissions to `knowledge-search` before replacing the
+service and removing the old role. Identical grants and permissions are safe to
+retry. If a user already has a `knowledge-search` assignment with different
+validity dates, the copy fails rather than overwriting it; resolve the conflict
+before retrying.
 
 Knoba has three tabs:
 
@@ -34,7 +35,7 @@ Knoba has three tabs:
 
 Module
 
-Chat
+Search
 
 Ask & discover
 
@@ -42,11 +43,11 @@ Sources
 
 Manage content, collections and access
 
-AI Models
+Settings
 
 Manage models and rebuild the index
 
-## **1. Chat —&#x20;**`knowledge-chat`
+## **1. Search —&#x20;**`knowledge-search`
 
 | Story | Feature                                                          | Priority |
 | ----- | ---------------------------------------------------------------- | -------- |
@@ -98,9 +99,9 @@ Your three roles are a good starting point.
 
 | Role                 | Access                                                            |
 | -------------------- | ----------------------------------------------------------------- |
-| `knowledge-chat`     | Chat tab and search collections granted to this role              |
-| `knowledge-read-all` | Chat tab and search across all knowledge                          |
-| `knowledge-admin`    | Chat, Sources, models and reindexing                              |
+| `knowledge-search`   | Search tab and search collections granted to this role            |
+| `knowledge-read-all` | Search tab and search across all knowledge                        |
+| `knowledge-admin`    | Search, Sources, models and reindexing                            |
 | `admin`              | All Knoba functionality                                         |
 
 The existing `knowledge-sources` and `knowledge-settings` roles no longer grant
@@ -108,13 +109,15 @@ Knoba access on their own. Assign `knowledge-admin` to users who manage either
 sources or models. Each tab appears only for authorized roles, and the backend
 enforces the same boundary.
 
-Users with only `knowledge-chat` or `knowledge-read-all` can read cited passages
+Users with only `knowledge-search` or `knowledge-read-all` can read cited passages
 but cannot preview extracted documents, download originals or manage sources.
+Knowledge administrators can preview supported text and PDF originals in the
+browser; other formats, and PDFs without browser PDF support, use extracted text.
 Collection access is explicitly granted to application roles in Sources.
-Users need `knowledge-chat` (or a broader Knoba role) for the Chat tab and an
+Users need `knowledge-search` (or a broader Knoba role) for the Search tab and an
 active role grant for each collection they search. `knowledge-read-all`,
 `knowledge-admin`, and `admin` can search all active collections. The General
-collection grants read access to `knowledge-chat` for compatibility.
+collection initially grants read access to `knowledge-search`.
 Collection ownership is metadata, not an implicit access grant. Only
 `knowledge-admin` and `admin` can manage collections, sources, and models.
 Each document has one or more collection labels. Uploads default to General,
@@ -182,11 +185,11 @@ Likewise, I would initially keep chunking, vector indexing and retrieval inside 
 
    Deliver upload, list, download, delete, indexing status and automatic background indexing.
 
-3. **Chat — semantic knowledge search**
+3. **Search — semantic knowledge search**
 
    Deliver conversational UI, question embedding, ranked retrieval and clickable citations. Add grounded LLM answers once generation is validated.
 
-4. **AI Models — operational management**
+4. **Settings — operational management**
 
    Deliver model selection, reindexing, progress monitoring, configuration and failure handling.
 
@@ -226,7 +229,7 @@ That gives us a practical feature scope without prematurely turning the framewor
 
 ### 3. Web module
 
-- Add `/knoba` with three role-aware tabs: Chat, Sources and AI Models.
+- Add `/knoba` with three role-aware tabs: Search, Sources and Settings.
 - Use route metadata and shared navigation rules so tabs render only for their corresponding roles.
 - Use server-side cursor tables for Sources and job history.
 - Keep chat passage-first until local LLM generation is operational.
@@ -263,7 +266,7 @@ Also at the end some Sandbox capability page would be nice.
   The migration account must be able to grant these privileges. The database
   must provide the `APEX_ZIP.GET_DIR_ENTRIES` API and the
   `DBMS_VECTOR.LOAD_ONNX_MODEL` BLOB overload.
-- The AI Models tab searches a database cache of Oracle-prepared Hugging Face
+- The Settings tab searches a database cache of Oracle-prepared Hugging Face
   artifacts, refreshed synchronously from `knoba_huggingface_repositories` by
   `ov ss`. See the
   [Hugging Face model guide](wiki/pages/guide/db/capabilities/ai-models.md).
@@ -300,7 +303,7 @@ Also at the end some Sandbox capability page would be nice.
   uploads. Job/document start states are published autonomously without releasing
   the worker lock. The next worker recovers interrupted running jobs and cancels
   any legacy duplicate reindex requests, retaining one batch and its child jobs.
-- Chat shows a single warning when documents are not searchable. Sources shows
+- Search shows a single warning when documents are not searchable. Sources shows
   document status and failure details, with manual table refresh. Sources users
   may download the original, preview extracted text, retry indexing, or delete a
   document. Deletion retains ownership metadata for auditing, removes its stored
@@ -312,9 +315,13 @@ Also at the end some Sandbox capability page would be nice.
   identifies the active model and provides confirmed model-selection and
   background-reindex actions on the model rows.
   Status is loaded on tab entry and after relevant actions, without polling.
-  Starting a chat search clears previous passages. Failed searches keep the
-  question for retry and report an error without showing stale passages or a
-  misleading no-results notice.
+  Search shows one ranked row per document, with a searchable collection filter,
+  matching passages and, for
+  source managers, protected preview and download actions. Starting a new
+  search clears previous results. Failed searches keep the question for retry
+  without showing stale results or a misleading no-results notice. Executed
+  searches record their query, mode, collection, result count, ranking method,
+  and outcome through the audit capability.
 - Internal job rows retain bounded execution diagnostics (up to 4,000 bytes),
   errors, and start/completion times. Failures retain their backtrace, commit the
   failed document/job state, and let subsequent jobs run. Document contents are
@@ -359,7 +366,7 @@ Also at the end some Sandbox capability page would be nice.
   separately. `KNOBA_MODEL_DISTANCE_METRICS` can override metrics by model,
   for example `{"MY_MODEL":"DOT"}`. Models without catalog metadata or an
   override use cosine distance.
-  Chat searches all ready documents for the active model; Sources lists all
+  Search searches all ready documents for the active model; Sources lists all
   non-deleted documents. Stored originals are immutable; replacing a document
   means uploading a new source, so its extracted text cannot reuse an old cache.
 - This is passage retrieval, not LLM-generated conversation. Source previews

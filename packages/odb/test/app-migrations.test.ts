@@ -22,6 +22,10 @@ const migrations = {
     import('../../../apps/db/src/migrations/00000000000002-sandbox.js'),
   '00000000000003-admin': () => import('../../../apps/db/src/migrations/00000000000003-admin.js'),
   '00000000000004-knoba': () => import('../../../apps/db/src/migrations/00000000000004-knoba.js'),
+  '00000000000005-knoba-search-role': () =>
+    import('../../../apps/db/src/migrations/00000000000005-knoba-search-role.js'),
+  '00000000000006-knoba-search': () =>
+    import('../../../apps/db/src/migrations/00000000000006-knoba-search.js'),
 }
 
 const load = async (file: keyof typeof migrations) => (await migrations[file]()).migration
@@ -1031,7 +1035,7 @@ describe('app-owned ORDS migrations', () => {
   it('searches only ready chunks from the active model using vector distance', async () => {
     const { knobaPackage } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
-    expect(sql).toContain('r.id AS "id"')
+    expect(sql).toContain('id AS "id"')
     expect(sql).toContain('FROM knb_chunks c JOIN knb_documents d ON c.document_id = d.id')
     expect(sql).toContain("d.status = 'READY'")
     expect(sql).toContain('JOIN knb_chunk_vectors v ON v.chunk_id = c.id')
@@ -1055,11 +1059,11 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(sql).toContain('KNOBA_QUERY_TOO_LONG')
     expect(sql).toContain("object_type = 'MINING MODEL'")
-    expect(sql).toContain('l_limit != TRUNC(l_limit)')
-    expect(sql).toContain('FETCH FIRST l_limit ROWS ONLY')
+    expect(sql).toContain('l_retrieval_limit != TRUNC(l_retrieval_limit)')
+    expect(sql).toContain('FETCH FIRST l_retrieval_limit ROWS ONLY')
     expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_question))')
     const endpoint = compileApplicationEndpoints(knobaPackage.application())
-      .find((item) => item.effectivePattern === 'chat/search')!
+      .find((item) => item.effectivePattern === 'search')!
       .toNode()
     expect(
       endpoint.params
@@ -1076,15 +1080,17 @@ describe('app-owned ORDS migrations', () => {
       'content',
       'fileName',
       'mimeType',
+      'fileSize',
       'distance',
       'score',
+      'position',
     ])
   })
 
   it('builds bounded authorized text and vector candidates and fuses their ranks', async () => {
     const { knobaPackage, migration } = await migrations['00000000000004-knoba']()
     const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
-    const search = sql.slice(sql.lastIndexOf('PROCEDURE chat_search'))
+    const search = sql.slice(sql.lastIndexOf('PROCEDURE search'))
     expect(search).toContain("IF l_mode != 'KEYWORD' THEN")
     expect(search).toContain("IF l_mode != 'SEMANTIC' THEN")
     expect(search).toContain("REGEXP_SUBSTR(p_question, '[[:alnum:]][[:alnum:]_-]*'")
@@ -1096,6 +1102,15 @@ describe('app-owned ORDS migrations', () => {
     expect(search).toContain('1 / (l_rrf_k + vr.vector_rank)')
     expect(search).toContain('1 / (l_rrf_k + tr.text_rank)')
     expect(search).toContain('r.score DESC, r.id ASC')
+    expect(search).toContain('r.document_rank = 1')
+    expect(search).toContain('r.document_rank <= l_per_document')
+    expect(search).toContain('ORDER BY score DESC, id ASC')
+    expect(search).toContain("'search.query'")
+    expect(search).toContain("'search.mode'")
+    expect(search).toContain("'search.result_count'")
+    expect(search).toContain("'search.ranking_method'")
+    expect(search).toContain("'success'")
+    expect(search).toContain("'failure'")
     expect(
       search.match(/collection_permissions\.permission = 'knoba\.collection\.read\.'/g)?.length,
     ).toBeGreaterThanOrEqual(2)
@@ -1103,6 +1118,24 @@ describe('app-owned ORDS migrations', () => {
     expect(statements).toContain('CREATE INDEX ODBVUE.KNB_CHUNKS_TEXT_IDX')
     expect(statements).toContain('KNOBA_TEXT_SYNC_JOB')
     expect(sql).toContain("CTXSYS.CTX_DDL.SYNC_INDEX(idx_name => 'ODBVUE.KNB_CHUNKS_TEXT_IDX')")
+  })
+
+  it('builds search audit attributes with PL/SQL JSON objects in both outcomes', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
+    const search = sql.slice(sql.lastIndexOf('PROCEDURE search'))
+    expect(search).toContain('l_audit_attributes JSON_OBJECT_T;')
+    expect(search.match(/l_audit_attributes := JSON_OBJECT_T\(\);/g)).toHaveLength(2)
+    expect(search.match(/l_audit_attributes\.put\('search\.query', p_question\);/g)).toHaveLength(2)
+    expect(
+      search.match(/l_audit_attributes\.put\('search\.result_count', l_result_count\);/g),
+    ).toHaveLength(2)
+    expect(search).toContain("l_audit_attributes.put('event.outcome', 'success');")
+    expect(search).toContain("l_audit_attributes.put('event.outcome', 'failure');")
+    expect(search).toContain("odb_audit.info('Knoba search', l_audit_attributes.to_clob());")
+    expect(search).toContain("odb_audit.error('Knoba search', l_audit_attributes.to_clob());")
+    expect(search).not.toContain("odb_audit.info('Knoba search', JSON_OBJECT(")
+    expect(search).not.toContain("odb_audit.error('Knoba search', JSON_OBJECT(")
   })
 
   it('grants Oracle Text execution before package installation', async () => {
@@ -1124,7 +1157,7 @@ describe('app-owned ORDS migrations', () => {
       "odb_auth.has_role(v_auth_user_id, 'knowledge-admin')",
     )
     expect(endpoint.toNode().source).not.toContain(
-      "odb_auth.has_role(v_auth_user_id, 'knowledge-chat')",
+      "odb_auth.has_role(v_auth_user_id, 'knowledge-search')",
     )
   })
 
@@ -1147,8 +1180,8 @@ describe('app-owned ORDS migrations', () => {
       expect(source).not.toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-settings')")
       expect(source).not.toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-read-all')")
     }
-    const chat = endpoints.find((endpoint) => endpoint.effectivePattern === 'chat/search')!.toNode()
-    expect(chat.source).toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-read-all')")
+    const search = endpoints.find((endpoint) => endpoint.effectivePattern === 'search')!.toNode()
+    expect(search.source).toContain("odb_auth.has_role(v_auth_user_id, 'knowledge-read-all')")
   })
 
   it('scopes collection discovery, status and search to active role grants', async () => {
@@ -1157,7 +1190,7 @@ describe('app-owned ORDS migrations', () => {
     for (const [procedure, alias] of [
       ['list_collections', 'knb_collections'],
       ['read_status', 'read_collection'],
-      ['chat_search', 'read_collection'],
+      ['search', 'read_collection'],
     ]) {
       const start = sql.indexOf(`PROCEDURE ${procedure}(`, sql.indexOf('PACKAGE BODY'))
       const section = sql.slice(start, sql.indexOf(`END ${procedure};`, start))
@@ -1168,7 +1201,7 @@ describe('app-owned ORDS migrations', () => {
       expect(section).toContain('collection_grants.valid_to > SYS_EXTRACT_UTC(SYSTIMESTAMP)')
       expect(section).toContain('collection_users.enabled = 1')
     }
-    const chat = sql.slice(sql.indexOf('PROCEDURE chat_search(', sql.indexOf('PACKAGE BODY')))
+    const chat = sql.slice(sql.indexOf('PROCEDURE search(', sql.indexOf('PACKAGE BODY')))
     expect(chat).toContain('read_collection.active = 1')
     expect(chat).toContain('p_collection_id IS NULL OR read_collection.id = p_collection_id')
     expect(chat).toContain('read_membership.document_id = d.id')
@@ -1195,6 +1228,24 @@ describe('app-owned ORDS migrations', () => {
     expect(permission).toBeGreaterThan(role)
     expect(statements[role]).not.toContain('grant_permission')
     expect(statements[permission]).not.toContain('define_role')
+  })
+
+  it('moves search role assignments and collection permissions without touching Knoba data', async () => {
+    const roleUpgrade = (await load('00000000000005-knoba-search-role')).compile().up().join('\n')
+    const serviceUpgrade = (await load('00000000000006-knoba-search')).compile().up().join('\n')
+    expect(roleUpgrade).toContain("odb_auth.define_role('knowledge-search'")
+    expect(roleUpgrade).toContain('old_user_roles.valid_from')
+    expect(roleUpgrade).toContain('old_user_roles.valid_to')
+    expect(roleUpgrade).toContain('old_permissions.permission')
+    expect(roleUpgrade).toContain('old_user_roles.role = p_source')
+    expect(roleUpgrade).toContain('old_permissions.role = p_source')
+    expect(roleUpgrade).toContain('Conflicting Knoba search role grants')
+    expect(roleUpgrade).toContain('NOT (EXISTS')
+    expect(roleUpgrade).not.toMatch(/DROP TABLE/i)
+    expect(serviceUpgrade).toContain(
+      "ODBVUE.knb_search_role_upgrade.move_grants('knowledge-chat', 'knowledge-search')",
+    )
+    expect(serviceUpgrade).not.toMatch(/DROP TABLE|DELETE FROM ODBVUE\.knb_/i)
   })
 
   it('locks membership changes, retains a collection and never rewrites chunks or embeddings', async () => {
@@ -1563,7 +1614,7 @@ describe('app-owned ORDS migrations', () => {
     const endpoint = compileApplicationEndpoints(knobaPackage.application())
       .find((item) => item.effectivePattern === 'status')!
       .toNode()
-    for (const role of ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin']) {
+    for (const role of ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin']) {
       expect(endpoint.source).toContain(`odb_auth.has_role(v_auth_user_id, '${role}')`)
     }
     const doc = generateApplicationOpenApi(knobaPackage.application())
@@ -1920,12 +1971,16 @@ describe('app-owned ORDS migrations', () => {
       '00000000000002_sandbox',
       '00000000000003_admin',
       '00000000000004_knoba',
+      '00000000000005_knoba_search_role',
+      '00000000000006_knoba_search',
     ])
     expect(ordered.map((migration) => migration.applications().map((app) => app.name))).toEqual([
       [],
       ['pck_app'],
       ['pck_sandbox'],
       ['pck_admin'],
+      ['pck_knoba'],
+      [],
       ['pck_knoba'],
     ])
     expect(compiled.map((migration) => migration.blueGreenObjects)).toEqual([
@@ -1934,6 +1989,8 @@ describe('app-owned ORDS migrations', () => {
       ['pck_sandbox'],
       ['pck_admin'],
       ['pck_ai_models', 'knb_catalog_setup', 'pck_knoba'],
+      ['knb_search_role_upgrade'],
+      ['pck_knoba'],
     ])
     const up = compiled.map((migration) => migration.up().join('\n'))
     for (const [index, marker] of [

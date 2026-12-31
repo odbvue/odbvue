@@ -145,7 +145,7 @@ export function registerCollections(pkg: Pick<Package, 'proc'>) {
   defineService(listCollections, {
     auth: {
       match: 'any',
-      roles: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
+      roles: ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     },
     method: 'GET',
     path: '/collections',

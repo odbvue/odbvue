@@ -220,7 +220,7 @@ export class OrdsEndpoint {
     const cursor = this._params.find((p) => p.name === 'cursor' && p.direction === 'IN')
     const limit = this._params.find((p) => p.name === 'limit' && p.direction === 'IN')
     if (
-      this.effectiveMethod !== 'GET' ||
+      !['GET', 'POST'].includes(this.effectiveMethod) ||
       !this.nativeJsonResponse ||
       this.nativeCursorOutputs.length !== 1 ||
       items?.paramType !== 'RESULTSET' ||
@@ -239,10 +239,16 @@ export class OrdsEndpoint {
             (item) => item.name === column.name && item.type === column.type && !item.nullable,
           ),
       ) ||
-      this._params.some((p) => p.name === 'nextCursor')
+      this._params.some((p) => p.name === 'nextCursor') ||
+      this._params.some(
+        (p) =>
+          p.direction === 'IN' &&
+          this.paramSourceType(p) === 'BODY' &&
+          !['string', 'guid'].includes(p.odbType ?? ''),
+      )
     )
       throw new Error(
-        'Cursor pages require GET query cursor/limit and typed items from a matching paginated query.',
+        'Cursor pages require GET or POST query cursor/limit and typed items from a matching paginated query.',
       )
     this._cursorPage = { ...structuredClone(metadata), defaultLimit, maxLimit }
     return this
@@ -506,7 +512,12 @@ export class OrdsEndpoint {
     const scope = [
       `'endpoint' VALUE ${sqlStr(JSON.stringify([this.module, this.effectivePattern, this.procedureName, this._cursorPage.order]))}`,
       `'subject' VALUE ${this._auth !== undefined && this._auth !== 'anonymous' ? 'v_auth_user_id' : 'NULL'}`,
-      ...query.map((p) => `${sqlStr(p.name)} VALUE :${p.bindVariable}`),
+      ...query.map((p) => {
+        if (this.paramSourceType(p) === 'BODY' && ['string', 'guid'].includes(p.odbType ?? '')) {
+          return `${sqlStr(p.name)} VALUE LOWER(RAWTOHEX(STANDARD_HASH(${jsonValueExpression(p)}, 'SHA256')))`
+        }
+        return `${sqlStr(p.name)} VALUE :${p.bindVariable}`
+      }),
     ].join(', ')
     return (
       [

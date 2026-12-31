@@ -60,6 +60,7 @@ describe('migration planner', () => {
     const migration = defineMigration('upgrade', { schema: 'app' })
       .install(runtime, { retainOnRollback: true })
       .upCall(runtime.run(odbLiteral("O'Brien")))
+      .downCall(runtime.run(odbLiteral('restore')))
       .compile()
     const sql = migration.up().join('\n')
     expect(sql).toContain("BEGIN\n  APP.runtime.run('O''Brien');\nEND;\n/")
@@ -67,6 +68,7 @@ describe('migration planner', () => {
       sql.indexOf('PACKAGE BODY APP.RUNTIME_BLUE'),
     )
     expect(migration.down().join('\n')).not.toContain('DROP PACKAGE')
+    expect(migration.down().join('\n')).toContain("APP.runtime.run('restore')")
     expect(() =>
       alterTable('jobs').addIndexIfNotExists('bad-name', [
         odbTable('t', (t) => ({ id: t.guid() })).id,

@@ -32,13 +32,7 @@
     :content="documentError"
     closeable
   />
-  <v-ov-dialog
-    v-model="showPreview"
-    :title="t('knoba.previewText')"
-    :content="previewText"
-    closeable
-    scrollable
-  />
+  <DocumentPreview v-model="showPreview" :document="preview" />
   <v-ov-dialog
     v-model="confirmDelete"
     :title="t('knoba.deleteDocument')"
@@ -77,9 +71,11 @@ import { useI18n } from 'vue-i18n'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
-import type { OvFormSelectionField, OvTableFetchRequest, OvTableOptions } from '@/components/api'
+import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 import CollectionPicker from './CollectionPicker.vue'
 import CollectionsSection from './CollectionsSection.vue'
+import DocumentPreview from './DocumentPreview.vue'
+import { useCollectionFilter } from './useCollectionFilter'
 
 defineProps<{ active: boolean }>()
 const { t } = useI18n()
@@ -88,7 +84,7 @@ const ui = useUi()
 const files = ref<File[]>([])
 type CollectionChoice = { id: string; collectionName: string }
 const uploadCollection = ref<CollectionChoice>()
-const collectionFilterItems = ref(new Map<string, { title: string; value: string }>())
+const collectionFilter = useCollectionFilter()
 const showCollections = ref(false)
 const collectionsChanged = ref(false)
 const showMemberships = ref(false)
@@ -99,45 +95,16 @@ const membershipsTable = useTemplateRef('membershipsTable')
 const showDocumentError = ref(false)
 const documentError = ref('')
 const showPreview = ref(false)
-const previewText = ref('')
+const preview = ref<{ id: string; mimeType: string }>()
 const confirmDelete = ref(false)
 const selectedDocument = ref<{ id: string; fileName: string; fileSize: number }>()
 const working = ref(false)
-const collectionFilter: OvFormSelectionField = {
-  type: 'autocomplete',
-  name: 'collectionId',
-  label: 'knoba.filterCollection',
-  placeholder: 'knoba.allCollections',
-  clearable: true,
-  minSearchLength: 1,
-  async fetchItems(search) {
-    const result = await ui.action('knoba.collections', async () => {
-      const { data, error } = await http.get<components['schemas']['KnobaListCollectionsResponse']>(
-        '/knoba/collections',
-        {
-          query: { search: search.trim(), limit: 25, activeOnly: 1 },
-        },
-      )
-      if (error || !data) throw error ?? new Error('knoba.collectionsError')
-      return data.items.map(({ id, collectionName }) => ({
-        title: collectionName,
-        value: id,
-      }))
-    })
-    if (!result.ok || !result.data) return []
-    collectionFilterItems.value = new Map([
-      ...collectionFilterItems.value,
-      ...result.data.map((item) => [item.value, item] as const),
-    ])
-    return result.data
-  },
-}
 const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   canRefresh: true,
   search: { placeholder: 'knoba.searchDocuments' },
   filter: {
-    fields: [{ ...collectionFilter, items: [...collectionFilterItems.value.values()] }],
+    fields: [collectionFilter.value],
   },
   actions: [
     {
@@ -192,8 +159,8 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
           format: { icon: '$mdiDownload' },
         },
         {
-          name: 'knoba.previewText',
-          title: 'knoba.previewText',
+          name: 'knoba.preview',
+          title: 'knoba.preview',
           format: { icon: '$mdiFileDocumentOutline' },
         },
         {
@@ -304,8 +271,13 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
     showMemberships.value = true
   } else if (action === 'knoba.downloadDocument') {
     void downloadDocument(document)
-  } else if (action === 'knoba.previewText') {
-    void previewDocument(document.id)
+  } else if (action === 'knoba.preview') {
+    if (!('mimeType' in row) || typeof row.mimeType !== 'string') {
+      ui.error('knoba.previewFailed')
+      return
+    }
+    preview.value = { id: document.id, mimeType: row.mimeType }
+    showPreview.value = true
   } else if (action === 'knoba.retryDocument') {
     void retryDocument(document.id)
   }
@@ -388,25 +360,6 @@ async function downloadDocument(document: { id: string; fileName: string; fileSi
         },
       ),
     )
-  } finally {
-    working.value = false
-  }
-}
-
-async function previewDocument(id: string) {
-  working.value = true
-  try {
-    const result = await ui.action('knoba.previewText', async () => {
-      const { data, error } = await http.get<components['schemas']['KnobaPreviewDocumentResponse']>(
-        `/knoba/documents/${encodeURIComponent(id)}/text`,
-      )
-      if (error || !data) throw error ?? new Error('knoba.previewFailed')
-      return data.items[0]?.text
-    })
-    if (result.ok) {
-      previewText.value = result.data || t('knoba.noExtractedText')
-      showPreview.value = true
-    }
   } finally {
     working.value = false
   }

@@ -53,7 +53,7 @@ async function runSearch() {
   running.value = true
   ran.value = false
   await ui.action('sandbox.knoba.search', async () => {
-    const response = await http.post<{ items: SearchRow[] }>('/knoba/chat/search', {
+    const response = await http.post<{ items: SearchRow[] }>('/knoba/search', {
       question: question.value,
       limit: 5,
     })

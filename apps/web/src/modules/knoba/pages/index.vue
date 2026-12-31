@@ -2,23 +2,23 @@
   <v-container>
     <h1 class="text-h5 mb-4">{{ t('knoba.title') }}</h1>
     <v-tabs v-model="tab" show-arrows>
-      <v-tab v-if="canChat" value="chat">{{ t('knoba.chat') }}</v-tab>
+      <v-tab v-if="canSearch" value="search">{{ t('knoba.search') }}</v-tab>
       <v-tab v-if="canSources" value="sources">{{ t('knoba.sources') }}</v-tab>
-      <v-tab v-if="canSettings" value="models">{{ t('knoba.models') }}</v-tab>
+      <v-tab v-if="canSettings" value="settings">{{ t('knoba.settings') }}</v-tab>
     </v-tabs>
 
     <v-window v-model="tab" class="mt-4">
-      <v-window-item v-if="canChat" value="chat">
-        <ChatTab :status="indexingStatus" @refresh-status="loadStatus" />
+      <v-window-item v-if="canSearch" value="search">
+        <SearchTab :status="indexingStatus" @refresh-status="loadStatus" />
       </v-window-item>
 
       <v-window-item v-if="canSources" value="sources">
         <SourcesTab :active="tab === 'sources'" />
       </v-window-item>
 
-      <v-window-item v-if="canSettings" value="models">
+      <v-window-item v-if="canSettings" value="settings">
         <ModelsTab
-          v-if="tab === 'models'"
+          v-if="tab === 'settings'"
           :status="indexingStatus"
           :status-loading="statusLoading"
           @refresh-status="loadStatus"
@@ -35,7 +35,7 @@ import { useAuth } from '@/capabilities/auth'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
-import ChatTab from '../components/ChatTab.vue'
+import SearchTab from '../components/SearchTab.vue'
 import ModelsTab from '../components/ModelsTab.vue'
 import SourcesTab from '../components/SourcesTab.vue'
 
@@ -44,7 +44,7 @@ definePage({
     title: 'knoba.title',
     description: 'knoba.description',
     icon: '$mdiBookOpenPageVariant',
-    access: ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'],
+    access: ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin'],
     navigation: true,
   },
 })
@@ -58,10 +58,10 @@ const indexingStatus = ref<components['schemas']['KnobaReadStatusResponse']>()
 const statusLoading = ref(false)
 let statusRequest = 0
 
-const canChat = computed(
+const canSearch = computed(
   () =>
     auth.authenticated.value &&
-    ['knowledge-chat', 'knowledge-read-all', 'knowledge-admin', 'admin'].some((role) =>
+    ['knowledge-search', 'knowledge-read-all', 'knowledge-admin', 'admin'].some((role) =>
       auth.hasRole(role),
     ),
 )
@@ -71,15 +71,15 @@ const canSources = computed(
 const canSettings = canSources
 
 watch(
-  [canChat, canSources, canSettings],
+  [canSearch, canSources, canSettings],
   () => {
     if (!tab.value) {
-      tab.value = canChat.value
-        ? 'chat'
+      tab.value = canSearch.value
+        ? 'search'
         : canSources.value
           ? 'sources'
           : canSettings.value
-            ? 'models'
+            ? 'settings'
             : undefined
     }
   },
@@ -104,7 +104,7 @@ async function loadStatus() {
 watch(
   tab,
   (value) => {
-    if (value === 'chat' || value === 'models') {
+    if (value === 'search' || value === 'settings') {
       indexingStatus.value = undefined
       void loadStatus()
     }
