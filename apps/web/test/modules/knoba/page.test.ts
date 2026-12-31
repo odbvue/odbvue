@@ -114,11 +114,7 @@ describe('Knoba tables', () => {
     expect(wrapper.getComponent(tabs).text()).toContain(label)
   })
 
-  it.each([
-    ['en', 'Install and reindex'],
-    ['de', 'Installieren und neu indizieren'],
-    ['fr', 'Installer et réindexer'],
-  ] as const)('confirms catalog installation and reindexing in %s', async (locale, label) => {
+  it('confirms reindexing before queuing a pinned Hugging Face model', async () => {
     post.mockResolvedValue({ data: null, error: null, status: 204, headers: null })
     const wrapper = mount(ModelsTab, {
       props: {
@@ -133,82 +129,33 @@ describe('Knoba tables', () => {
         statusLoading: false,
       },
       global: {
-        plugins: [createI18n({ legacy: false, locale, messages: { en, de, fr } })],
-        stubs: { VOvTable: table, VOvDialog: dialog, VBtn: container, VTextField: true },
-      },
-    })
-    wrappers.push(wrapper)
-    wrapper.getComponent(table).vm.$emit('action', 'knoba.installModel', [])
-    await flushPromises()
-    const catalog = wrapper.findAllComponents(table)[1]!
-    expect(catalog.text()).toContain(label)
-    catalog.vm.$emit('action', 'knoba.installAndReindex', [], {
-      id: 'mini',
-      modelName: 'MINI',
-      availability: 'AVAILABLE',
-    })
-    await flushPromises()
-    const confirm = wrapper.findAllComponents(dialog).find((item) => item.props('title') === label)!
-    expect(confirm.props('modelValue')).toBe(true)
-    expect(confirm.props('content')).toContain('MINI')
-    expect(post).not.toHaveBeenCalled()
-    confirm.vm.$emit('submit')
-    await flushPromises()
-    expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/models', {
-      catalogId: 'mini',
-      reindexAfterInstall: true,
-    })
-  })
-
-  it('only queues catalog installation and reindexing after confirmation and preserves errors', async () => {
-    const error = Object.assign(new Error('failed'), { status: 500, request: '/knoba/models' })
-    post.mockResolvedValue({ data: null, error, status: 500, headers: null })
-    const wrapper = mount(ModelsTab, {
-      props: {
-        status: {
-          readyCount: 0,
-          queuedCount: 0,
-          indexingCount: 0,
-          failedCount: 0,
-          unindexedCount: 0,
-          reindexing: 0,
-        },
-        statusLoading: false,
-      },
-      global: {
         plugins: [createI18n({ legacy: false, locale: 'en', messages: { en, de, fr } })],
-        stubs: {
-          VOvTable: table,
-          VOvDialog: dialog,
-          VBtn: { template: '<button><slot /></button>' },
-          VTextField: true,
-        },
+        stubs: { VOvTable: table, VOvDialog: dialog, VBtn: container },
       },
     })
     wrappers.push(wrapper)
     wrapper.getComponent(table).vm.$emit('action', 'knoba.installModel', [])
     await flushPromises()
-    const catalog = wrapper.findAllComponents(table)[1]!
-    expect(wrapper.text()).not.toContain('Advanced: install from a custom URL')
-    const row = { id: 'mini', modelName: 'MINI', availability: 'AVAILABLE' }
-    catalog.vm.$emit('action', 'knoba.installAndReindex', [], row)
+    wrapper.findAllComponents(table)[1]!.vm.$emit('action', 'knoba.installAndReindex', [], {
+      id: 'publisher/model',
+      repository: 'publisher/model',
+      revision: 'a'.repeat(40),
+      modelPath: 'models/mini.onnx',
+    })
     await flushPromises()
     const confirm = wrapper
       .findAllComponents(dialog)
       .find((item) => item.props('title') === en['knoba.installAndReindex'])!
     expect(confirm.props('modelValue')).toBe(true)
-    confirm.vm.$emit('update:modelValue', false)
-    await flushPromises()
     expect(post).not.toHaveBeenCalled()
-    catalog.vm.$emit('action', 'knoba.installAndReindex', [], row)
-    await flushPromises()
     confirm.vm.$emit('submit')
     await flushPromises()
-    expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/models', {
-      catalogId: 'mini',
+    expect(post).toHaveBeenCalledExactlyOnceWith('/knoba/models/huggingface', {
+      repository: 'publisher/model',
+      revision: 'a'.repeat(40),
+      path: 'models/mini.onnx',
       reindexAfterInstall: true,
     })
-    expect(wrapper.findAllComponents(dialog)[0]!.props('modelValue')).toBe(true)
   })
 
   it.each([

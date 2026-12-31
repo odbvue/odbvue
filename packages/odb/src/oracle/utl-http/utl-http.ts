@@ -32,6 +32,14 @@ export const odbUtlHttp = {
   setTransferTimeout(timeout: PlsqlRenderable): PlsqlStatement {
     return call('SET_TRANSFER_TIMEOUT', timeout)
   },
+  getResponseErrorCheck(enabled: PlsqlRenderable): PlsqlStatement {
+    return call('GET_RESPONSE_ERROR_CHECK', enabled)
+  },
+  setResponseErrorCheck(enabled: PlsqlRenderable | boolean): PlsqlStatement {
+    return typeof enabled === 'boolean'
+      ? new PlsqlStatement(`UTL_HTTP.SET_RESPONSE_ERROR_CHECK(${enabled ? 'TRUE' : 'FALSE'})`)
+      : call('SET_RESPONSE_ERROR_CHECK', enabled)
+  },
   beginRequest(
     url: PlsqlRenderable,
     method: PlsqlRenderable,
@@ -65,6 +73,17 @@ export const odbUtlHttp = {
     value: PlsqlRenderable,
   ): PlsqlStatement {
     return call('GET_HEADER_BY_NAME', response, name, value)
+  },
+  getHeaderCount(response: PlsqlRenderable): PlsqlExpression<'PLS_INTEGER'> {
+    return new PlsqlExpression('PLS_INTEGER', `UTL_HTTP.GET_HEADER_COUNT(${renderPlsql(response)})`)
+  },
+  getHeader(
+    response: PlsqlRenderable,
+    index: PlsqlRenderable,
+    name: PlsqlRenderable,
+    value: PlsqlRenderable,
+  ): PlsqlStatement {
+    return call('GET_HEADER', response, index, name, value)
   },
   readRaw(
     response: PlsqlRenderable,

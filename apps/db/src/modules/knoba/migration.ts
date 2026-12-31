@@ -3,6 +3,8 @@ import {
   defineMigration,
   odbAIModels,
   aiModels,
+  aiHuggingFaceModels,
+  aiHuggingFaceState,
   odbAuth,
   odbEnv,
   odbLiteral,
@@ -38,6 +40,9 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(modelGrants)
   .install(odbOracleText.grantExecute())
   .install(aiModels)
+  .install(aiHuggingFaceModels)
+  .install(aiHuggingFaceState)
+  .upQuery(odbQuery().insertInto(aiHuggingFaceState).values({ id: 'catalog' }))
   .install(odbAIModels)
   .install(knbCollections)
   .upQuery(

@@ -24,3 +24,25 @@ export const aiModelCatalog = odbTable('user_mining_models', (table) => ({
   algorithm: table.string('algorithm', 30),
   miningFunction: table.string('mining_function', 30),
 }))
+
+export const aiHuggingFaceModels = odbTable('odb_ai_hf_models', (table) => ({
+  id: table.string(600).primaryKey(),
+  repository: table.string(255).notNull(),
+  revision: table.string(40).notNull(),
+  modelPath: table.string(255).notNull(),
+  label: table.string(128).notNull(),
+  languages: table.string(128).notNull(),
+  license: table.string(64).notNull(),
+  dimensions: table.number().precision(10),
+  modelSizeBytes: table.number().precision(19).notNull(),
+  modelSha256: table.string(64),
+  distanceMetric: table.string(16).notNull(),
+  upstreamRepository: table.string(255).notNull(),
+  upstreamRevision: table.string(40).notNull(),
+}))
+
+export const aiHuggingFaceState = odbTable('odb_ai_hf_state', (table) => ({
+  id: table.string(16).primaryKey(),
+  repositories: table.string(2000),
+  refreshedAt: table.timestamp(),
+}))

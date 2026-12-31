@@ -7,6 +7,21 @@ import sharedEn from '../src/app/i18n/en.json' with { type: 'json' }
 import sharedDe from '../src/app/i18n/de.json' with { type: 'json' }
 import sharedFr from '../src/app/i18n/fr.json' with { type: 'json' }
 
+const repository = 'publisher/models'
+const revision = 'a'.repeat(40)
+const modelPath = 'models/mini.onnx'
+const model = {
+  id: 'mini',
+  repository,
+  revision,
+  modelPath,
+  label: 'all-MiniLM-L12-v2',
+  languages: 'English',
+  dimensions: 384,
+  modelSizeBytes: 116920000,
+  license: 'Apache-2.0',
+}
+
 for (const { viewport, locale, messages, shared, actionsLabel } of [
   {
     viewport: { width: 1280, height: 900 },
@@ -88,50 +103,12 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
             reindexing: 0,
           },
         })
-      if (path.endsWith('/models/catalog')) {
-        const limit = Number(new URL(route.request().url()).searchParams.get('limit') ?? 5)
-        return route.fulfill({
-          json: {
-            items: [
-              {
-                id: 'mini',
-                modelName: 'MINI',
-                label: 'all-MiniLM-L12-v2',
-                languages: 'ENGLISH',
-                dimensions: 384,
-                sizeMb: 116.92,
-                license: 'Apache-2.0',
-                availability: 'AVAILABLE',
-              },
-              {
-                id: 'e5-base',
-                modelName: 'E5_BASE',
-                label: 'multilingual-e5-base',
-                languages: 'MULTILINGUAL',
-                dimensions: 768,
-                sizeMb: 1040,
-                license: 'MIT',
-                availability: 'AVAILABLE',
-              },
-              {
-                id: 'e5-small',
-                modelName: 'E5_SMALL',
-                label: 'multilingual-e5-small',
-                languages: 'MULTILINGUAL',
-                dimensions: 384,
-                sizeMb: 76.8,
-                license: 'MIT',
-                availability: 'INSTALLED',
-              },
-            ].slice(0, limit),
-          },
-        })
-      }
-
-      if (path.endsWith('/models') && route.request().method() === 'POST') {
+      if (path.endsWith('/models/huggingface') && route.request().method() === 'POST') {
         installed = route.request().postDataJSON()
         return route.fulfill({ status: 204 })
       }
+      if (path.endsWith('/models/huggingface'))
+        return route.fulfill({ json: { items: [model], refreshedAt: '2026-01-01T12:00:00Z' } })
       if (path.endsWith('/models'))
         return route.fulfill({
           json: {
@@ -240,11 +217,11 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
     await dialog.getByRole('button', { name: shared.expandDetails }).first().click()
     for (const value of [
       messages['knoba.languages'],
-      messages['knoba.english'],
+      'English',
       messages['knoba.dimensions'],
       '384',
-      messages['knoba.modelSize'],
-      '116.92',
+      messages['knoba.modelSizeBytes'],
+      '116920000',
       messages['knoba.license'],
       'Apache-2.0',
     ]) {
@@ -256,7 +233,7 @@ for (const { viewport, locale, messages, shared, actionsLabel } of [
     await dialog.getByRole('button', { name: shared.collapseDetails }).click()
     await expect(table.getByText('Apache-2.0', { exact: true })).toHaveCount(0)
     await install.click()
-    expect(installed).toEqual({ catalogId: 'mini' })
+    expect(installed).toEqual({ repository, revision, path: modelPath })
     await expect(dialog).not.toBeVisible()
   })
 }
@@ -308,27 +285,12 @@ for (const { locale, messages, viewport } of [
             reindexing: 0,
           },
         })
-      if (path.endsWith('/models/catalog'))
-        return route.fulfill({
-          json: {
-            items: [
-              {
-                id: 'mini',
-                modelName: 'MINI',
-                label: 'all-MiniLM-L12-v2',
-                languages: 'ENGLISH',
-                dimensions: 384,
-                sizeMb: 116.92,
-                license: 'Apache-2.0',
-                availability: 'AVAILABLE',
-              },
-            ],
-          },
-        })
-      if (path.endsWith('/models') && route.request().method() === 'POST') {
+      if (path.endsWith('/models/huggingface') && route.request().method() === 'POST') {
         installed = route.request().postDataJSON()
         return route.fulfill({ status: 204 })
       }
+      if (path.endsWith('/models/huggingface'))
+        return route.fulfill({ json: { items: [model], refreshedAt: '2026-01-01T12:00:00Z' } })
       if (path.endsWith('/models')) return route.fulfill({ json: { items: [], activeModel: null } })
       throw new Error(`Unexpected Knoba request: ${path}`)
     })
@@ -341,11 +303,13 @@ for (const { locale, messages, viewport } of [
       .first()
       .click()
     const confirmation = page.getByRole('dialog').filter({
-      hasText: messages['knoba.confirmInstallReindex'].replace('{model}', 'MINI'),
+      hasText: messages['knoba.confirmInstallReindex'].replace('{model}', modelPath),
     })
     await expect(confirmation).toBeVisible()
     expect(installed).toBeUndefined()
     await confirmation.getByRole('button', { name: messages['knoba.installAndReindex'] }).click()
-    await expect.poll(() => installed).toEqual({ catalogId: 'mini', reindexAfterInstall: true })
+    await expect
+      .poll(() => installed)
+      .toEqual({ repository, revision, path: modelPath, reindexAfterInstall: true })
   })
 }

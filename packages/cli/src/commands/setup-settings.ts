@@ -43,21 +43,13 @@ endpoint table using the Settings master key. Reimport a name to rotate credenti
 changing its location requires a new name. Omitted names and old ACLs are retained.
 S3_DEFAULT may select an existing name without importing credentials or changing ACLs.
 The old flat S3_ENDPOINT/REGION/BUCKET/credential/PREFIX keys are not accepted.
-Optional knoba_model_catalog maps IDs to model_name, label, languages, dimensions,
-size_mb, license, entry_name, url, and optional passage_prefix, query_prefix,
-distance_metric and max_input_bytes. Indexing and search require a model-specific
-max_input_bytes or an entry in KNOBA_MODEL_MAX_INPUT_BYTES. The value is a
-conservative byte bound including prefixes; it is not the model's token limit.
-Optionally supply vocabulary_url, vocabulary_sha256, vocabulary_format ("xlm"
-or "bert"), vocabulary_cased (boolean), and max_input_tokens together. The
-database downloads and verifies the vocabulary when the model is installed.
-Use a pinned HTTPS URL: xlm uses a Unigram tokenizer.json, and bert uses a
-one-token-per-line vocabulary. Match it to the installed ONNX model. Oracle
-token counts are approximate, not an exact guard.
-IDs use lowercase letters/digits and hyphens. URLs must be Oracle Object Storage
-ZIP URLs; they are bound and encrypted. Setup grants exact-host HTTPS ACLs.
-Omitted models are retained. Model names, dimensions and prefixes cannot change
-for an existing ID. Keep the settings file private.
+Optional knoba_huggingface_repositories is an array of 1-20 public collection
+URLs or owner/repository IDs. For example:
+{"knoba_huggingface_repositories":["https://huggingface.co/AnthonyHarper/oml4py-2.1-preconfigured-onnx"]}
+Setup grants HTTPS access, then synchronously refreshes the database model cache.
+This may take several minutes. Omitting the setting preserves the existing cache.
+If refresh fails, other settings and ACLs remain saved, while the prior collection
+list and cache remain unchanged.
 AUTH_LDAP_ENABLED accepts true/false; omitted file values preserve the current policy.
 Interactive setup offers LDAP disabled by default. When enabled, supply AUTH_LDAP_HOST,
 AUTH_LDAP_PORT (default 389), AUTH_LDAP_BASE_DN, AUTH_LDAP_LOGIN_ATTRIBUTE (uid),

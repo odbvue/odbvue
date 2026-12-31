@@ -247,10 +247,6 @@ GRANT EXECUTE ON DBMS_CLOUD TO ODBVUE;
 GRANT CREATE MINING MODEL TO ODBVUE;
 GRANT CREATE TABLE TO ODBVUE;
 
-### PoC
-
-oracle_26ai_vector_rag_smoketest_web.sql
-
 ### Other
 
 Create a new migration for knob.
@@ -267,54 +263,18 @@ Also at the end some Sandbox capability page would be nice.
   The migration account must be able to grant these privileges. The database
   must provide the `APEX_ZIP.GET_DIR_ENTRIES` API and the
   `DBMS_VECTOR.LOAD_ONNX_MODEL` BLOB overload.
-- The AI Models tab lists the catalog imported from the optional
-  `knoba_model_catalog` object in a private `ov ss` settings file. Each
-  lowercase hyphenated ID maps to an object with `model_name`, `label`,
-  `languages`, `dimensions`, `size_mb`, `license`, `entry_name` and `url`;
-  `passage_prefix`, `query_prefix`, `max_input_bytes`, and `distance_metric`
-  (`COSINE`, `EUCLIDEAN`, or `DOT`; default `COSINE`) are optional. Supply the published ZIP
-  URLs from [Oracle's model catalog](https://docs.oracle.com/en/database/oracle/oracle-database/26/vecse/import-pretrained-models-onnx-format-vector-generation-database.html)
-  along with their model metadata and exact archive entry names. Setup creates
-  or updates entries and secret URL settings and grants exact-host HTTPS ACLs.
-  Omitted entries are unchanged. An existing ID's model name, dimensions and
-  prefixes are immutable to avoid invalidating existing embeddings; use a new
-  ID and model name for a different configuration. The catalog is empty until
-  settings are imported.
-  For vocabulary-aware chunking, supply all of `vocabulary_url`,
-  `vocabulary_sha256` (the file's SHA-256 digest), `vocabulary_format` (`xlm`
-  or `bert`), `vocabulary_cased` (boolean), and `max_input_tokens` (42–1,000).
-  `xlm` reads a Unigram `tokenizer.json`; `bert` reads a one-token-per-line
-  vocabulary file. Use files matching the installed ONNX artifact: upstream
-  tokenizer files are not proof that an Oracle-augmented artifact is identical.
-  `ov ss` stores the source and grants the configured host HTTPS access; model
-  installation downloads and verifies the file before creating the vocabulary.
-  Downloads are limited to 32 MiB and 500,000 tokens. Identical file digests,
-  formats and casing reuse a vocabulary, including on retry. Only Hugging Face
-  redirects to its approved CDN are followed; mirror URLs must serve files
-  directly. Vocabulary creation may persist if a later installation step fails.
-  Existing installed models keep their current vocabulary when settings change.
-  The installer uses the configured
-  URL without a database credential, so the database must have network access
-  and the URL must itself permit access. Pre-authenticated URLs are secrets;
-  never put them in migration source, logs, or issue reports. Configure the
-  settings Vault master key in production; the local fallback is for development
-  only. Model licenses and sizes describe the upstream models; artifact
-  checksums have not been independently verified.
-- Custom model URLs are not offered in the Knoba dialog; configure models in
-  `ov ss`. The legacy API still accepts an Oracle-compatible HTTPS Oracle Object
-  Storage `.onnx` URL. Its URL is encrypted temporarily and removed after
-  success or failure; interrupted work retains it until the next recovery run.
-  Model requests are queued and processed asynchronously by the
-  `KNOBA_MODEL_INSTALL_JOB` scheduler job, normally within a minute. Refresh
-  the installation table manually for status. A session-scoped lock prevents
-  overlapping workers across commits, duplicate requests are rejected, and
-  interrupted work is recovered. Catalog ZIP downloads and extracted model
-  entries are limited to 1.5 GiB each. Model loading is followed by a test
-  embedding, but deployment-specific installation and inference remain unverified.
-  A model left in Oracle after a failed test is excluded from selection; an
-  administrator must remove the failed model before retrying its installation.
-  Both multilingual E5 models use metadata-defined `passage:` and `query:`
-  input prefixes.
+- The AI Models tab searches a database cache of Oracle-prepared Hugging Face
+  artifacts, refreshed synchronously from `knoba_huggingface_repositories` by
+  `ov ss`. See the
+  [Hugging Face model guide](wiki/pages/guide/db/capabilities/ai-models.md).
+  Downloads are pinned to immutable revisions and verified against available
+  checksums. A matching external vocabulary is optional; without one Knoba uses
+  byte-bounded character chunking. Operational inference probes do not prove
+  that a model never silently truncates input.
+- Model requests are processed asynchronously by `KNOBA_MODEL_INSTALL_JOB`,
+  normally within a minute. Refresh the installation table for status. A
+  session-scoped lock prevents overlapping workers and interrupted jobs recover.
+  Models left behind by a failed cleanup must be removed before retrying.
 - **Install and reindex** also selects the model and queues all documents for
   reindexing after installation succeeds. The request persists across worker
   restarts and waits until existing indexing or reindexing finishes. Failed

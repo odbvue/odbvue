@@ -7,12 +7,13 @@
   />
   <v-ov-dialog v-model="showCatalog" :title="t('knoba.modelCatalog')" closeable scrollable>
     <template #content>
-      <p>{{ t('knoba.catalogHint') }}</p>
+      <p>{{ t('knoba.huggingFaceHint') }}</p>
+      <p v-if="refreshedAt">{{ t('knoba.catalogRefreshed', { time: refreshedAt }) }}</p>
       <v-ov-table
         v-if="showCatalog"
-        :options="catalogOptions"
-        @fetch="fetchCatalog"
-        @action="catalogAction"
+        :options="huggingFaceOptions"
+        @fetch="fetchHuggingFace"
+        @action="huggingFaceAction"
       />
     </template>
   </v-ov-dialog>
@@ -55,11 +56,12 @@ const props = defineProps<{
   statusLoading: boolean
 }>()
 const emit = defineEmits<{ refreshStatus: [] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const http = useHttp()
 const ui = useUi()
 const modelsTable = useTemplateRef('modelsTable')
 const showCatalog = ref(false)
+const refreshedAt = ref('')
 const installing = ref(false)
 const activeModel = ref<string | null>(null)
 const selectedModel = ref('')
@@ -69,7 +71,7 @@ const confirmReindex = ref(false)
 const confirmInstallReindex = ref(false)
 const pendingInstall = ref<{
   modelName: string
-  body: { catalogId: string }
+  body: { repository: string; revision: string; path: string }
 }>()
 const working = ref(false)
 const busy = computed(
@@ -162,67 +164,143 @@ const modelOptions = computed<OvTableOptions>(() => ({
   ],
 }))
 
-const catalogOptions = computed<OvTableOptions>(() => ({
+const huggingFaceOptions = computed<OvTableOptions>(() => ({
   key: 'id',
   search: { placeholder: 'knoba.searchModels' },
   expand: {
     cols: 2,
     items: [
+      { name: 'repository', label: t('knoba.repository') },
+      { name: 'revision', label: t('knoba.revision') },
+      { name: 'languages', label: t('knoba.languages') },
+      { name: 'dimensions', label: t('knoba.dimensions') },
+      { name: 'modelSizeBytes', label: t('knoba.modelSizeBytes') },
       {
-        name: 'languages',
-        label: t('knoba.languages'),
+        name: 'maxInputBytes',
+        label: t('knoba.maxInputBytes'),
         format: [
-          { rules: { type: 'equals', params: 'ENGLISH' }, text: t('knoba.english') },
-          { rules: { type: 'equals', params: 'MULTILINGUAL' }, text: t('knoba.multilingual') },
+          { rules: { type: 'required', params: true } },
+          { text: t('knoba.modelInputDefault') },
         ],
       },
-      { name: 'dimensions', label: t('knoba.dimensions') },
-      { name: 'sizeMb', label: t('knoba.modelSize') },
       { name: 'license', label: t('knoba.license') },
+      { name: 'distanceMetric', label: t('knoba.distanceMetric') },
+      { name: 'modelRepository', label: t('knoba.modelRepository') },
+      { name: 'modelRevision', label: t('knoba.modelRevision') },
+      { name: 'modelPath', label: t('knoba.modelPath') },
+      { name: 'modelSha256', label: t('knoba.modelSha256') },
     ],
   },
   columns: [
     { name: 'label', label: 'knoba.modelName' },
-    {
-      name: 'availability',
-      label: 'knoba.availability',
-      format: [
-        { rules: { type: 'equals', params: 'AVAILABLE' }, text: t('knoba.readyToInstall') },
-        { rules: { type: 'equals', params: 'INSTALLING' }, text: t('knoba.installRunning') },
-        { rules: { type: 'equals', params: 'INSTALLED' }, text: t('knoba.installComplete') },
-        { rules: { type: 'equals', params: 'FAILED' }, text: t('knoba.installFailed') },
-        { text: t('knoba.needsConfiguration') },
-      ],
-    },
+    { name: 'repository', label: 'knoba.repository' },
     {
       name: 'actions',
       label: 'knoba.actions',
       align: 'right',
       actions: [
         {
+          name: 'knoba.viewModel',
+          title: 'knoba.viewModel',
+          format: { icon: '$mdiOpenInNew' },
+        },
+        {
           name: 'knoba.installModel',
           title: 'knoba.installModel',
-          key: 'availability',
-          format: [
-            { rules: { type: 'equals', params: 'AVAILABLE' }, icon: '$mdiDownload' },
-            { rules: { type: 'equals', params: 'FAILED' }, icon: '$mdiDownload' },
-            { hidden: true },
-          ],
+          format: { icon: '$mdiDownload' },
         },
         {
           name: 'knoba.installAndReindex',
           title: 'knoba.installAndReindex',
-          key: 'availability',
-          format: [
-            { rules: { type: 'equals', params: 'AVAILABLE' }, icon: '$mdiDatabaseRefresh' },
-            { rules: { type: 'equals', params: 'FAILED' }, icon: '$mdiDatabaseRefresh' },
-            { hidden: true },
-          ],
+          format: { icon: '$mdiDatabaseRefresh' },
         },
       ],
     },
   ],
 }))
+
+type HuggingFacePage = {
+  items: Record<string, unknown>[]
+  nextCursor?: string
+  refreshedAt: string
+}
+
+function isHuggingFacePage(value: unknown): value is HuggingFacePage {
+  if (!value || typeof value !== 'object' || !('items' in value) || !Array.isArray(value.items)) {
+    return false
+  }
+  if (
+    !value.items.every(
+      (item: unknown) =>
+        !!item &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        'id' in item &&
+        typeof item.id === 'string' &&
+        'revision' in item &&
+        typeof item.revision === 'string' &&
+        'repository' in item &&
+        typeof item.repository === 'string' &&
+        'modelPath' in item &&
+        typeof item.modelPath === 'string',
+    )
+  ) {
+    return false
+  }
+  return (
+    (!('nextCursor' in value) || typeof value.nextCursor === 'string') &&
+    'refreshedAt' in value &&
+    typeof value.refreshedAt === 'string' &&
+    Number.isFinite(Date.parse(value.refreshedAt))
+  )
+}
+
+async function fetchHuggingFace({ cursor, limit, search, signal, complete }: OvTableFetchRequest) {
+  const result = await ui.action('knoba.models', async () => {
+    const { data, error } = await http.get<components['schemas']['KnobaSearchHuggingfaceResponse']>(
+      '/knoba/models/huggingface',
+      { query: { cursor, limit, search }, signal },
+    )
+    if (signal.aborted) return
+    if (error || !isHuggingFacePage(data)) throw error ?? new Error('knoba.modelsError')
+    refreshedAt.value =
+      new Date(data.refreshedAt).toLocaleString(locale.value, { timeZone: 'UTC' }) + ' UTC'
+    return data
+  })
+  complete(result.ok ? result.data : undefined)
+}
+
+function huggingFaceAction(action: string, _rows: unknown, row?: unknown) {
+  if (
+    (action !== 'knoba.installModel' &&
+      action !== 'knoba.installAndReindex' &&
+      action !== 'knoba.viewModel') ||
+    !row ||
+    typeof row !== 'object' ||
+    !('repository' in row) ||
+    typeof row.repository !== 'string' ||
+    !('modelPath' in row) ||
+    typeof row.modelPath !== 'string' ||
+    !('revision' in row) ||
+    typeof row.revision !== 'string'
+  )
+    return
+  if (action === 'knoba.viewModel') {
+    window.open(
+      `https://huggingface.co/${row.repository}/blob/${row.revision}/${row.modelPath}`,
+      '_blank',
+      'noopener,noreferrer',
+    )
+    return
+  }
+  const body = { repository: row.repository, revision: row.revision, path: row.modelPath }
+  if (action === 'knoba.installAndReindex') {
+    pendingInstall.value = { modelName: row.modelPath, body }
+    confirmInstallReindex.value = true
+  } else {
+    void requestInstall(body)
+  }
+}
 
 async function fetchModels({ cursor, limit, signal, complete }: OvTableFetchRequest) {
   const result = await ui.action('knoba.models', async () => {
@@ -239,21 +317,9 @@ async function fetchModels({ cursor, limit, signal, complete }: OvTableFetchRequ
   if (!signal.aborted) emit('refreshStatus')
 }
 
-async function fetchCatalog({ cursor, limit, search, signal, complete }: OvTableFetchRequest) {
-  const result = await ui.action('knoba.models', async () => {
-    const { data, error } = await http.get<components['schemas']['KnobaListModelCatalogResponse']>(
-      '/knoba/models/catalog',
-      { query: { cursor, limit, search }, signal },
-    )
-    if (signal.aborted) return
-    if (error || !data) throw error ?? new Error('knoba.modelsError')
-    return data
-  })
-  complete(result.ok ? result.data : undefined)
-}
-
 function modelAction(action: string, _rows: unknown, row?: unknown) {
   if (action === 'knoba.installModel') {
+    refreshedAt.value = ''
     showCatalog.value = true
     return
   }
@@ -300,12 +366,15 @@ async function reindex() {
   }
 }
 
-async function requestInstall(body: { catalogId: string }, reindexAfterInstall = false) {
+async function requestInstall(
+  body: { repository: string; revision: string; path: string },
+  reindexAfterInstall = false,
+) {
   if (installing.value) return
   installing.value = true
   const result = await ui.action('knoba.models.install', async () => {
     const { error } = await http.post(
-      '/knoba/models',
+      '/knoba/models/huggingface',
       reindexAfterInstall ? { ...body, reindexAfterInstall: true } : body,
     )
     if (error) throw error
@@ -315,28 +384,6 @@ async function requestInstall(body: { catalogId: string }, reindexAfterInstall =
     showCatalog.value = false
     ui.success(reindexAfterInstall ? 'knoba.installAndReindexRequested' : 'knoba.installRequested')
     await modelsTable.value?.fetch('first')
-  }
-}
-
-function catalogAction(action: string, _rows: unknown, row?: unknown) {
-  if (
-    (action === 'knoba.installModel' || action === 'knoba.installAndReindex') &&
-    row &&
-    typeof row === 'object' &&
-    'id' in row &&
-    typeof row.id === 'string' &&
-    'modelName' in row &&
-    typeof row.modelName === 'string' &&
-    'availability' in row &&
-    (row.availability === 'AVAILABLE' || row.availability === 'FAILED')
-  ) {
-    const body = { catalogId: row.id }
-    if (action === 'knoba.installAndReindex') {
-      pendingInstall.value = { modelName: row.modelName, body }
-      confirmInstallReindex.value = true
-    } else {
-      void requestInstall(body)
-    }
   }
 }
 

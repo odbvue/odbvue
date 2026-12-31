@@ -1421,23 +1421,23 @@ export interface paths {
         };
         get: operations["knoba_list_models"];
         put?: never;
-        post: operations["knoba_install_model"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/knoba/models/catalog": {
+    "/knoba/models/huggingface": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["knoba_list_model_catalog"];
+        get: operations["knoba_search_huggingface"];
         put?: never;
-        post?: never;
+        post: operations["knoba_install_huggingface"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2221,18 +2221,26 @@ export interface components {
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };
-        KnobaListModelCatalogItemsItem: {
+        KnobaSearchHuggingfaceItemsItem: {
             id: string;
-            modelName: string;
+            repository: string;
+            revision: string;
+            modelPath: string;
             label: string;
             languages: string;
-            dimensions: number;
-            sizeMb: number;
             license: string;
-            availability: string;
+            dimensions?: number | null;
+            modelSizeBytes: number;
+            modelSha256?: string | null;
+            distanceMetric: string;
+            upstreamRepository: string;
+            upstreamRevision: string;
+            modelRepository: string;
+            modelRevision: string;
         };
-        KnobaListModelCatalogResponse: {
-            items: components["schemas"]["KnobaListModelCatalogItemsItem"][];
+        KnobaSearchHuggingfaceResponse: {
+            items: components["schemas"]["KnobaSearchHuggingfaceItemsItem"][];
+            refreshedAt: string;
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };
@@ -2248,7 +2256,7 @@ export interface components {
             /** @description Opaque continuation token; absent when pagination is exhausted. */
             nextCursor?: string;
         };
-        KnobaInstallModelResponse: Record<string, never>;
+        KnobaInstallHuggingfaceResponse: Record<string, never>;
         KnobaSelectModelResponse: {
             jobId: string;
         };
@@ -7233,23 +7241,18 @@ export interface operations {
             };
         };
     };
-    knoba_install_model: {
+    knoba_search_huggingface: {
         parameters: {
-            query?: never;
+            query?: {
+                search?: string;
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    catalogId?: string;
-                    modelName?: string;
-                    uri?: string;
-                    reindexAfterInstall?: boolean;
-                };
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful response */
             200: {
@@ -7257,7 +7260,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KnobaInstallModelResponse"];
+                    "application/json": components["schemas"]["KnobaSearchHuggingfaceResponse"];
+                };
+            };
+            /** @description Invalid limit, cursor, or cursor query context */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
                 };
             };
             /** @description Authentication required */
@@ -7289,18 +7301,23 @@ export interface operations {
             };
         };
     };
-    knoba_list_model_catalog: {
+    knoba_install_huggingface: {
         parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-                search?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    repository?: string;
+                    revision?: string;
+                    path?: string;
+                    reindexAfterInstall?: boolean;
+                };
+            };
+        };
         responses: {
             /** @description Successful response */
             200: {
@@ -7308,16 +7325,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KnobaListModelCatalogResponse"];
-                };
-            };
-            /** @description Invalid limit, cursor, or cursor query context */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["OdbProblemDetails"];
+                    "application/json": components["schemas"]["KnobaInstallHuggingfaceResponse"];
                 };
             };
             /** @description Authentication required */

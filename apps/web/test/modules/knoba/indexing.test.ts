@@ -1026,28 +1026,6 @@ describe('Knoba indexing feedback', () => {
       }
       installations.vm.$emit('action', 'knoba.installModel', [])
       await flushPromises()
-      const catalog = wrapper.findAllComponents(table)[1]!
-      expect(
-        (catalog.props('options') as OvTableOptions).columns.map((column) => column.name),
-      ).toEqual(['label', 'availability', 'actions'])
-      const actions = (catalog.props('options') as OvTableOptions).columns[2]!
-      expect(actions.align).toBe('right')
-      expect(OvActionFormat('AVAILABLE', actions.actions![0]!)).not.toHaveProperty('hidden', true)
-      expect(OvActionFormat('FAILED', actions.actions![0]!)).not.toHaveProperty('hidden', true)
-      expect(OvActionFormat('INSTALLED', actions.actions![0]!)).toHaveProperty('hidden', true)
-      const details = (catalog.props('options') as OvTableOptions).expand!.items
-      expect(details.map(({ label }) => label)).toEqual([
-        messages[locale]['knoba.languages'],
-        messages[locale]['knoba.dimensions'],
-        messages[locale]['knoba.modelSize'],
-        messages[locale]['knoba.license'],
-      ])
-      expect(OvFieldFormat('ENGLISH', details[0]!.format).text).toBe(
-        messages[locale]['knoba.english'],
-      )
-      expect(OvFieldFormat('MULTILINGUAL', details[0]!.format).text).toBe(
-        messages[locale]['knoba.multilingual'],
-      )
       const cell = mount(
         { render: renderViewItem('DOC_MODEL', { ...activeAfterFetch, label: undefined }) },
         { global: { stubs: { VChip: { template: '<span><slot /></span>' } } } },
@@ -1057,73 +1035,95 @@ describe('Knoba indexing feedback', () => {
     },
   )
 
-  it('searches the catalog with opaque paging and requests installation in the background', async () => {
+  it.each(['en', 'de', 'fr'] as const)(
+    'searches and queues pinned Hugging Face models in %s',
+    async (locale) => {
+      const wrapper = await setup(locale)
+      await click(wrapper, 'models-tab')
+      wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
+      await flushPromises()
+      const search = wrapper.findAllComponents(table)[1]!
+      const options = search.props('options') as OvTableOptions
+      expect(options.search?.placeholder).toBe('knoba.searchModels')
+      expect(options.expand?.items[0]?.label).toBe(messages[locale]['knoba.repository'])
+      expect(wrapper.text()).toContain(messages[locale]['knoba.huggingFaceHint'])
+      const byteLimit = options.expand?.items.find((item) => item.name === 'maxInputBytes')
+      expect(byteLimit).toBeDefined()
+      const page = {
+        items: [
+          {
+            id: 'publisher/model@revision/models/mini.onnx',
+            repository: 'publisher/model',
+            revision: 'a'.repeat(40),
+            modelPath: 'models/mini.onnx',
+          },
+        ],
+        nextCursor: 'opaque',
+        refreshedAt: '2026-01-01T12:00:00Z',
+      }
+      get.mockResolvedValueOnce(response(page))
+      const complete = vi.fn<OvTableFetchRequest['complete']>()
+      const signal = new AbortController().signal
+      search.vm.$emit('fetch', { cursor: 'prior', limit: 5, search: 'mini', signal, complete })
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith('/knoba/models/huggingface', {
+        query: { cursor: 'prior', limit: 5, search: 'mini' },
+        signal,
+      })
+      expect(complete).toHaveBeenCalledWith(page)
+      expect(wrapper.text()).toContain(
+        messages[locale]['knoba.catalogRefreshed'].replace(
+          '{time}',
+          new Date(page.refreshedAt).toLocaleString(locale, { timeZone: 'UTC' }) + ' UTC',
+        ),
+      )
+      const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+      search.vm.$emit('action', 'knoba.viewModel', [], page.items[0])
+      expect(open).toHaveBeenCalledWith(
+        `https://huggingface.co/publisher/model/blob/${'a'.repeat(40)}/models/mini.onnx`,
+        '_blank',
+        'noopener,noreferrer',
+      )
+      open.mockRestore()
+      search.vm.$emit('action', 'knoba.installModel', [], page.items[0])
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/knoba/models/huggingface', {
+        repository: 'publisher/model',
+        revision: 'a'.repeat(40),
+        path: 'models/mini.onnx',
+      })
+      wrapper.unmount()
+      const fallback = mount(
+        { render: renderViewItem(null, { ...byteLimit!, label: undefined }) },
+        { global: { stubs: { VChip: { template: '<span><slot /></span>' } } } },
+      )
+      expect(fallback.text()).toBe(messages[locale]['knoba.modelInputDefault'])
+      fallback.unmount()
+      const published = mount(
+        { render: renderViewItem(1024, { ...byteLimit!, label: undefined }) },
+        { global: { stubs: { VChip: { template: '<span><slot /></span>' } } } },
+      )
+      expect(published.text()).toBe('1024')
+      published.unmount()
+    },
+  )
+
+  it('reports malformed Hugging Face search results without displaying them', async () => {
     const wrapper = await setup()
     await click(wrapper, 'models-tab')
-    const installations = wrapper.findComponent(table)
-    installations.vm.$emit('action', 'knoba.installModel', [])
+    wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
     await flushPromises()
-    const catalog = wrapper.findAllComponents(table)[1]!
-    const page = { items: [], nextCursor: 'opaque-next' }
-    get.mockResolvedValueOnce(response(page))
+    get.mockResolvedValueOnce(
+      response({ items: [{ id: 'missing-revision' }], refreshedAt: '2026-01-01T12:00:00Z' }),
+    )
     const complete = vi.fn<OvTableFetchRequest['complete']>()
-    const signal = new AbortController().signal
-    catalog.vm.$emit('fetch', { cursor: 'opaque-input', limit: 5, search: 'e5', signal, complete })
-    await flushPromises()
-    expect(get).toHaveBeenCalledWith('/knoba/models/catalog', {
-      query: { cursor: 'opaque-input', limit: 5, search: 'e5' },
-      signal,
-    })
-    expect(complete).toHaveBeenCalledExactlyOnceWith(page)
-    catalog.vm.$emit('action', 'knoba.installModel', [], {
-      id: 'multilingual-e5-small',
-      modelName: 'MULTILINGUAL_E5_SMALL',
-      availability: 'AVAILABLE',
+    wrapper.findAllComponents(table)[1]!.vm.$emit('fetch', {
+      limit: 5,
+      signal: new AbortController().signal,
+      complete,
     })
     await flushPromises()
-    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'multilingual-e5-small' })
-    expect(success).toHaveBeenCalledWith('knoba.installRequested')
-    expect(refetch).toHaveBeenCalledExactlyOnceWith('first')
-    expect(wrapper.findAllComponents(table)).toHaveLength(1)
-  })
-
-  it('does not request unconfigured models and reports catalog installation failures', async () => {
-    const wrapper = await setup()
-    await click(wrapper, 'models-tab')
-    wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
-    await flushPromises()
-    const catalog = wrapper.findAllComponents(table)[1]!
-    catalog.vm.$emit('action', 'knoba.installModel', [], {
-      id: 'missing',
-      availability: 'UNAVAILABLE',
-    })
-    await flushPromises()
-    expect(post).not.toHaveBeenCalled()
-    const error = Object.assign(new Error('Conflict'), { status: 409, request: '/knoba/models' })
-    post.mockResolvedValueOnce({ data: null, error, status: 409, headers: null })
-    catalog.vm.$emit('action', 'knoba.installModel', [], {
-      id: 'mini',
-      modelName: 'MINI',
-      availability: 'AVAILABLE',
-    })
-    await flushPromises()
-    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'mini' })
-    expect(notify).toHaveBeenCalledWith(error)
-    expect(success).not.toHaveBeenCalled()
-    expect(refetch).not.toHaveBeenCalled()
-  })
-
-  it('allows a failed catalog installation to be retried', async () => {
-    const wrapper = await setup()
-    await click(wrapper, 'models-tab')
-    wrapper.findComponent(table).vm.$emit('action', 'knoba.installModel', [])
-    await flushPromises()
-    wrapper.findAllComponents(table)[1]!.vm.$emit('action', 'knoba.installModel', [], {
-      id: 'mini',
-      modelName: 'MINI',
-      availability: 'FAILED',
-    })
-    await flushPromises()
-    expect(post).toHaveBeenCalledWith('/knoba/models', { catalogId: 'mini' })
+    expect(complete).toHaveBeenCalledWith(undefined)
+    expect(notify).toHaveBeenCalled()
   })
 })

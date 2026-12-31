@@ -99,6 +99,11 @@ export function knobaSettings() {
       meta: { label: 'Knoba model prefixes (JSON)', type: 'string' },
     },
     {
+      id: 'KNOBA_HUGGINGFACE_REPOSITORIES',
+      value: '[]',
+      meta: { label: 'Knoba Hugging Face model collections (JSON)', type: 'string' },
+    },
+    {
       id: 'KNOBA_MODEL_DISTANCE_METRICS',
       value: '{}',
       meta: { label: 'Knoba model distance metrics (JSON)', type: 'string' },

@@ -3,6 +3,8 @@ import {
   defineService,
   odbAIModels,
   aiModelCatalog,
+  aiHuggingFaceModels,
+  aiHuggingFaceState,
   odbDbmsCrypto,
   odbDbmsLock,
   odbDbmsLob,
@@ -19,10 +21,10 @@ import {
   odbTable,
   odbType,
   odbUtlHttp,
+  odbUtlI18n,
   odbUtlRaw,
   plsqlExpr,
   settingsStore,
-  validateModelInstallRequest,
   type Package,
   type PlsqlRenderable,
   type PlsqlStatement,
@@ -40,23 +42,6 @@ import { registerChunkingHelpers } from './chunking.js'
 import type { KnobaProcedure } from './services.js'
 
 export const knbCatalogSetup: Package<Record<never, never>> & {
-  configure: (
-    id: PlsqlRenderable,
-    modelName: PlsqlRenderable,
-    label: PlsqlRenderable,
-    languages: PlsqlRenderable,
-    dimensions: PlsqlRenderable,
-    sizeMb: PlsqlRenderable,
-    license: PlsqlRenderable,
-    entryName: PlsqlRenderable,
-    passagePrefix: PlsqlRenderable,
-    queryPrefix: PlsqlRenderable,
-    uri: PlsqlRenderable,
-    distanceMetric: PlsqlRenderable,
-    maxInputBytes: PlsqlRenderable,
-    vocabularyName: PlsqlRenderable,
-    maxInputTokens: PlsqlRenderable,
-  ) => PlsqlStatement
   createVocabulary: (
     vocabularyName: PlsqlRenderable,
     format: PlsqlRenderable,
@@ -64,196 +49,6 @@ export const knbCatalogSetup: Package<Record<never, never>> & {
   ) => PlsqlStatement
   installVocabulary: (catalogId: PlsqlRenderable) => PlsqlStatement
 } = odbPackage('knb_catalog_setup', (pkg) => {
-  const configure = pkg.proc(
-    'configure',
-    {
-      in: {
-        id: odbType.string(64),
-        modelName: odbType.string(123),
-        label: odbType.string(128),
-        languages: odbType.string(128),
-        dimensions: odbType.integer(),
-        sizeMb: odbType.number(),
-        license: odbType.string(64),
-        entryName: odbType.string(255),
-        passagePrefix: odbType.string(64),
-        queryPrefix: odbType.string(64),
-        uri: odbType.string(2000),
-        distanceMetric: odbType.string(16),
-        maxInputBytes: odbType.number(),
-        vocabularyName: odbType.string(128),
-        maxInputTokens: odbType.number(),
-      },
-    },
-    ({ params, body }) => {
-      const {
-        id,
-        modelName,
-        label,
-        languages,
-        dimensions,
-        sizeMb,
-        license,
-        entryName,
-        passagePrefix,
-        queryPrefix,
-        uri,
-        distanceMetric,
-        maxInputBytes,
-        vocabularyName,
-        maxInputTokens,
-      } = params
-      const { settingId, oldName, oldDimensions, oldPassage, oldQuery, existing, active } =
-        body.variables({
-          settingId: odbType.string(128),
-          oldName: odbType.string(123),
-          oldDimensions: odbType.integer(),
-          oldPassage: odbType.string(64),
-          oldQuery: odbType.string(64),
-          existing: odbType.integer(),
-          active: odbType.integer(),
-        })
-      validateModelInstallRequest(body, modelName, uri, 'zip')
-      body.ifThen(
-        cond.or([
-          cond.isNull(id),
-          cond.not(cond.regexpLike(id, '^[a-z0-9]+(-[a-z0-9]+)*$', 'c')),
-          cond.isNull(label),
-          cond.isNull(languages),
-          cond.isNull(license),
-          cond.isNull(dimensions),
-          cond.lt(dimensions, 1),
-          cond.gt(dimensions, 65535),
-          cond.isNull(distanceMetric),
-          cond.not(cond.regexpLike(distanceMetric, '^(COSINE|EUCLIDEAN|DOT)$', 'c')),
-          cond.and([
-            cond.isNotNull(maxInputBytes),
-            cond.or([
-              cond.lt(maxInputBytes, 1),
-              cond.gt(maxInputBytes, 4000),
-              cond.ne(maxInputBytes, odbOracle.trunc(maxInputBytes)),
-            ]),
-          ]),
-          cond.or([
-            cond.and([cond.isNull(vocabularyName), cond.isNotNull(maxInputTokens)]),
-            cond.and([cond.isNotNull(vocabularyName), cond.isNull(maxInputTokens)]),
-          ]),
-          cond.and([
-            cond.isNotNull(vocabularyName),
-            cond.not(cond.regexpLike(vocabularyName, '^KNB_V_[A-F0-9]{32}$', 'c')),
-          ]),
-          cond.and([
-            cond.isNotNull(maxInputTokens),
-            cond.or([
-              cond.lt(maxInputTokens, 42),
-              cond.gt(maxInputTokens, 1000),
-              cond.ne(maxInputTokens, odbOracle.trunc(maxInputTokens)),
-            ]),
-          ]),
-          cond.isNull(sizeMb),
-          cond.lte(sizeMb, 0),
-          cond.isNull(entryName),
-          cond.not(cond.regexpLike(entryName, '^[A-Za-z0-9_.-]+[.]onnx$', 'i')),
-          cond.regexpLike(passagePrefix, '[[:cntrl:]]'),
-          cond.regexpLike(queryPrefix, '[[:cntrl:]]'),
-        ]),
-        (invalid) => invalid.invalid('KNOBA_CATALOG_CONFIG_INVALID'),
-      )
-      body.set(
-        settingId,
-        plsqlExpr.concat(
-          'KNOBA_MODEL_',
-          odbOracle.upper(odbOracle.replace(id, odbLiteral('-'), odbLiteral('_'))),
-        ),
-      )
-      body.set(existing, 1)
-      body.block((lookup) => {
-        lookup.query(
-          odbQuery()
-            .selectFrom(knbModelCatalog)
-            .select([
-              knbModelCatalog.modelName,
-              knbModelCatalog.dimensions,
-              knbModelCatalog.passagePrefix,
-              knbModelCatalog.queryPrefix,
-            ])
-            .into(oldName, oldDimensions, oldPassage, oldQuery)
-            .where(cond.eq(knbModelCatalog.id, id))
-            .forUpdate(),
-        )
-        lookup.when('NO_DATA_FOUND', (missing) => missing.set(existing, 0))
-      })
-      body.ifThen(
-        cond.and([
-          cond.eq(existing, 1),
-          cond.or([
-            cond.ne(oldName, odbOracle.upper(modelName)),
-            cond.ne(oldDimensions, dimensions),
-            cond.ne(
-              odbOracle.nvl(oldPassage, odbOracle.chr(1)),
-              odbOracle.nvl(passagePrefix, odbOracle.chr(1)),
-            ),
-            cond.ne(
-              odbOracle.nvl(oldQuery, odbOracle.chr(1)),
-              odbOracle.nvl(queryPrefix, odbOracle.chr(1)),
-            ),
-          ]),
-        ]),
-        (conflict) => conflict.conflict('KNOBA_CATALOG_IDENTITY_IMMUTABLE'),
-      )
-      body.query(
-        odbQuery()
-          .selectFrom(knbModelInstalls)
-          .select(odbOracle.count())
-          .into(active)
-          .where(cond.eq(knbModelInstalls.modelName, odbOracle.upper(modelName)))
-          .where(
-            cond.or([
-              cond.eq(knbModelInstalls.status, 'QUEUED'),
-              cond.eq(knbModelInstalls.status, 'RUNNING'),
-            ]),
-          ),
-      )
-      body.ifThen(cond.gt(active, 0), (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'))
-      body.ifThen(
-        cond.eq(existing, 0),
-        (insert) =>
-          insert.insertInto(knbModelCatalog, {
-            id,
-            modelName: odbOracle.upper(modelName),
-            label,
-            languages,
-            dimensions,
-            distanceMetric,
-            maxInputBytes,
-            vocabularyName,
-            maxInputTokens,
-            sizeMb,
-            license,
-            settingId,
-            entryName,
-            passagePrefix,
-            queryPrefix,
-          }),
-        (update) =>
-          update.query(
-            odbQuery()
-              .updateTable(knbModelCatalog)
-              .set({
-                label,
-                languages,
-                sizeMb,
-                license,
-                entryName,
-                distanceMetric,
-                maxInputBytes,
-              })
-              .where(cond.eq(knbModelCatalog.id, id)),
-          ),
-      )
-      body.call(odbSettings.write(settingId, uri, odbLiteral('{"secret":"Y","type":"string"}')))
-    },
-  )
   const createVocabulary = pkg.proc(
     'create_vocabulary',
     {
@@ -651,7 +446,7 @@ export const knbCatalogSetup: Package<Record<never, never>> & {
       })
     },
   )
-  return { configure, createVocabulary, installVocabulary }
+  return { createVocabulary, installVocabulary }
 })
 
 export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
@@ -776,13 +571,17 @@ export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
       )
     },
   )
+  const { modelTokenizer, tokenBudget } = registerChunkingHelpers(pkg)
   const modelInputLimit = pkg.proc(
     'model_input_limit',
     { in: { modelName: odbType.string(128) }, out: { maxBytes: odbType.number() } },
     ({ params: { modelName, maxBytes }, body }) => {
-      const { configured, values } = body.variables({
+      const { configured, values, vocabularyName, maxInputTokens, sourceKind } = body.variables({
         configured: odbType.clob(),
         values: odbJson.object,
+        vocabularyName: odbType.string(128),
+        maxInputTokens: odbType.number(),
+        sourceKind: odbType.string(16),
       })
       body.query(
         odbQuery()
@@ -797,17 +596,42 @@ export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
       body.ifThen(
         cond.eq(odbJson.has(values, modelName), true),
         (override) => override.set(maxBytes, odbJson.getNumber(values, modelName)),
-        (catalog) =>
+        (catalog) => {
           catalog.block((lookup) => {
             lookup.query(
               odbQuery()
                 .selectFrom(knbModelCatalog)
-                .select(knbModelCatalog.maxInputBytes)
-                .into(maxBytes)
+                .select([knbModelCatalog.maxInputBytes, knbModelCatalog.sourceKind])
+                .into(maxBytes, sourceKind)
                 .where(cond.eq(knbModelCatalog.modelName, modelName)),
             )
             lookup.when('NO_DATA_FOUND', (missing) => missing.set(maxBytes, null))
-          }),
+          })
+          catalog.ifThen(cond.isNull(maxBytes), (fallback) => {
+            fallback.call(modelTokenizer.invoke(modelName, vocabularyName, maxInputTokens))
+            fallback.ifThen(
+              cond.and([
+                cond.isNull(vocabularyName),
+                cond.ne(odbOracle.nvl(sourceKind, odbLiteral('OCI')), 'HUGGINGFACE'),
+              ]),
+              (missing) =>
+                missing.raiseApplicationError(
+                  -20001,
+                  plsqlExpr.concat(
+                    'Configure a matching vocabulary and token budget or an explicit input byte limit for model ',
+                    modelName,
+                    '.',
+                  ),
+                ),
+            )
+            fallback.ifThen(
+              cond.eq(odbJson.has(values, odbLiteral('*')), true),
+              (configuredDefault) =>
+                configuredDefault.set(maxBytes, odbJson.getNumber(values, odbLiteral('*'))),
+              (defaultLimit) => defaultLimit.set(maxBytes, 512),
+            )
+          })
+        },
       )
       body.ifThen(
         cond.or([
@@ -820,15 +644,14 @@ export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
           invalid.raiseApplicationError(
             -20001,
             plsqlExpr.concat(
-              'Configure max_input_bytes or KNOBA_MODEL_MAX_INPUT_BYTES for model ',
+              'Invalid input byte limit for model ',
               modelName,
-              ' (integer 1-4000).',
+              ' (KNOBA_MODEL_MAX_INPUT_BYTES overrides, catalog limit, and default must be integers 1-4000).',
             ),
           ),
       )
     },
   )
-  const { modelTokenizer, tokenBudget } = registerChunkingHelpers(pkg)
   const modelObject = pkg.proc(
     'model_object',
     { in: { modelName: odbType.string(128) }, out: { objectId: odbType.number() } },
@@ -897,7 +720,7 @@ export function registerModelServices(
   helpers: ReturnType<typeof registerModelHelpers>,
   indexing: ReturnType<typeof registerIndexActions>,
 ) {
-  const { incompleteModelInstall } = helpers
+  const { incompleteModelInstall, modelInputLimit, modelPrefixes, validateEmbedding } = helpers
   const { reindex } = indexing
   const listModels = pkg.proc(
     'list_models',
@@ -1021,106 +844,105 @@ export function registerModelServices(
     },
   })
 
-  const listModelCatalog = pkg.proc(
-    'list_model_catalog',
+  const searchHuggingFace = pkg.proc(
+    'search_huggingface',
     {
-      in: { after: odbType.json(), limit: odbType.integer(), search: odbType.string(255) },
-      out: { items: odbType.resultset() },
+      in: { search: odbType.string(255), after: odbType.json(), limit: odbType.integer() },
+      out: { items: odbType.resultset(), refreshedAt: odbType.string(40) },
     },
-    ({ params: { after, limit, search, items }, body }) => {
-      const catalog = knbModelCatalog.as('knb_model_catalog')
-      const settings = settingsStore.as('settings')
-      const installations = knbModelInstalls.as('installation')
-      const installedModels = aiModelCatalog.as('model')
-      const running = cond.exists(
+    ({ params: { search, after, limit, items, refreshedAt }, body }) => {
+      const { sources, meta, cachedSources } = body.variables({
+        sources: odbSettings.types.value,
+        meta: odbSettings.types.meta,
+        cachedSources: odbType.string(2000),
+      })
+      body.call(odbSettings.read(odbLiteral('KNOBA_HUGGINGFACE_REPOSITORIES'), sources, meta))
+      body.query(
         odbQuery()
-          .selectFrom(installations)
-          .select(installations.modelName)
-          .where(cond.eq(installations.modelName, catalog.modelName))
-          .where(
-            cond.or([
-              cond.eq(installations.status, 'QUEUED'),
-              cond.eq(installations.status, 'RUNNING'),
-            ]),
+          .selectFrom(aiHuggingFaceState)
+          .select([
+            aiHuggingFaceState.repositories,
+            odbOracle.toChar(
+              aiHuggingFaceState.refreshedAt,
+              odbLiteral('YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+            ),
+          ])
+          .into(cachedSources, refreshedAt)
+          .where(cond.eq(aiHuggingFaceState.id, 'catalog')),
+      )
+      body.ifThen(
+        cond.or([
+          cond.isNull(sources),
+          cond.eq(sources, '[]'),
+          cond.isNull(cachedSources),
+          cond.isNull(refreshedAt),
+          cond.ne(cachedSources, sources),
+        ]),
+        (missing) =>
+          missing.raiseApplicationError(
+            -20001,
+            odbLiteral('Configure and refresh Hugging Face collections with ov ss'),
           ),
       )
-      const installed = cond.exists(
-        odbQuery()
-          .selectFrom(installedModels)
-          .select(installedModels.modelName)
-          .where(cond.eq(installedModels.modelName, catalog.modelName)),
-      )
-      const failed = cond.exists(
-        odbQuery()
-          .selectFrom(installations)
-          .select(installations.modelName)
-          .where(cond.eq(installations.modelName, catalog.modelName))
-          .where(cond.eq(installations.status, 'FAILED')),
-      )
-      const configured = cond.exists(
-        odbQuery()
-          .selectFrom(settings)
-          .select(settings.id)
-          .where(cond.eq(settings.id, catalog.settingId))
-          .where(cond.isNotNull(settings.value)),
-      )
+      const term = odbOracle.lower(odbOracle.trim(search))
       body.openFor(
         items,
         odbQuery()
-          .selectFrom(knbModelCatalog)
+          .selectFrom(aiHuggingFaceModels)
           .select([
-            knbModelCatalog.id,
-            knbModelCatalog.modelName,
-            knbModelCatalog.label,
-            knbModelCatalog.languages,
-            knbModelCatalog.dimensions,
-            knbModelCatalog.sizeMb,
-            knbModelCatalog.license,
+            aiHuggingFaceModels.id,
+            aiHuggingFaceModels.repository,
+            aiHuggingFaceModels.revision,
+            aiHuggingFaceModels.modelPath,
+            aiHuggingFaceModels.label,
+            aiHuggingFaceModels.languages,
+            aiHuggingFaceModels.license,
+            aiHuggingFaceModels.dimensions,
+            aiHuggingFaceModels.modelSizeBytes,
+            aiHuggingFaceModels.modelSha256,
+            aiHuggingFaceModels.distanceMetric,
+            aiHuggingFaceModels.upstreamRepository,
+            aiHuggingFaceModels.upstreamRevision,
           ])
           .selectAs(
-            odbOracle.caseWhen(
-              running,
-              odbLiteral('INSTALLING'),
-              odbOracle.caseWhen(
-                failed,
-                odbLiteral('FAILED'),
-                odbOracle.caseWhen(
-                  installed,
-                  odbLiteral('INSTALLED'),
-                  odbOracle.caseWhen(
-                    configured,
-                    odbLiteral('AVAILABLE'),
-                    odbLiteral('UNAVAILABLE'),
-                    'VARCHAR2',
-                  ),
-                  'VARCHAR2',
-                ),
-                'VARCHAR2',
-              ),
-              'VARCHAR2',
-            ),
-            resultField('availability', 'string', { nullable: false }),
+            aiHuggingFaceModels.repository,
+            resultField('modelRepository', 'string', { nullable: false }),
+          )
+          .selectAs(
+            aiHuggingFaceModels.revision,
+            resultField('modelRevision', 'string', { nullable: false }),
           )
           .where(
-            cond.or([cond.isNull(search), cond.regexpLike(knbModelCatalog.label, search, 'i')]),
+            cond.or([
+              cond.isNull(term),
+              cond.gt(odbOracle.instr(odbOracle.lower(aiHuggingFaceModels.label), term), 0),
+              cond.gt(odbOracle.instr(odbOracle.lower(aiHuggingFaceModels.modelPath), term), 0),
+              cond.gt(
+                odbOracle.instr(odbOracle.lower(aiHuggingFaceModels.upstreamRepository), term),
+                0,
+              ),
+            ]),
           )
-          .orderBy(knbModelCatalog.id)
+          .orderBy(aiHuggingFaceModels.id)
           .paginate({ cursor: after, limit }),
       )
     },
   )
-  defineService(listModelCatalog, {
+  defineService(searchHuggingFace, {
     auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'GET',
-    path: '/models/catalog',
+    path: '/models/huggingface',
     module: 'knoba',
     basePath: '/knoba',
     query: {
-      cursor: listModelCatalog.parameters.after,
-      limit: listModelCatalog.parameters.limit,
-      search: listModelCatalog.parameters.search,
+      search: searchHuggingFace.parameters.search,
+      cursor: searchHuggingFace.parameters.after,
+      limit: searchHuggingFace.parameters.limit,
     },
-    response: { items: listModelCatalog.parameters.items },
+    response: {
+      items: searchHuggingFace.parameters.items,
+      refreshedAt: searchHuggingFace.parameters.refreshedAt,
+    },
   })
 
   const listModelInstalls = pkg.proc(
@@ -1158,30 +980,12 @@ export function registerModelServices(
     response: { items: listModelInstalls.parameters.items },
   })
 
-  const installModel = pkg.proc(
-    'install_model',
-    {
-      in: {
-        catalogId: odbType.string(64),
-        modelName: odbType.string(123),
-        uri: odbType.string(2000),
-        reindexAfterInstall: odbType.boolean(),
-      },
-    },
-    ({ params: { catalogId, modelName, uri, reindexAfterInstall }, body }) => {
-      const {
-        name,
-        settingId,
-        entryName,
-        temporarySource,
-        reindexRequested,
-        existingStatus,
-        count,
-      } = body.variables({
+  const queueModelInstall = pkg.proc(
+    'queue_model_install',
+    { in: { catalogId: odbType.string(64), reindexAfterInstall: odbType.boolean() } },
+    ({ params: { catalogId, reindexAfterInstall }, body }) => {
+      const { name, reindexRequested, existingStatus, count } = body.variables({
         name: odbType.string(123),
-        settingId: odbType.string(128),
-        entryName: odbType.string(255),
-        temporarySource: odbType.string(1),
         reindexRequested: odbType.string(1),
         existingStatus: odbType.string(16),
         count: odbType.integer(),
@@ -1190,42 +994,18 @@ export function registerModelServices(
       body.ifThen(cond.eq(reindexAfterInstall, true), (requested) =>
         requested.set(reindexRequested, odbLiteral('Y')),
       )
-      body.ifThen(
-        cond.isNotNull(catalogId),
-        (catalog) => {
-          catalog.ifThen(cond.or([cond.isNotNull(modelName), cond.isNotNull(uri)]), (invalid) =>
-            invalid.invalid('KNOBA_MODEL_SOURCE_INVALID'),
-          )
-          catalog.block((find) => {
-            const modelCatalog = knbModelCatalog.as('catalog')
-            const sourceSettings = settingsStore.as('settings')
-            find.query(
-              odbQuery()
-                .selectFrom(modelCatalog)
-                .join(sourceSettings, cond.eq(sourceSettings.id, modelCatalog.settingId))
-                .select([modelCatalog.modelName, modelCatalog.settingId, modelCatalog.entryName])
-                .into(name, settingId, entryName)
-                .where(cond.eq(modelCatalog.id, catalogId))
-                .where(cond.isNotNull(sourceSettings.value))
-                .forUpdate(),
-            )
-            find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_MODEL_UNAVAILABLE'))
-          })
-          catalog.set(temporarySource, odbLiteral('N'))
-        },
-        (custom) => {
-          validateModelInstallRequest(custom, modelName, uri, 'onnx')
-          custom.set(name, odbOracle.upper(modelName))
-          custom.set(
-            settingId,
-            plsqlExpr.concat(
-              'KNOBA_INSTALL_',
-              odbOracle.lower(odbOracle.rawToHex(odbOracle.sysGuid())),
-            ),
-          )
-          custom.set(temporarySource, odbLiteral('Y'))
-        },
-      )
+      body.block((find) => {
+        find.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select(knbModelCatalog.modelName)
+            .into(name)
+            .where(cond.eq(knbModelCatalog.id, catalogId))
+            .where(cond.eq(knbModelCatalog.sourceKind, 'HUGGINGFACE'))
+            .forUpdate(),
+        )
+        find.when('NO_DATA_FOUND', (missing) => missing.notFound('KNOBA_MODEL_UNAVAILABLE'))
+      })
       body.block((queue) => {
         queue.block((existing) => {
           existing.query(
@@ -1272,9 +1052,6 @@ export function registerModelServices(
           (first) =>
             first.insertInto(knbModelInstalls, {
               modelName: name,
-              settingId,
-              entryName,
-              temporarySource,
               reindexAfterInstall: reindexRequested,
               status: 'QUEUED',
             }),
@@ -1283,9 +1060,6 @@ export function registerModelServices(
               odbQuery()
                 .updateTable(knbModelInstalls)
                 .set({
-                  settingId,
-                  entryName,
-                  temporarySource,
                   reindexAfterInstall: reindexRequested,
                   status: 'QUEUED',
                   error: null,
@@ -1294,26 +1068,195 @@ export function registerModelServices(
                 .where(cond.eq(knbModelInstalls.modelName, name)),
             ),
         )
-        queue.ifThen(cond.eq(temporarySource, 'Y'), (custom) =>
-          custom.call(
-            odbSettings.write(settingId, uri, odbLiteral('{"secret":"Y","type":"string"}')),
-          ),
-        )
         queue.when('DUP_VAL_ON_INDEX', (busy) => busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE'))
       })
     },
   )
-  defineService(installModel, {
+
+  const installHuggingFace = pkg.proc(
+    'install_huggingface',
+    {
+      in: {
+        repository: odbType.string(255),
+        revision: odbType.string(40),
+        path: odbType.string(255),
+        reindexAfterInstall: odbType.boolean(),
+      },
+    },
+    ({ params: { repository, revision, path, reindexAfterInstall }, body }) => {
+      const {
+        manifest,
+        valid,
+        data,
+        provenance,
+        provenanceModel,
+        existing,
+        id,
+        modelName,
+        sources,
+        sourcesMeta,
+        sourceList,
+        allowed,
+        label,
+        languages,
+        license,
+        distanceMetric,
+        sizeMb,
+        passagePrefix,
+        queryPrefix,
+      } = body.variables({
+        manifest: odbType.clob(),
+        valid: odbType.boolean(),
+        data: odbJson.object,
+        provenance: odbJson.object,
+        provenanceModel: odbJson.object,
+        existing: odbType.clob(),
+        id: odbType.string(64),
+        modelName: odbType.string(123),
+        sources: odbType.clob(),
+        sourcesMeta: odbSettings.types.meta,
+        sourceList: odbJson.array,
+        allowed: odbType.boolean(),
+        label: odbType.string(128),
+        languages: odbType.string(128),
+        license: odbType.string(64),
+        distanceMetric: odbType.string(16),
+        sizeMb: odbType.number(),
+        passagePrefix: odbType.string(64),
+        queryPrefix: odbType.string(64),
+      })
+      body.call(
+        odbSettings.read(odbLiteral('KNOBA_HUGGINGFACE_REPOSITORIES'), sources, sourcesMeta),
+      )
+      body.set(sourceList, odbJson.parseArray(sources))
+      body.set(allowed, false)
+      body.forRange(
+        'source_index',
+        0,
+        plsqlExpr.subtract(odbJson.getSize(sourceList), 1),
+        (i, each) =>
+          each.ifThen(cond.eq(odbJson.getString(sourceList, i), repository), (match) =>
+            match.set(allowed, true),
+          ),
+      )
+      body.ifThen(cond.ne(allowed, true), (invalid) =>
+        invalid.invalid('KNOBA_HUGGINGFACE_UNSUPPORTED'),
+      )
+      body.call(odbAIModels.resolveHuggingFace(repository, revision, path, manifest, valid))
+      body.ifThen(cond.ne(valid, true), (invalid) =>
+        invalid.invalid('KNOBA_HUGGINGFACE_UNSUPPORTED'),
+      )
+      body.set(data, odbJson.parse(manifest))
+      body.set(label, odbJson.getString(data, odbLiteral('label')))
+      body.set(languages, odbJson.getString(data, odbLiteral('languages')))
+      body.set(license, odbJson.getString(data, odbLiteral('license')))
+      body.set(distanceMetric, odbJson.getString(data, odbLiteral('distanceMetric')))
+      body.set(
+        sizeMb,
+        plsqlExpr.divide(odbJson.getNumber(data, odbLiteral('modelSizeBytes')), 1048576),
+      )
+      body.set(passagePrefix, odbJson.getString(data, odbLiteral('passagePrefix')))
+      body.set(queryPrefix, odbJson.getString(data, odbLiteral('queryPrefix')))
+      body.set(
+        id,
+        plsqlExpr.concat(
+          'hf-',
+          odbOracle.lower(
+            odbOracle.substr(
+              odbOracle.rawToHex(
+                odbDbmsCrypto.hash(
+                  odbUtlI18n.stringToRaw(
+                    plsqlExpr.concat(repository, '@', revision, '/', path),
+                    odbLiteral('AL32UTF8'),
+                  ),
+                  odbDbmsCrypto.HASH_SH256,
+                ),
+              ),
+              1,
+              32,
+            ),
+          ),
+        ),
+      )
+      body.set(modelName, plsqlExpr.concat('HF_', odbOracle.upper(odbOracle.substr(id, 4))))
+      body.set(existing, null)
+      body.block((lookup) => {
+        lookup.query(
+          odbQuery()
+            .selectFrom(knbModelCatalog)
+            .select(knbModelCatalog.sourceMetadata)
+            .into(existing)
+            .where(cond.eq(knbModelCatalog.id, id))
+            .forUpdate(),
+        )
+        lookup.when('NO_DATA_FOUND', (missing) => missing.set(existing, null))
+      })
+      body.ifThen(
+        cond.isNotNull(existing),
+        (known) => {
+          known.set(provenance, odbJson.parse(existing))
+          known.set(
+            provenanceModel,
+            odbJson.asObject(odbJson.get(provenance, odbLiteral('manifest'))),
+          )
+          known.ifThen(
+            cond.or([
+              cond.ne(odbJson.getString(provenance, odbLiteral('repository')), repository),
+              cond.ne(odbJson.getString(provenance, odbLiteral('revision')), revision),
+              cond.ne(odbJson.getString(provenanceModel, odbLiteral('modelPath')), path),
+            ]),
+            (collision) => collision.conflict('KNOBA_MODEL_SOURCE_CONFLICT'),
+          )
+        },
+        (create) => {
+          create.insertInto(knbModelCatalog, {
+            id,
+            modelName,
+            label,
+            languages,
+            dimensions: null,
+            maxInputBytes: null,
+            distanceMetric,
+            sizeMb,
+            license,
+            passagePrefix,
+            queryPrefix,
+            sourceKind: 'HUGGINGFACE',
+            sourceMetadata: plsqlExpr.jsonObject({ repository, revision, manifest }, 'CLOB', {
+              formatJson: ['manifest'],
+            }),
+          })
+        },
+      )
+      body.call(queueModelInstall.invoke(id, reindexAfterInstall))
+      body.ifThen(cond.eq(odbDbmsLob.isTemporary(manifest), 1), (temporary) =>
+        temporary.call(odbDbmsLob.freeTemporary(manifest)),
+      )
+      body.when('DUP_VAL_ON_INDEX', (busy) => {
+        busy.ifThen(cond.eq(odbDbmsLob.isTemporary(manifest), 1), (temporary) =>
+          temporary.call(odbDbmsLob.freeTemporary(manifest)),
+        )
+        busy.conflict('KNOBA_MODEL_INSTALL_ACTIVE')
+      })
+      body.whenOthers((failed) => {
+        failed.ifThen(cond.eq(odbDbmsLob.isTemporary(manifest), 1), (temporary) =>
+          temporary.call(odbDbmsLob.freeTemporary(manifest)),
+        )
+        failed.raise()
+      })
+    },
+  )
+  defineService(installHuggingFace, {
     auth: { match: 'any', roles: ['knowledge-admin', 'admin'] },
     method: 'POST',
-    path: '/models',
+    path: '/models/huggingface',
     module: 'knoba',
     basePath: '/knoba',
     body: {
-      catalogId: installModel.parameters.catalogId,
-      modelName: installModel.parameters.modelName,
-      uri: installModel.parameters.uri,
-      reindexAfterInstall: installModel.parameters.reindexAfterInstall,
+      repository: installHuggingFace.parameters.repository,
+      revision: installHuggingFace.parameters.revision,
+      path: installHuggingFace.parameters.path,
+      reindexAfterInstall: installHuggingFace.parameters.reindexAfterInstall,
     },
   })
 
@@ -1366,8 +1309,6 @@ export function registerModelServices(
       handle,
       lockResult,
       lockHeld,
-      uri,
-      meta,
       embedding,
       embeddingArray,
       actualDimensions,
@@ -1377,12 +1318,27 @@ export function registerModelServices(
       count,
       createdModel,
       jobId,
+      sourceMetadata,
+      sourceDocument,
+      huggingFaceMetadata,
+      resolvedRevision,
+      artifactSize,
+      artifactSha256,
+      vocabularyRevision,
+      vocabularySize,
+      vocabularySha256,
+      vocabularyVerified,
+      huggingFaceDimensions,
+      maxInputBytes,
+      passagePrefix,
+      queryPrefix,
+      probeDimensions,
+      probeValue,
+      probeSum,
     } = body.variables({
       handle: odbType.string(128),
       lockResult: odbType.number(),
       lockHeld: odbType.boolean(),
-      uri: odbSettings.types.value,
-      meta: odbSettings.types.meta,
       embedding: odbType.clob(),
       embeddingArray: odbJson.array,
       actualDimensions: odbType.number(),
@@ -1392,6 +1348,23 @@ export function registerModelServices(
       count: odbType.integer(),
       createdModel: odbType.boolean(),
       jobId: odbType.guid(),
+      sourceMetadata: odbJson.object,
+      sourceDocument: odbJson.object,
+      huggingFaceMetadata: odbType.clob(),
+      resolvedRevision: odbType.string(40),
+      artifactSize: odbType.number(),
+      artifactSha256: odbType.string(64),
+      vocabularyRevision: odbType.string(40),
+      vocabularySize: odbType.number(),
+      vocabularySha256: odbType.string(64),
+      vocabularyVerified: odbType.boolean(),
+      huggingFaceDimensions: odbType.integer(),
+      maxInputBytes: odbType.number(),
+      passagePrefix: odbType.string(64),
+      queryPrefix: odbType.string(64),
+      probeDimensions: odbType.number(),
+      probeValue: odbJson.element,
+      probeSum: odbType.number(),
     })
     body.set(lockHeld, false)
     body.set(failureCount, 0)
@@ -1430,29 +1403,24 @@ export function registerModelServices(
         .leftJoin(catalog, cond.eq(catalog.modelName, pending.modelName))
         .select([
           pending.modelName,
-          pending.settingId,
-          pending.entryName,
-          pending.temporarySource,
           catalog.id,
           catalog.dimensions,
+          catalog.sourceKind,
+          catalog.sourceMetadata,
         ])
         .where(cond.eq(pending.status, 'QUEUED'))
         .orderBy(pending.createdAt)
         .orderBy(pending.modelName),
       (installation, loop) => {
         const name = installation.column('model_name')
-        const source = installation.column('setting_id')
-        const entry = installation.column('entry_name')
-        const temporary = installation.column('temporary_source')
         const expectedDimensions = installation.column('dimensions')
         const installationError = odbLiteral(
           'Installation failed. Check the model, database grants and network access.',
         )
-        loop.set(uri, null)
-        loop.set(meta, null)
         loop.set(embedding, null)
         loop.set(embeddingArray, null)
         loop.set(actualDimensions, null)
+        loop.set(huggingFaceMetadata, null)
         loop.set(createdModel, false)
         loop.set(error, installationError)
         loop.query(
@@ -1472,14 +1440,113 @@ export function registerModelServices(
               .where(cond.eq(aiModelCatalog.algorithm, 'ONNX')),
           )
           work.ifThen(cond.eq(count, 0), (load) => {
-            load.call(odbSettings.read(source, uri, meta))
             load.ifThen(
-              cond.isNull(entry),
-              (onnx) => onnx.call(odbAIModels.install(name, uri)),
-              (zip) => zip.call(odbAIModels.installZip(name, uri, entry)),
+              cond.eq(installation.column('source_kind'), 'HUGGINGFACE'),
+              (huggingFace) => {
+                huggingFace.set(
+                  sourceMetadata,
+                  odbJson.parse(installation.column('source_metadata')),
+                )
+                huggingFace.set(
+                  sourceDocument,
+                  odbJson.asObject(odbJson.get(sourceMetadata, odbLiteral('manifest'))),
+                )
+                const str = (key: string) => odbJson.getString(sourceDocument, odbLiteral(key))
+                huggingFace.call(
+                  odbAIModels.installHuggingFaceFrom(
+                    name,
+                    str('modelRepository'),
+                    str('modelRevision'),
+                    str('modelPath'),
+                    str('vocabularyRepository'),
+                    str('vocabularyRevision'),
+                    str('vocabularyPath'),
+                    str('vocabularySha256'),
+                    huggingFaceMetadata,
+                    resolvedRevision,
+                    artifactSize,
+                    artifactSha256,
+                    vocabularyRevision,
+                    vocabularySize,
+                    vocabularySha256,
+                    vocabularyVerified,
+                    huggingFaceDimensions,
+                  ),
+                )
+                huggingFace.set(createdModel, true)
+                huggingFace.ifThen(
+                  cond.or([
+                    cond.ne(resolvedRevision, str('modelRevision')),
+                    cond.and([
+                      cond.isNotNull(str('modelSha256')),
+                      cond.ne(artifactSha256, str('modelSha256')),
+                    ]),
+                    cond.ne(
+                      artifactSize,
+                      odbJson.getNumber(sourceDocument, odbLiteral('modelSizeBytes')),
+                    ),
+                    cond.and([
+                      cond.isNotNull(str('vocabularyRepository')),
+                      cond.or([
+                        cond.ne(vocabularyRevision, str('vocabularyRevision')),
+                        cond.ne(vocabularySha256, str('vocabularySha256')),
+                        cond.ne(vocabularyVerified, true),
+                      ]),
+                    ]),
+                    cond.and([
+                      cond.isNotNull(expectedDimensions),
+                      cond.ne(huggingFaceDimensions, expectedDimensions),
+                    ]),
+                  ]),
+                  (invalid) => {
+                    invalid.set(
+                      error,
+                      odbLiteral('Installed model does not match its source metadata.'),
+                    )
+                    invalid.raiseApplicationError(-20001, error)
+                  },
+                )
+                huggingFace.ifThen(
+                  cond.eq(odbDbmsLob.isTemporary(huggingFaceMetadata), 1),
+                  (temporaryLob) =>
+                    temporaryLob.call(odbDbmsLob.freeTemporary(huggingFaceMetadata)),
+                )
+                huggingFace.set(huggingFaceMetadata, null)
+                huggingFace.call(
+                  odbJson.put(sourceDocument, odbLiteral('modelSha256'), artifactSha256),
+                )
+                huggingFace.call(
+                  odbJson.put(sourceMetadata, odbLiteral('manifest'), sourceDocument),
+                )
+                huggingFace.set(huggingFaceMetadata, odbJson.toClob(sourceMetadata))
+                huggingFace.query(
+                  odbQuery()
+                    .updateTable(knbModelCatalog)
+                    .set({ sourceMetadata: huggingFaceMetadata })
+                    .where(cond.eq(knbModelCatalog.id, installation.column('id'))),
+                )
+                huggingFace.call(odbDbmsLob.freeTemporary(huggingFaceMetadata))
+                huggingFace.set(huggingFaceMetadata, null)
+              },
+              (invalid) =>
+                invalid.raiseApplicationError(-20001, odbLiteral('Unsupported model source')),
             )
-            load.set(createdModel, true)
           })
+          work.ifThen(
+            cond.and([
+              cond.gt(count, 0),
+              cond.eq(installation.column('source_kind'), 'HUGGINGFACE'),
+            ]),
+            (retained) => {
+              retained.set(
+                error,
+                odbLiteral(
+                  'Cannot verify an existing Hugging Face model; remove it before retrying.',
+                ),
+              )
+              retained.raiseApplicationError(-20001, error)
+            },
+          )
           work.set(error, odbLiteral('Installed model could not generate a test embedding.'))
           work.call(odbAIModels.embed(name, odbLiteral('model installation test'), embedding))
           work.ifThen(cond.isNull(embedding), (invalid) => {
@@ -1512,6 +1579,86 @@ export function registerModelServices(
               invalid.raiseApplicationError(-20001, error)
             },
           )
+          work.ifThen(cond.eq(installation.column('source_kind'), 'HUGGINGFACE'), (probe) => {
+            probe.call(modelInputLimit.invoke(name, maxInputBytes))
+            probe.call(modelPrefixes.invoke(name, passagePrefix, queryPrefix))
+            for (const [prefix, sample] of [
+              [passagePrefix, 'sample '],
+              [queryPrefix, '0123456789'],
+            ] as const) {
+              probe.ifThen(
+                cond.gte(odbOracle.nvl(odbOracle.lengthb(prefix), odbLiteral(0)), maxInputBytes),
+                (invalid) =>
+                  invalid.raiseApplicationError(
+                    -20001,
+                    odbLiteral('Model prefix exceeds the input limit'),
+                  ),
+              )
+              probe.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
+                temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
+              )
+              probe.set(embedding, null)
+              probe.set(error, odbLiteral('Installed model failed an input-limit embedding probe.'))
+              probe.call(
+                odbAIModels.embed(
+                  name,
+                  plsqlExpr.concat(
+                    prefix,
+                    odbOracle.rpad(
+                      odbLiteral(sample),
+                      plsqlExpr.subtract(
+                        maxInputBytes,
+                        odbOracle.nvl(odbOracle.lengthb(prefix), odbLiteral(0)),
+                      ),
+                      odbLiteral(sample),
+                    ),
+                  ),
+                  embedding,
+                ),
+              )
+              probe.call(
+                validateEmbedding.invoke(name, embedding, actualDimensions, probeDimensions),
+              )
+              probe.set(embeddingArray, odbJson.parseArray(embedding))
+              probe.set(probeSum, 0)
+              probe.forRange(
+                'probe_index',
+                0,
+                plsqlExpr.subtract(probeDimensions, 1),
+                (i, element) => {
+                  element.set(probeValue, odbJson.get(embeddingArray, i))
+                  element.ifThen(cond.ne(odbJson.isNumber(probeValue), true), (invalid) =>
+                    invalid.raiseApplicationError(
+                      -20001,
+                      odbLiteral('Model returned a non-numeric embedding'),
+                    ),
+                  )
+                  element.set(
+                    probeSum,
+                    plsqlExpr.add(
+                      probeSum,
+                      plsqlExpr.multiply(
+                        odbJson.getNumber(embeddingArray, i),
+                        odbJson.getNumber(embeddingArray, i),
+                      ),
+                    ),
+                  )
+                },
+              )
+              probe.ifThen(cond.lte(probeSum, 0), (invalid) =>
+                invalid.raiseApplicationError(
+                  -20001,
+                  odbLiteral('Model returned an all-zero embedding'),
+                ),
+              )
+            }
+            probe.query(
+              odbQuery()
+                .updateTable(knbModelCatalog)
+                .set({ dimensions: actualDimensions })
+                .where(cond.eq(knbModelCatalog.id, installation.column('id'))),
+            )
+          })
           work.ifThen(cond.isNotNull(installation.column('id')), (catalogModel) => {
             catalogModel.set(
               error,
@@ -1526,7 +1673,6 @@ export function registerModelServices(
             temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
           )
           work.set(embedding, null)
-          work.ifThen(cond.eq(temporary, 'Y'), (custom) => custom.call(odbSettings.remove(source)))
           work.query(
             odbQuery()
               .updateTable(knbModelInstalls)
@@ -1544,6 +1690,10 @@ export function registerModelServices(
             failed.ifThen(cond.eq(odbDbmsLob.isTemporary(embedding), 1), (temporaryLob) =>
               temporaryLob.call(odbDbmsLob.freeTemporary(embedding)),
             )
+            failed.ifThen(cond.eq(odbDbmsLob.isTemporary(huggingFaceMetadata), 1), (temporaryLob) =>
+              temporaryLob.call(odbDbmsLob.freeTemporary(huggingFaceMetadata)),
+            )
+            failed.set(huggingFaceMetadata, null)
             failed.set(embedding, null)
             failed.ifThen(cond.eq(createdModel, true), (owned) =>
               owned.block((cleanup) => {
@@ -1572,9 +1722,6 @@ export function registerModelServices(
                   ),
                 )
               }),
-            )
-            failed.ifThen(cond.eq(temporary, 'Y'), (custom) =>
-              custom.call(odbSettings.remove(source)),
             )
             failed.query(
               odbQuery()

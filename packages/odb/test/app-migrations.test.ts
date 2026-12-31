@@ -1051,7 +1051,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('d.model_object_id = l_current_model_object_id')
     expect(sql).toContain("WHERE id = 'KNOBA_MODEL_MAX_INPUT_BYTES'")
     expect(sql).toContain(
-      "'Configure max_input_bytes or KNOBA_MODEL_MAX_INPUT_BYTES for model ' || p_model_name",
+      "'Configure a matching vocabulary and token budget or an explicit input byte limit for model ' || p_model_name",
     )
     expect(sql).toContain('KNOBA_QUERY_TOO_LONG')
     expect(sql).toContain("object_type = 'MINING MODEL'")
@@ -1604,7 +1604,7 @@ describe('app-owned ORDS migrations', () => {
     const endpoints = compileApplicationEndpoints(knobaPackage.application())
     for (const [pattern, method] of [
       ['models', 'GET'],
-      ['models', 'POST'],
+      ['models/huggingface', 'POST'],
       ['models/active', 'PUT'],
     ]) {
       const endpoint = endpoints
@@ -1628,13 +1628,13 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain("AND algorithm = 'ONNX'")
   })
 
-  it('queues model installation with encrypted sources and a commit-resistant recovery lock', async () => {
+  it('queues model installation with a commit-resistant recovery lock', async () => {
     const { knobaPackage } = await migrations['00000000000004-knoba']()
     const endpoints = compileApplicationEndpoints(knobaPackage.application())
     for (const [pattern, method] of [
-      ['models/catalog', 'GET'],
+      ['models/huggingface', 'GET'],
       ['models/installs', 'GET'],
-      ['models', 'POST'],
+      ['models/huggingface', 'POST'],
     ]) {
       const source = endpoints
         .find(
@@ -1647,10 +1647,6 @@ describe('app-owned ORDS migrations', () => {
     }
 
     const doc = generateApplicationOpenApi(knobaPackage.application())
-    const catalog = doc.components.schemas.KnobaListModelCatalogItemsItem!.properties!
-    expect(catalog).toHaveProperty('availability')
-    expect(catalog).not.toHaveProperty('settingId')
-    expect(catalog).not.toHaveProperty('uri')
     const installs = doc.components.schemas.KnobaListModelInstallsItemsItem!.properties!
     expect(installs).not.toHaveProperty('settingId')
     expect(installs).not.toHaveProperty('uri')
@@ -1662,20 +1658,15 @@ describe('app-owned ORDS migrations', () => {
     expect(worker).toContain("SET status = 'QUEUED'")
     expect(worker).toContain("WHERE status = 'RUNNING'")
     expect(worker).toContain("SET status = 'RUNNING'")
-    expect(worker).toContain('pck_ai_models.install_zip(')
-    expect(worker).toContain('pck_ai_models.install_model(')
+    expect(worker).toContain('pck_ai_models.install_huggingface_from(')
     expect(worker).toContain('pck_ai_models.embed(')
     expect(worker).toContain("SET status = 'INSTALLED'")
     expect(worker).toContain("SET status = 'FAILED'")
-    expect(worker).toContain('odb_settings.remove(installation.setting_id)')
     expect(worker).toContain('DBMS_LOCK.RELEASE(l_handle)')
     expect(worker.slice(0, worker.indexOf('FOR requested IN'))).not.toContain('SQLERRM')
     expect(sql).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
     expect(sql).toContain('WHEN DUP_VAL_ON_INDEX THEN')
-    expect(sql).toContain('{"secret":"Y","type":"string"}')
     expect(sql).toContain("'KNOBA_MODEL_INSTALL_JOB'")
-    expect(sql).toContain('installation.model_name = knb_model_catalog.model_name')
-    expect(sql).toContain('settings.id = knb_model_catalog.setting_id')
     expect(sql).toContain('pending_install.model_name = user_mining_models.model_name')
     expect(sql).toContain("pending_install.status != 'INSTALLED'")
     expect(sql).toContain('l_embedding_input := TO_CLOB(l_passage_prefix || pending.content)')
@@ -1714,16 +1705,8 @@ describe('app-owned ORDS migrations', () => {
     expect(installer).toContain('UTL_HTTP.END_RESPONSE(l_response)')
     expect(installer).toContain('DBMS_LOB.FREETEMPORARY(l_blob)')
     expect(installer).toContain('RAISE;')
-    const configureStart = sql.indexOf('PROCEDURE configure(', sql.indexOf('PACKAGE BODY'))
-    const configure = sql.slice(configureStart, sql.indexOf('END configure;', configureStart))
-    expect(configure).toContain('WHERE id = p_id FOR UPDATE')
-    expect(configure).toContain("status = 'QUEUED' OR status = 'RUNNING'")
-    expect(configure).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
     const { knobaPackage } = await migrations['00000000000004-knoba']()
     const knoba = knobaPackage.toSQLUp()
-    const queueStart = knoba.indexOf('PROCEDURE install_model(', knoba.indexOf('PACKAGE BODY'))
-    const queue = knoba.slice(queueStart, knoba.indexOf('END install_model;', queueStart))
-    expect(queue).toContain('settings.value IS NOT NULL FOR UPDATE')
     const workerStart = knoba.indexOf('PROCEDURE install_model_job IS')
     const worker = knoba.slice(workerStart, knoba.indexOf('END install_model_job;', workerStart))
     expect(worker.indexOf('knb_catalog_setup.install_vocabulary(installation.id)')).toBeGreaterThan(
@@ -1731,14 +1714,6 @@ describe('app-owned ORDS migrations', () => {
     )
     expect(worker.indexOf('knb_catalog_setup.install_vocabulary(installation.id)')).toBeLessThan(
       worker.indexOf("status = 'INSTALLED'"),
-    )
-  })
-
-  it('qualifies the catalog installation lookup when both tables have an id', async () => {
-    const { knobaPackage } = await migrations['00000000000004-knoba']()
-    const sql = knobaPackage.toSQLUp({ schema: 'ODBVUE' })
-    expect(sql).toContain(
-      'FROM knb_model_catalog catalog JOIN odb_settings_store settings ON settings.id = catalog.setting_id WHERE catalog.id = p_catalog_id AND settings.value IS NOT NULL',
     )
   })
 
@@ -1750,7 +1725,7 @@ describe('app-owned ORDS migrations', () => {
       baselineSql.indexOf('PACKAGE BODY ODBVUE.PCK_KNOBA_BLUE'),
     )
     const doc = generateApplicationOpenApi(knobaPackage.application())
-    const request = doc.paths['/knoba/models']!.post!.requestBody
+    const request = doc.paths['/knoba/models/huggingface']!.post!.requestBody
     expect(JSON.stringify(request)).toContain('"reindexAfterInstall":{"type":"boolean"}')
     const sql = knobaPackage.toSQLUp()
     const worker = sql.slice(
@@ -1797,10 +1772,11 @@ describe('app-owned ORDS migrations', () => {
     const sql = knobaPackage.toSQLUp()
     const start = sql.indexOf('PROCEDURE install_model_job IS')
     const worker = sql.slice(start, sql.indexOf('END install_model_job;', start))
-    const failure = worker.slice(worker.indexOf('WHEN OTHERS THEN'), worker.indexOf('END LOOP;'))
+    const failureStart = worker.indexOf('WHEN OTHERS THEN')
+    const loopEnd = worker.indexOf('END LOOP;', failureStart)
+    const failure = worker.slice(failureStart, loopEnd)
     expect(failure).toContain('ROLLBACK;')
     expect(failure).toContain('DBMS_LOB.FREETEMPORARY(l_embedding)')
-    expect(failure).toContain('odb_settings.remove(installation.setting_id)')
     expect(failure).toContain("SET status = 'FAILED', error = l_error")
     expect(failure).toContain('COMMIT;')
     expect(failure).toContain('l_failure_count := l_failure_count + 1')
@@ -1808,7 +1784,7 @@ describe('app-owned ORDS migrations', () => {
       "l_output := SUBSTRB(l_output || installation.model_name || ': ' || l_error || CHR(10), -4000)",
     )
     expect(failure).not.toMatch(/RAISE|RETURN;/)
-    const completedLoop = worker.slice(worker.indexOf('END LOOP;'))
+    const completedLoop = worker.slice(loopEnd)
     expect(completedLoop.indexOf('DBMS_LOCK.RELEASE(l_handle)')).toBeLessThan(
       completedLoop.indexOf('IF l_failure_count > 0 THEN'),
     )
@@ -1819,7 +1795,6 @@ describe('app-owned ORDS migrations', () => {
     expect(completedLoop).toContain('DBMS_OUTPUT.PUT_LINE(l_output)')
     expect(worker).toContain('l_embedding := NULL')
     expect(worker).toContain('l_embedding_array := NULL')
-    expect(worker).toContain('l_uri := NULL')
     expect(worker.slice(0, worker.indexOf('FOR requested IN'))).not.toContain('SQLERRM')
   })
 
@@ -1833,12 +1808,11 @@ describe('app-owned ORDS migrations', () => {
       worker.indexOf('pck_ai_models.embed('),
     )
     expect(worker).toContain('l_created_model := FALSE')
-    expect(loading).toContain('pck_ai_models.install_model(')
-    expect(loading).toContain('pck_ai_models.install_zip(')
     expect(loading.indexOf('l_created_model := TRUE')).toBeGreaterThan(
-      loading.indexOf('pck_ai_models.install_zip('),
+      loading.indexOf('pck_ai_models.install_huggingface_from('),
     )
-    const failure = worker.slice(worker.indexOf('WHEN OTHERS THEN'), worker.indexOf('END LOOP;'))
+    const failureStart = worker.indexOf('WHEN OTHERS THEN')
+    const failure = worker.slice(failureStart, worker.indexOf('END LOOP;', failureStart))
     expect(failure).toContain('IF l_created_model = TRUE THEN')
     expect(failure).toContain(
       "FROM user_mining_models WHERE model_name = installation.model_name AND algorithm = 'ONNX'",
@@ -1853,30 +1827,6 @@ describe('app-owned ORDS migrations', () => {
       failure.indexOf("SET status = 'FAILED'"),
     )
     expect(failure).not.toMatch(/RAISE|RETURN;/)
-  })
-
-  it('allows retained ONNX models only for failed retries and keeps failed catalog entries retryable', async () => {
-    const { knobaPackage } = await migrations['00000000000004-knoba']()
-    const sql = knobaPackage.toSQLUp()
-    const body = sql.indexOf('PACKAGE BODY')
-    const start = sql.indexOf('PROCEDURE install_model(', body)
-    const install = sql.slice(start, sql.indexOf('END install_model;', start))
-    expect(install.indexOf('FOR UPDATE')).toBeLessThan(
-      install.indexOf('KNOBA_MODEL_ALREADY_INSTALLED'),
-    )
-    expect(install).toContain(
-      "FROM user_mining_models WHERE model_name = l_name AND algorithm = 'ONNX'",
-    )
-    expect(install).toContain(
-      "IF (l_existing_status IS NULL OR l_existing_status != 'FAILED' OR l_count = 0) THEN",
-    )
-    expect(install).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
-    expect(install).not.toContain('DROP_ONNX_MODEL')
-    const catalogStart = sql.indexOf('PROCEDURE list_model_catalog(', body)
-    const catalog = sql.slice(catalogStart, sql.indexOf('END list_model_catalog;', catalogStart))
-    expect(catalog).toMatch(
-      /installation.status = 'FAILED'\) THEN 'FAILED' ELSE CASE WHEN EXISTS .* THEN 'INSTALLED'/,
-    )
   })
 
   it('bounds ZIP downloads and extracts only the named ONNX entry through typed Oracle APIs', async () => {
@@ -1901,34 +1851,14 @@ describe('app-owned ORDS migrations', () => {
     expect(install).not.toContain('SQLERRM')
   })
 
-  it('creates an empty catalog with a transactional, secret-backed configuration procedure', async () => {
+  it('creates an empty catalog for discovered Hugging Face models', async () => {
     const sql = emitMigrationSql((await load('00000000000004-knoba')).compile().up())
-    const statements = splitSqlStatements(sql)
-    const seeds = statements.filter((statement) =>
+    const seeds = splitSqlStatements(sql).filter((statement) =>
       statement.startsWith('INSERT INTO ODBVUE.knb_model_catalog '),
     )
     expect(seeds).toHaveLength(0)
-    expect(sql).not.toContain("'multilingual-e5-base'")
-    expect(sql).toContain('CREATE OR REPLACE PACKAGE ODBVUE.KNB_CATALOG_SETUP_BLUE')
-    expect(sql).toContain('KNOBA_CATALOG_IDENTITY_IMMUTABLE')
-    expect(sql).toContain('odb_settings.write(l_setting_id, p_uri')
-    expect(sql).toContain('{"secret":"Y","type":"string"}')
-    const setup = sql.slice(
-      sql.indexOf(
-        'PROCEDURE configure(',
-        sql.indexOf('PACKAGE BODY ODBVUE.KNB_CATALOG_SETUP_BLUE'),
-      ),
-      sql.indexOf('END configure;', sql.indexOf('PACKAGE BODY ODBVUE.KNB_CATALOG_SETUP_BLUE')),
-    )
-    expect(setup).toContain('FOR UPDATE')
-    expect(setup).toContain("UPPER(REPLACE(p_id, '-', '_'))")
-    expect(setup).toContain('l_old_dimensions != p_dimensions')
-    expect(setup).toContain('NVL(l_old_passage, CHR(1))')
-    expect(setup).toContain('NVL(l_old_query, CHR(1))')
-    expect(setup).not.toContain('COMMIT;')
-    expect(
-      statements.filter((statement) => statement.startsWith('INSERT INTO ODBVUE.knb_index_jobs ')),
-    ).toHaveLength(1)
+    expect(sql).toContain('KNOBA_HUGGINGFACE_REPOSITORIES')
+    expect(sql).not.toContain('KNOBA_CATALOG_IDENTITY_IMMUTABLE')
   })
 
   it('grants model privileges before installation and recovers stranded queued documents', async () => {
@@ -2021,6 +1951,117 @@ describe('app-owned ORDS migrations', () => {
     expect(up[1]).not.toContain('CREATE TABLE')
     expect(up[2]).not.toContain('CREATE TABLE')
     expect(up[3]).toContain('CREATE OR REPLACE VIEW ODBVUE.app_dashboard')
+  })
+
+  it('includes Hugging Face installation and protected endpoints in the Knoba baseline', async () => {
+    const migration = await load('00000000000004-knoba')
+    const sql = migration.compile().up().join('\n')
+    expect(sql).toContain('pck_ai_models.resolve_huggingface(')
+    expect(sql).toContain('pck_ai_models.install_huggingface_from(')
+    expect(sql).toContain('Installed model does not match its source metadata.')
+    const document = generateApplicationsOpenApi(migration.applications()) as {
+      paths: Record<string, Record<string, { security: unknown; 'x-odb-auth': unknown }>>
+    }
+    for (const method of ['get', 'post']) {
+      const endpoint = document.paths['/knoba/models/huggingface']?.[method]
+      expect(endpoint?.security).toEqual([{ bearerAuth: [] }])
+      expect(endpoint?.['x-odb-auth']).toEqual({
+        match: 'any',
+        roles: ['knowledge-admin', 'admin'],
+      })
+    }
+  })
+
+  it('serves cursor-paged Hugging Face catalog results from the refreshed database cache', async () => {
+    const migration = await load('00000000000004-knoba')
+    const baseline = migration.compile().up().join('\n')
+    expect(baseline.indexOf('CREATE TABLE ODBVUE.odb_ai_hf_models')).toBeLessThan(
+      baseline.indexOf('CREATE OR REPLACE PACKAGE ODBVUE.PCK_AI_MODELS_BLUE AS'),
+    )
+    expect(baseline).toContain('CREATE TABLE ODBVUE.odb_ai_hf_state')
+    expect(baseline).toContain('INSERT INTO ODBVUE.odb_ai_hf_state')
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE search_huggingface(', sql.indexOf('PACKAGE BODY'))
+    const search = sql.slice(start, sql.indexOf('END search_huggingface;', start))
+    expect(search).toContain('FROM odb_ai_hf_state')
+    expect(search).toContain('l_cached_sources != l_sources')
+    expect(search).toContain('FROM odb_ai_hf_models')
+    expect(search).toContain('ORDER BY id ASC')
+    expect(search).not.toContain('pck_ai_models.search_huggingface')
+    expect(
+      JSON.stringify(
+        knobaPackage
+          .application()
+          .procedures.find((procedure) => procedure.name === 'search_huggingface')?.body,
+      ),
+    ).not.toContain('"kind":"raw"')
+    const document = generateApplicationOpenApi(knobaPackage.application())
+    const schema = document.components.schemas.KnobaSearchHuggingfaceResponse
+    expect(schema?.properties).toHaveProperty('items')
+    expect(schema?.properties).toHaveProperty('nextCursor')
+    expect(schema?.properties).toHaveProperty('refreshedAt')
+  })
+
+  it('uses explicit and catalog limits before the configurable tokenizer-guarded default', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE model_input_limit(', sql.indexOf('PACKAGE BODY'))
+    const procedure = sql.slice(start, sql.indexOf('END model_input_limit;', start))
+    expect(procedure).toContain('l_values.has(p_model_name)')
+    expect(procedure).toContain('l_values.get_number(p_model_name)')
+    expect(procedure).toContain(
+      'SELECT max_input_bytes, source_kind INTO p_max_bytes, l_source_kind',
+    )
+    expect(procedure).toContain(
+      'model_tokenizer(p_model_name, l_vocabulary_name, l_max_input_tokens)',
+    )
+    expect(procedure).toContain("l_values.has('*')")
+    expect(procedure).toContain("l_values.get_number('*')")
+    expect(procedure).toContain('p_max_bytes := 512')
+    expect(procedure).toContain('p_max_bytes < 1')
+    expect(procedure).toContain('p_max_bytes > 4000')
+    expect(procedure).toContain('p_max_bytes != TRUNC(p_max_bytes)')
+    expect(procedure.indexOf('SELECT max_input_bytes')).toBeGreaterThan(
+      procedure.indexOf('l_values.get_number(p_model_name)'),
+    )
+    expect(procedure.indexOf("l_values.get_number('*')")).toBeGreaterThan(
+      procedure.indexOf('model_tokenizer(p_model_name'),
+    )
+  })
+
+  it('queues a pinned Hugging Face artifact without requiring a vocabulary', async () => {
+    const { knobaPackage } = await migrations['00000000000004-knoba']()
+    const sql = knobaPackage.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_huggingface(', sql.indexOf('PACKAGE BODY'))
+    const procedure = sql.slice(start, sql.indexOf('END install_huggingface;', start))
+
+    expect(procedure).toContain('KNOBA_HUGGINGFACE_REPOSITORIES')
+    expect(procedure).toContain(
+      'pck_ai_models.resolve_huggingface(p_repository, p_revision, p_path',
+    )
+    expect(procedure).toContain("p_repository || '@' || p_revision || '/' || p_path")
+    expect(procedure).not.toContain('l_vocabulary_config')
+    expect(procedure).toContain('queue_model_install(l_id, p_reindex_after_install)')
+    const queueStart = sql.indexOf('PROCEDURE queue_model_install(', sql.indexOf('PACKAGE BODY'))
+    const queue = sql.slice(queueStart, sql.indexOf('END queue_model_install;', queueStart))
+    expect(queue).toContain("source_kind = 'HUGGINGFACE' FOR UPDATE")
+    expect(queue).toContain('KNOBA_MODEL_INSTALL_ACTIVE')
+    expect(queue).toContain('KNOBA_MODEL_ALREADY_INSTALLED')
+    const document = generateApplicationOpenApi(knobaPackage.application())
+    expect(document.paths['/knoba/models']?.post).toBeUndefined()
+    expect(document.paths['/knoba/models/catalog']).toBeUndefined()
+  })
+
+  it('validates vocabulary-free collection installs in the baseline', async () => {
+    const sql = (await load('00000000000004-knoba')).compile().up().join('\n')
+    expect(sql).toContain('dimensions NUMBER')
+    expect(sql).toContain('KNOBA_HUGGINGFACE_REPOSITORIES')
+    expect(sql).toContain('Installed model failed an input-limit embedding probe.')
+    expect(sql).toContain('Model returned a non-numeric embedding')
+    expect(sql).toContain('Model returned an all-zero embedding')
+    expect(sql).toContain("l_chunk_by := 'characters'")
+    expect(sql).toContain("l_chunk_split := 'recursively'")
   })
 
   it('rolls back APIs and seeds before their runtime dependencies', async () => {

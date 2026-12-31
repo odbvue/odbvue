@@ -18,7 +18,7 @@ import {
   settingsStore,
   type Package,
 } from '@odbvue/odb'
-import { knbDocuments, knbChunks, knbJobs, knbVectors } from './schema.js'
+import { knbDocuments, knbChunks, knbJobs, knbModelCatalog, knbVectors } from './schema.js'
 import type { registerModelHelpers } from './models.js'
 import type { KnobaProcedure } from './services.js'
 
@@ -419,6 +419,7 @@ export function registerIndexWorkers(
       chunkBy,
       chunkSplit,
       chunkNormalize,
+      sourceKind,
       chunkConfig,
       previousChunkConfig,
       previousModel,
@@ -474,6 +475,7 @@ export function registerIndexWorkers(
       chunkBy: odbType.string(32),
       chunkSplit: odbType.string(32),
       chunkNormalize: odbType.string(32),
+      sourceKind: odbType.string(16),
       chunkConfig: odbType.string(256),
       previousChunkConfig: odbType.string(256),
       previousModel: odbType.string(128),
@@ -773,7 +775,29 @@ export function registerIndexWorkers(
                         automatic.ifThen(
                           cond.isNotNull(vocabularyName),
                           (known) => known.set(chunkBy, odbLiteral('vocabulary')),
-                          (unknown) => unknown.set(chunkBy, odbLiteral('words')),
+                          (unknown) => {
+                            unknown.set(sourceKind, null)
+                            unknown.block((lookup) => {
+                              lookup.query(
+                                odbQuery()
+                                  .selectFrom(knbModelCatalog)
+                                  .select(knbModelCatalog.sourceKind)
+                                  .into(sourceKind)
+                                  .where(cond.eq(knbModelCatalog.modelName, model)),
+                              )
+                              lookup.when('NO_DATA_FOUND', (missing) => missing.null())
+                            })
+                            unknown.ifThen(
+                              cond.eq(sourceKind, 'HUGGINGFACE'),
+                              (huggingFace) => {
+                                huggingFace.set(chunkBy, odbLiteral('characters'))
+                                huggingFace.ifThen(cond.eq(chunkSplit, 'sentence'), (sentence) =>
+                                  sentence.set(chunkSplit, odbLiteral('recursively')),
+                                )
+                              },
+                              (other) => other.set(chunkBy, odbLiteral('words')),
+                            )
+                          },
                         ),
                       )
                       prepare.set(modelTokenBudget, null)

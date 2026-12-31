@@ -4,6 +4,7 @@ import prompts, { type PromptObject } from 'prompts'
 
 import {
   authJwtSettings,
+  odbAIModels,
   odbAcl,
   odbLiteral,
   odbSettings,
@@ -23,26 +24,6 @@ type S3EndpointConfig = {
   access_key_id: string
   secret_access_key: string
   prefix: string
-}
-
-type ModelCatalogEntry = {
-  model_name: string
-  label: string
-  languages: string
-  dimensions: number
-  distance_metric: string
-  max_input_bytes: number | null
-  vocabulary_url: string | null
-  vocabulary_sha256: string | null
-  vocabulary_format: 'xlm' | 'bert' | null
-  vocabulary_cased: boolean | null
-  max_input_tokens: number | null
-  size_mb: number
-  license: string
-  entry_name: string
-  passage_prefix: string
-  query_prefix: string
-  url: string
 }
 
 type SetupSettings = {
@@ -77,7 +58,7 @@ type SetupSettings = {
   s3_default?: string
   s3_default_hot_days?: string | number
   s3_sync_batch_size?: string | number
-  knoba_model_catalog?: Record<string, ModelCatalogEntry>
+  knoba_huggingface_repositories?: string[]
 }
 
 const hostValid = (value: unknown) =>
@@ -128,151 +109,30 @@ const storagePrefixValid = (value: unknown) =>
   (value === '' || (/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) && !value.includes('..')))
 const storageNameValid = (value: unknown) =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value)
-const modelTextValid = (field: unknown, length: number, optional = false): field is string =>
-  typeof field === 'string' &&
-  field.length <= length &&
-  (optional || field.trim().length > 0) &&
-  [...field].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127)
-const parseModelCatalog = (value: unknown): Record<string, ModelCatalogEntry> => {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(
-      'Invalid setting: knoba_model_catalog must be an object of model configurations',
-    )
+const parseHuggingFaceRepositories = (value: unknown): string[] => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) {
+    throw new Error('knoba_huggingface_repositories must contain 1 to 20 repositories')
   }
-  const result: Record<string, ModelCatalogEntry> = {}
-  const names = new Set<string>()
-  for (const [id, entry] of Object.entries(value)) {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || id.length > 64) {
-      throw new Error('Invalid Knoba model catalog ID')
-    }
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error(`Invalid Knoba model catalog configuration: ${id}`)
-    }
-    const config: Record<string, unknown> = {}
-    const fields = new Set([
-      'model_name',
-      'label',
-      'languages',
-      'dimensions',
-      'distance_metric',
-      'max_input_bytes',
-      'vocabulary_url',
-      'vocabulary_sha256',
-      'vocabulary_format',
-      'vocabulary_cased',
-      'max_input_tokens',
-      'size_mb',
-      'license',
-      'entry_name',
-      'passage_prefix',
-      'query_prefix',
-      'url',
-    ])
-    for (const [key, field] of Object.entries(entry)) {
-      const normalized = key.toLowerCase()
-      if (!fields.has(normalized) || Object.hasOwn(config, normalized)) {
-        throw new Error(`Unknown or duplicate Knoba model catalog field: ${id}.${key}`)
-      }
-      config[normalized] = field
-    }
-    const { model_name, label, languages, dimensions, size_mb, license, entry_name, url } = config
-    const passage_prefix = config.passage_prefix === undefined ? '' : config.passage_prefix
-    const query_prefix = config.query_prefix === undefined ? '' : config.query_prefix
-    const distance_metric = config.distance_metric === undefined ? 'COSINE' : config.distance_metric
-    const max_input_bytes = config.max_input_bytes === undefined ? null : config.max_input_bytes
-    const vocabulary_url = config.vocabulary_url === undefined ? null : config.vocabulary_url
-    const vocabulary_sha256 =
-      config.vocabulary_sha256 === undefined ? null : config.vocabulary_sha256
-    const vocabulary_format =
-      config.vocabulary_format === undefined ? null : config.vocabulary_format
-    const vocabulary_cased = config.vocabulary_cased === undefined ? null : config.vocabulary_cased
-    const max_input_tokens = config.max_input_tokens === undefined ? null : config.max_input_tokens
+  const repositories = value.map((entry) => {
+    if (typeof entry !== 'string') throw new Error('Invalid Hugging Face repository')
+    const repository = entry.replace(/^https:\/\/huggingface\.co\//i, '').replace(/\/$/, '')
     if (
-      typeof model_name !== 'string' ||
-      !/^[A-Za-z][A-Za-z0-9_$#]{0,122}$/.test(model_name) ||
-      !modelTextValid(label, 128) ||
-      !modelTextValid(languages, 128) ||
-      typeof dimensions !== 'number' ||
-      !Number.isInteger(dimensions) ||
-      dimensions < 1 ||
-      dimensions > 65535 ||
-      typeof distance_metric !== 'string' ||
-      !['COSINE', 'EUCLIDEAN', 'DOT'].includes(distance_metric) ||
-      (max_input_bytes !== null &&
-        (typeof max_input_bytes !== 'number' ||
-          !Number.isInteger(max_input_bytes) ||
-          max_input_bytes < 1 ||
-          max_input_bytes > 4000)) ||
-      (vocabulary_url !== null &&
-        (typeof vocabulary_url !== 'string' ||
-          vocabulary_url.length > 2000 ||
-          !/^https:\/\/[a-z0-9][a-z0-9.-]*\/[^\s#]*$/i.test(vocabulary_url))) ||
-      (vocabulary_sha256 !== null &&
-        (typeof vocabulary_sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(vocabulary_sha256))) ||
-      (vocabulary_format !== null && vocabulary_format !== 'xlm' && vocabulary_format !== 'bert') ||
-      (vocabulary_cased !== null && typeof vocabulary_cased !== 'boolean') ||
-      (max_input_tokens !== null &&
-        (typeof max_input_tokens !== 'number' ||
-          !Number.isInteger(max_input_tokens) ||
-          max_input_tokens < 42 ||
-          max_input_tokens > 1000)) ||
-      ([
-        vocabulary_url,
-        vocabulary_sha256,
-        vocabulary_format,
-        vocabulary_cased,
-        max_input_tokens,
-      ].some((field) => field === null) &&
-        [
-          vocabulary_url,
-          vocabulary_sha256,
-          vocabulary_format,
-          vocabulary_cased,
-          max_input_tokens,
-        ].some((field) => field !== null)) ||
-      typeof size_mb !== 'number' ||
-      !Number.isFinite(size_mb) ||
-      size_mb <= 0 ||
-      size_mb > 1000000 ||
-      !modelTextValid(license, 64) ||
-      typeof entry_name !== 'string' ||
-      entry_name.length > 255 ||
-      !/^[A-Za-z0-9_.-]+[.]onnx$/i.test(entry_name) ||
-      !modelTextValid(passage_prefix, 64, true) ||
-      !modelTextValid(query_prefix, 64, true) ||
-      typeof url !== 'string' ||
-      url.length > 2000 ||
-      !/^https:\/\/([a-z0-9-]+\.)*objectstorage\.[a-z0-9-]+\.(oraclecloud\.com|oci\.customer-oci\.com)\/[^\s?#]*\.zip$/i.test(
-        url,
-      )
+      repository.length > 255 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repository) ||
+      repository.includes('..')
     ) {
-      throw new Error(
-        `Invalid Knoba model catalog configuration: ${id}; no settings or ACLs were changed`,
-      )
+      throw new Error('Invalid Hugging Face repository')
     }
-    if (names.has(model_name.toUpperCase())) throw new Error(`Duplicate Knoba model name: ${id}`)
-    names.add(model_name.toUpperCase())
-    result[id] = {
-      model_name,
-      label,
-      languages,
-      dimensions,
-      distance_metric,
-      max_input_bytes,
-      vocabulary_url,
-      vocabulary_sha256,
-      vocabulary_format,
-      vocabulary_cased,
-      max_input_tokens,
-      size_mb,
-      license,
-      entry_name,
-      passage_prefix,
-      query_prefix,
-      url,
-    }
+    return repository
+  })
+  if (
+    new Set(repositories.map((repository) => repository.toLowerCase())).size !==
+      repositories.length ||
+    Buffer.byteLength(JSON.stringify(repositories), 'utf8') > 2000
+  ) {
+    throw new Error('Duplicate or oversized Hugging Face repository list')
   }
-  return result
+  return repositories
 }
 const parseS3Endpoints = (value: unknown): Record<string, S3EndpointConfig> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -484,11 +344,11 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
     }
     for (const [key, value] of Object.entries(values)) {
       const normalized = key.toLowerCase()
-      if (normalized === 'knoba_model_catalog') {
+      if (normalized === 'knoba_huggingface_repositories') {
         if (Object.hasOwn(fileSettings, normalized)) {
           throw new Error(`Duplicate setting key (case-insensitive): ${key}`)
         }
-        fileSettings[normalized] = parseModelCatalog(value)
+        fileSettings[normalized] = parseHuggingFaceRepositories(value)
         continue
       }
       if (normalized === 's3') {
@@ -749,7 +609,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
     throw new Error('A valid schema username is required in ODBVUE_ADB_SCHEMA_USERNAME')
   }
   secrets.load()
-  const { knbCatalogSetup } = await import('@odbvue/db')
   const settingWrites: [string, string, string?][] = [
     ['SMTP_HOST', 'host'],
     ['SMTP_PORT', 'port_value'],
@@ -841,35 +700,6 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       ),
     ),
     ...(settings.s3_default ? [odbStorage.useS3(':s3_default')] : []),
-    ...Object.keys(settings.knoba_model_catalog ?? {}).map((_, index) =>
-      knbCatalogSetup.configure(
-        `:model_${index}_id`,
-        `:model_${index}_model_name`,
-        `:model_${index}_label`,
-        `:model_${index}_languages`,
-        `:model_${index}_dimensions`,
-        `:model_${index}_size_mb`,
-        `:model_${index}_license`,
-        `:model_${index}_entry_name`,
-        `:model_${index}_passage_prefix`,
-        `:model_${index}_query_prefix`,
-        `:model_${index}_url`,
-        `:model_${index}_distance_metric`,
-        `:model_${index}_max_input_bytes`,
-        `:model_${index}_vocabulary_name`,
-        `:model_${index}_max_input_tokens`,
-      ),
-    ),
-    ...Object.entries(settings.knoba_model_catalog ?? {}).map(([id, model]) => {
-      const settingId = odbLiteral(`KNOBA_VOCAB_${id.toUpperCase().replaceAll('-', '_')}`)
-      return model.vocabulary_url === null
-        ? odbSettings.remove(settingId)
-        : odbSettings.write(
-            settingId,
-            `:vocab_${id.replaceAll('-', '_')}`,
-            odbLiteral('{"secret":"Y","type":"string"}'),
-          )
-    }),
     ...authWrites.map(([id, bind, meta]) => odbSettings.write(odbLiteral(id), `:${bind}`, meta)),
   ]
     .map((call) => `  ${schema}.${call.toSQL()};`)
@@ -894,56 +724,18 @@ export const runSetupSettings = async (file?: string): Promise<boolean> => {
       return `  ${schema}.${odbAcl.addHttp(`:s3_${index}_host`, `:s3_${index}_port`).toSQL()};`
     })
     .join('\n')
-  const modelBindings: Record<string, string | number | null> = {}
-  const modelEntries = Object.entries(settings.knoba_model_catalog ?? {})
-  const modelAcl = modelEntries
-    .map(([id, entry], index) => {
-      modelBindings[`model_${index}_id`] = id
-      for (const [key, field] of Object.entries(entry)) {
-        if (
-          ['vocabulary_url', 'vocabulary_sha256', 'vocabulary_format', 'vocabulary_cased'].includes(
-            key,
-          )
-        )
-          continue
-        if (typeof field === 'boolean') throw new Error('Invalid model catalog binding')
-        modelBindings[`model_${index}_${key}`] = field
-      }
-      modelBindings[`model_${index}_vocabulary_name`] = null
-      modelBindings[`model_${index}_max_input_tokens`] = null
-      if (entry.vocabulary_url !== null) {
-        const vocabularyConfig = JSON.stringify({
-          url: entry.vocabulary_url,
-          sha256: entry.vocabulary_sha256,
-          format: entry.vocabulary_format,
-          cased: entry.vocabulary_cased,
-          maxInputTokens: entry.max_input_tokens,
-        })
-        if (Buffer.byteLength(vocabularyConfig, 'utf8') > 2000) {
-          throw new Error(`Tokenizer configuration is too long: ${id}`)
-        }
-        modelBindings[`vocab_${id.replaceAll('-', '_')}`] = vocabularyConfig
-        modelBindings[`model_${index}_vocabulary_host`] = new URL(entry.vocabulary_url).hostname
-      }
-      modelBindings[`model_${index}_host`] = new URL(entry.url).hostname
-      const vocabularyAcl =
-        entry.vocabulary_url === null
-          ? ''
-          : `\n  ${schema}.${odbAcl.addHttp(`:model_${index}_vocabulary_host`, 443).toSQL()};`
-      const cdnAcl =
-        entry.vocabulary_url !== null && new URL(entry.vocabulary_url).hostname === 'huggingface.co'
-          ? `\n  ${schema}.${odbAcl.addHttp(odbLiteral('us.aws.cdn.hf.co'), 443).toSQL()};`
-          : ''
-      return `  ${schema}.${odbAcl.addHttp(`:model_${index}_host`, 443).toSQL()};${vocabularyAcl}${cdnAcl}`
-    })
-    .join('\n')
+  const huggingFaceAcl = settings.knoba_huggingface_repositories
+    ? ['huggingface.co', 'us.aws.cdn.hf.co', 'cdn-lfs.huggingface.co']
+        .map((host) => `  ${schema}.${odbAcl.addHttp(odbLiteral(host), 443).toSQL()};`)
+        .join('\n')
+    : ''
 
   const sql = `BEGIN
 ${writes}
   ${schema}.${odbAcl.addSmtp(':host', ':port').toSQL()};
 ${googleAcl}
 ${storageAcl}
-${modelAcl}
+${huggingFaceAcl}
 ${settings.auth_ldap_enabled ? `  ${schema}.${odbAcl.addLdap(':auth_ldap_host', ':ldap_port').toSQL()};` : ''}
 END;`
 
@@ -961,12 +753,32 @@ END;`
         ...googleBindings,
         ...(settings.auth_ldap_enabled ? { ldap_port: settings.auth_ldap_port } : {}),
         ...storageBindings,
-        ...modelBindings,
         port_value: String(settings.port),
         jwt_secret: auth_jwt_secret ?? randomBytes(32).toString('hex'),
         jwt_expiration: String(auth_jwt_expiration_seconds),
       })
     })
+    if (settings.knoba_huggingface_repositories) {
+      logger.info('Refreshing Hugging Face model collections; this may take several minutes.')
+      const update = odbSettings.updateValue(
+        odbLiteral('KNOBA_HUGGINGFACE_REPOSITORIES'),
+        ':huggingface_repositories',
+      )
+      const refresh = odbAIModels.refreshHuggingFace(':huggingface_repositories')
+      try {
+        await executor.transaction((tx) =>
+          tx.run(`BEGIN\n  ${schema}.${update.toSQL()};\n  ${schema}.${refresh.toSQL()};\nEND;`, {
+            huggingface_repositories: JSON.stringify(settings.knoba_huggingface_repositories),
+          }),
+        )
+      } catch (error) {
+        throw new Error(
+          `Settings and ACLs were saved, but Hugging Face refresh failed; the previous collections and cache were retained: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        )
+      }
+      logger.info('Hugging Face model collections refreshed.')
+    }
   })
   if (settings.auth_google_enabled) {
     logger.info(

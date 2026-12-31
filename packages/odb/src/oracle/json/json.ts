@@ -25,6 +25,23 @@ export const odbJson = {
   element: { type: 'JSON_ELEMENT_T' } as const,
   keyList: { type: 'JSON_KEY_LIST' } as const,
 
+  newObject(): PlsqlExpression<'JSON_OBJECT_T'> {
+    return new PlsqlExpression('JSON_OBJECT_T', 'JSON_OBJECT_T()')
+  },
+  newArray(): PlsqlExpression<'JSON_ARRAY_T'> {
+    return new PlsqlExpression('JSON_ARRAY_T', 'JSON_ARRAY_T()')
+  },
+  put(object: PlsqlRenderable, key: PlsqlRenderable, value: PlsqlRenderable): PlsqlStatement {
+    return new PlsqlStatement(
+      `${renderPlsql(object)}.put(${renderPlsql(key)}, ${renderPlsql(value)})`,
+    )
+  },
+  append(array: PlsqlRenderable, value: PlsqlRenderable): PlsqlStatement {
+    return new PlsqlStatement(`${renderPlsql(array)}.append(${renderPlsql(value)})`)
+  },
+  toClob(value: PlsqlRenderable): PlsqlExpression<'CLOB'> {
+    return method('CLOB', value, 'to_clob')
+  },
   parse(document: PlsqlRenderable): PlsqlExpression<'JSON_OBJECT_T'> {
     return new PlsqlExpression('JSON_OBJECT_T', `JSON_OBJECT_T.PARSE(${renderPlsql(document)})`)
   },

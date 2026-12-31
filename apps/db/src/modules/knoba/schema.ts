@@ -5,17 +5,17 @@ export const knbModelCatalog = odbTable('knb_model_catalog', (table) => ({
   modelName: table.string(123).notNull(),
   label: table.string(128).notNull(),
   languages: table.string(128).notNull(),
-  dimensions: table.number().precision(10).notNull(),
+  dimensions: table.number().precision(10),
   maxInputBytes: table.number().precision(10),
   vocabularyName: table.string(128),
   maxInputTokens: table.number().precision(10),
   distanceMetric: table.string(16).notNull().default('COSINE'),
   sizeMb: table.number().notNull(),
   license: table.string(64).notNull(),
-  settingId: table.string(128).notNull(),
-  entryName: table.string(255).notNull(),
   passagePrefix: table.string(64),
   queryPrefix: table.string(64),
+  sourceKind: table.string(16).notNull(),
+  sourceMetadata: table.clob(),
 })).unique('knb_model_catalog_uq_name', (columns) => [columns.modelName])
 
 export const knbVocabularyStage = odbTable('knb_vocabulary_stage', (table) => ({
@@ -24,9 +24,6 @@ export const knbVocabularyStage = odbTable('knb_vocabulary_stage', (table) => ({
 
 export const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   modelName: table.string(123).primaryKey(),
-  settingId: table.string(128).notNull(),
-  entryName: table.string(255),
-  temporarySource: table.string(1).notNull(),
   reindexAfterInstall: table.string(1).notNull().default('N'),
   status: table.string(16).notNull(),
   dimensions: table.number().precision(10),
@@ -35,7 +32,6 @@ export const knbModelInstalls = odbTable('knb_model_installs', (table) => ({
   updatedAt: table.timestamp(),
 }))
   .check('knb_model_installs_status', "status IN ('QUEUED', 'RUNNING', 'INSTALLED', 'FAILED')")
-  .check('knb_model_installs_source', "temporary_source IN ('Y', 'N')")
   .index('knb_model_installs_queue', (columns) => [columns.status, columns.createdAt])
 
 export const generalCollectionId = '00000000000000000000000000000000'
