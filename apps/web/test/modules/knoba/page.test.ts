@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import type { OvTableFetchRequest } from '@/components/api'
 import type { HttpClient } from '@/capabilities/http'
-import Knoba from '@/modules/knoba/pages/index.vue'
+import Knoba from '@/modules/knoba/pages/_parent.vue'
+import KnobaSearch from '@/modules/knoba/pages/index.vue'
+import KnobaSources from '@/modules/knoba/pages/sources.vue'
+import KnobaModels from '@/modules/knoba/pages/models.vue'
 import ModelsTab from '@/modules/knoba/components/ModelsTab.vue'
 import SourcesTab from '@/modules/knoba/components/SourcesTab.vue'
 import CollectionsSection from '@/modules/knoba/components/CollectionsSection.vue'
@@ -54,8 +58,12 @@ const dialog = defineComponent({
   template: '<div v-if="modelValue"><slot name="content" /></div>',
 })
 const tabs = defineComponent({
-  emits: ['update:modelValue'],
+  props: ['modelValue'],
   template: '<div><slot /></div>',
+})
+const tabStub = defineComponent({
+  props: ['to'],
+  template: '<button @click="$router.push(to)"><slot /></button>',
 })
 const container = { template: '<div><slot /></div>' }
 const wrappers: ReturnType<typeof mount>[] = []
@@ -64,47 +72,99 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function setup(tab: 'sources' | 'settings', locale: 'en' | 'de' | 'fr' = 'en') {
+async function setup(
+  tab: 'sources' | 'settings',
+  locale: 'en' | 'de' | 'fr' = 'en',
+  initial = `/knoba/${tab === 'settings' ? 'models' : tab}`,
+) {
   get.mockResolvedValue({
     data: { readyCount: 1, unindexedCount: 0, reindexing: 0, indexingCount: 0 },
     error: null,
     status: 200,
     headers: null,
   })
-  const wrapper = mount(Knoba, {
-    global: {
-      plugins: [createI18n({ legacy: false, locale, messages: { en, de, fr } })],
-      stubs: {
-        VOvTable: table,
-        VOvDialog: true,
-        VContainer: container,
-        VTabs: tabs,
-        VTab: container,
-        VWindow: container,
-        VWindowItem: container,
-        VCard: container,
-        VCardText: container,
-        VCardTitle: container,
-        VCardSubtitle: container,
-        VCardActions: container,
-        VAlert: container,
-        VTextarea: true,
-        VBtn: container,
-        VFileInput: true,
-        VFileUpload: true,
-        VTextField: true,
-        VSwitch: true,
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        path: '/knoba',
+        component: Knoba,
+        children: [
+          { path: '', name: '/knoba/', alias: '/knoba/search', component: KnobaSearch },
+          { path: 'sources', name: '/knoba/sources', component: KnobaSources },
+          { path: 'models', name: '/knoba/models', component: KnobaModels },
+        ],
+      },
+    ],
+  })
+  await router.push(initial)
+  const wrapper = mount(
+    { template: '<RouterView />' },
+    {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale, messages: { en, de, fr } })],
+        stubs: {
+          VOvTable: table,
+          VOvDialog: true,
+          VContainer: container,
+          VTabs: tabs,
+          VTab: tabStub,
+          VWindow: container,
+          VWindowItem: container,
+          VCard: container,
+          VCardText: container,
+          VCardTitle: container,
+          VCardSubtitle: container,
+          VCardActions: container,
+          VAlert: container,
+          VTextarea: true,
+          VBtn: container,
+          VFileInput: true,
+          VFileUpload: true,
+          VTextField: true,
+          VSwitch: true,
+        },
       },
     },
-  })
+  )
   wrappers.push(wrapper)
-  await flushPromises()
-  wrapper.findComponent(tabs).vm.$emit('update:modelValue', tab)
   await flushPromises()
   return wrapper
 }
 
 describe('Knoba tables', () => {
+  it('restores tab links and preserves unrelated route state when navigating', async () => {
+    const wrapper = await setup('sources', 'en', '/knoba/sources?filter=recent#section')
+    const router = wrapper.vm.$router
+    expect(wrapper.getComponent(tabs).props('modelValue')).toBe('sources')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === en['knoba.settings'])!
+      .trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/knoba/models?filter=recent#section')
+    expect(wrapper.getComponent(tabs).props('modelValue')).toBe('models')
+
+    const restored = await setup('settings', 'en', router.currentRoute.value.fullPath)
+    expect(restored.getComponent(tabs).props('modelValue')).toBe('models')
+
+    const navigated = new Promise<void>((resolve) => {
+      const remove = router.afterEach(() => {
+        remove()
+        resolve()
+      })
+    })
+    router.back()
+    await navigated
+    await flushPromises()
+    expect(wrapper.getComponent(tabs).props('modelValue')).toBe('sources')
+  })
+
+  it('opens search from its route', async () => {
+    const wrapper = await setup('sources', 'en', '/knoba/search')
+    expect(wrapper.getComponent(tabs).props('modelValue')).toBe('search')
+  })
+
   it.each([
     ['en', 'Search'],
     ['de', 'Suche'],

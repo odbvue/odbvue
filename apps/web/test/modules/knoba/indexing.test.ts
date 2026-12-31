@@ -2,9 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onMounted, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
 import { VBtn, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
-import Knoba from '@/modules/knoba/pages/index.vue'
+import Knoba from '@/modules/knoba/pages/_parent.vue'
+import KnobaSearch from '@/modules/knoba/pages/index.vue'
+import KnobaSources from '@/modules/knoba/pages/sources.vue'
+import KnobaModels from '@/modules/knoba/pages/models.vue'
 import CollectionPicker from '@/modules/knoba/components/CollectionPicker.vue'
 import CollectionsSection from '@/modules/knoba/components/CollectionsSection.vue'
 import SourcesTab from '@/modules/knoba/components/SourcesTab.vue'
@@ -99,10 +103,9 @@ const table = defineComponent({
     '<div class="table"><span v-for="item in items" :key="item.fileName">{{ item.fileName }}</span></div>',
 })
 const tabs = defineComponent({
-  emits: ['update:modelValue'],
-  template: `<div><button @click="$emit('update:modelValue', 'search')">search-tab</button>
-    <button @click="$emit('update:modelValue', 'sources')">sources-tab</button>
-    <button @click="$emit('update:modelValue', 'settings')">settings-tab</button><slot /></div>`,
+  template: `<div><button @click="$router.push('/knoba')">search-tab</button>
+    <button @click="$router.push('/knoba/sources')">sources-tab</button>
+    <button @click="$router.push('/knoba/models')">settings-tab</button><slot /></div>`,
 })
 const dialog = defineComponent({
   props: ['modelValue', 'content', 'title'],
@@ -119,42 +122,61 @@ const textarea = defineComponent({
 const container = { template: '<div><slot /></div>' }
 const messages = { en, de, fr }
 const wrappers: ReturnType<typeof mount>[] = []
+const routes = [
+  {
+    path: '/knoba',
+    component: Knoba,
+    children: [
+      { path: '', name: '/knoba/', alias: '/knoba/search', component: KnobaSearch },
+      { path: 'sources', name: '/knoba/sources', component: KnobaSources },
+      { path: 'models', name: '/knoba/models', component: KnobaModels },
+    ],
+  },
+]
 
-async function setup(locale: keyof typeof messages = 'en') {
-  const wrapper = mount(Knoba, {
-    global: {
-      plugins: [createI18n({ legacy: false, locale, messages })],
-      stubs: {
-        VContainer: container,
-        VTabs: tabs,
-        VTab: container,
-        VWindow: container,
-        VWindowItem: container,
-        VCard: container,
-        VCardTitle: container,
-        VCardSubtitle: container,
-        VCardText: container,
-        VCardActions: container,
-        VAlert: { template: '<div role="status"><slot /></div>' },
-        VTextarea: textarea,
-        VTextField: {
-          props: ['modelValue', 'type'],
-          emits: ['update:modelValue'],
-          template:
-            '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+async function setup(locale: keyof typeof messages = 'en', initial = '/knoba') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes,
+  })
+  await router.push(initial)
+  const wrapper = mount(
+    { template: '<RouterView />' },
+    {
+      global: {
+        plugins: [router, createI18n({ legacy: false, locale, messages })],
+        stubs: {
+          VContainer: container,
+          VTabs: tabs,
+          VTab: container,
+          VWindow: container,
+          VWindowItem: container,
+          VCard: container,
+          VCardTitle: container,
+          VCardSubtitle: container,
+          VCardText: container,
+          VCardActions: container,
+          VAlert: { template: '<div role="status"><slot /></div>' },
+          VTextarea: textarea,
+          VTextField: {
+            props: ['modelValue', 'type'],
+            emits: ['update:modelValue'],
+            template:
+              '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+          },
+          VFileUpload: true,
+          VProgressCircular: true,
+          VBtn: {
+            props: ['disabled', 'loading'],
+            template: '<button :disabled="disabled"><slot /></button>',
+          },
+          VOvTable: table,
+          VOvDialog: dialog,
+          CollectionsSection: true,
         },
-        VFileUpload: true,
-        VProgressCircular: true,
-        VBtn: {
-          props: ['disabled', 'loading'],
-          template: '<button :disabled="disabled"><slot /></button>',
-        },
-        VOvTable: table,
-        VOvDialog: dialog,
-        CollectionsSection: true,
       },
     },
-  })
+  )
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
@@ -220,6 +242,17 @@ afterEach(() => {
 })
 
 describe('Knoba indexing feedback', () => {
+  it('does not expose administrator tabs through a direct route to search-only users', async () => {
+    roles.clear()
+    roles.add('knowledge-read-all')
+    for (const tab of ['sources', 'models']) {
+      const wrapper = await setup('en', `/knoba/${tab}`)
+      expect(wrapper.findComponent(SourcesTab).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'ModelsTab' }).exists()).toBe(false)
+      expect(wrapper.find('textarea').exists()).toBe(false)
+    }
+  })
+
   it('passes collection selector paging and search through unchanged', async () => {
     const wrapper = mount(CollectionPicker, {
       props: { label: 'Collection' },
@@ -465,30 +498,39 @@ describe('Knoba indexing feedback', () => {
         disconnect() {}
       },
     )
-    const wrapper = mount(Knoba, {
-      global: {
-        plugins: [
-          createI18n({ legacy: false, locale: 'en', messages }),
-          createVuetify({ components: { VBtn, VTab, VTabs, VWindow, VWindowItem } }),
-        ],
-        stubs: {
-          VContainer: container,
-          VCard: container,
-          VCardTitle: container,
-          VCardSubtitle: container,
-          VCardText: container,
-          VCardActions: container,
-          VAlert: container,
-          VTextarea: true,
-          VFileUpload: true,
-          VProgressCircular: true,
-          VOvTable: table,
-          VOvDialog: true,
-          ModelsTab: { template: '<div data-tab-content="models" />' },
-          CollectionsSection: true,
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes,
+    })
+    await router.push('/knoba')
+    const wrapper = mount(
+      { template: '<RouterView />' },
+      {
+        global: {
+          plugins: [
+            router,
+            createI18n({ legacy: false, locale: 'en', messages }),
+            createVuetify({ components: { VBtn, VTab, VTabs, VWindow, VWindowItem } }),
+          ],
+          stubs: {
+            VContainer: container,
+            VCard: container,
+            VCardTitle: container,
+            VCardSubtitle: container,
+            VCardText: container,
+            VCardActions: container,
+            VAlert: container,
+            VTextarea: true,
+            VFileUpload: true,
+            VProgressCircular: true,
+            VOvTable: table,
+            VOvDialog: true,
+            ModelsTab: { template: '<div data-tab-content="models" />' },
+            CollectionsSection: true,
+          },
         },
       },
-    })
+    )
     wrappers.push(wrapper)
     await flushPromises()
     expect(wrapper.findAll('[role="tab"]').map((item) => item.text())).toEqual(labels)

@@ -205,6 +205,20 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/knoba/models': RouteRecordInfo<
+      '/knoba/models',
+      '/knoba/models',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/knoba/sources': RouteRecordInfo<
+      '/knoba/sources',
+      '/knoba/sources',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/login': RouteRecordInfo<
       '/login',
       '/login',
@@ -671,9 +685,35 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/modules/knoba/pages/_parent.vue': {
+      routes:
+        | '/knoba/'
+        | '/knoba/models'
+        | '/knoba/sources'
+      views:
+        | 'default'
+      pathParamNames:
+        | never
+    }
     'src/modules/knoba/pages/index.vue': {
       routes:
         | '/knoba/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/knoba/pages/models.vue': {
+      routes:
+        | '/knoba/models'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/knoba/pages/sources.vue': {
+      routes:
+        | '/knoba/sources'
       views:
         | never
       pathParamNames:
