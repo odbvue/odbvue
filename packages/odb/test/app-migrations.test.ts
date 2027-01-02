@@ -1038,7 +1038,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('JOIN knb_chunk_vectors v ON v.chunk_id = c.id')
     expect(sql).toContain('c.model_name = l_model')
     expect(sql).toContain(
-      'pck_ai_models.embed(l_model, TO_CLOB(l_query_prefix || p_question), l_embedding)',
+      'pck_ai_models.embed(l_model, TO_CLOB(l_query_prefix || p_search), l_embedding)',
     )
     expect(sql).toContain('VECTOR_DISTANCE(v.embedding, TO_VECTOR(l_embedding), COSINE)')
     expect(sql).toContain("WHERE id = 'KNOBA_RETRIEVAL_LIMIT'")
@@ -1058,7 +1058,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain("object_type = 'MINING MODEL'")
     expect(sql).toContain('l_retrieval_limit != TRUNC(l_retrieval_limit)')
     expect(sql).toContain('FETCH FIRST l_retrieval_limit ROWS ONLY')
-    expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_question))')
+    expect(sql).not.toContain('REGEXP_LIKE(c.content, TRIM(p_search))')
     const endpoint = compileApplicationEndpoints(knobaPackage.application())
       .find((item) => item.effectivePattern === 'search')!
       .toNode()
@@ -1090,7 +1090,7 @@ describe('app-owned ORDS migrations', () => {
     const search = sql.slice(sql.lastIndexOf('PROCEDURE search'))
     expect(search).toContain("IF l_mode != 'KEYWORD' THEN")
     expect(search).toContain("IF l_mode != 'SEMANTIC' THEN")
-    expect(search).toContain("REGEXP_SUBSTR(p_question, '[[:alnum:]][[:alnum:]_-]*'")
+    expect(search).toContain("REGEXP_SUBSTR(p_search, '[[:alnum:]][[:alnum:]_-]*'")
     expect(search).toContain('KNOBA_TEXT_QUERY_TOO_LONG')
     expect(search).toContain('CONTAINS(c.content, l_text_query, 1) > 0')
     expect(search).toContain('FETCH FIRST l_vector_limit ROWS ONLY')
@@ -1135,9 +1135,12 @@ describe('app-owned ORDS migrations', () => {
     const search = sql.slice(sql.lastIndexOf('PROCEDURE search'))
     expect(search).toContain('l_audit_attributes JSON_OBJECT_T;')
     expect(search.match(/l_audit_attributes := JSON_OBJECT_T\(\);/g)).toHaveLength(2)
-    expect(search.match(/l_audit_attributes\.put\('search\.query', p_question\);/g)).toHaveLength(2)
+    expect(search.match(/l_audit_attributes\.put\('search\.query', p_search\);/g)).toHaveLength(2)
     expect(
       search.match(/l_audit_attributes\.put\('search\.result_count', l_result_count\);/g),
+    ).toHaveLength(2)
+    expect(
+      search.match(/l_audit_attributes\.put\('search\.document\.id', p_document_id\);/g),
     ).toHaveLength(2)
     expect(search).toContain("l_audit_attributes.put('event.outcome', 'success');")
     expect(search).toContain("l_audit_attributes.put('event.outcome', 'failure');")
@@ -1719,7 +1722,7 @@ describe('app-owned ORDS migrations', () => {
     expect(sql).toContain('pending_install.model_name = user_mining_models.model_name')
     expect(sql).toContain("pending_install.status != 'INSTALLED'")
     expect(sql).toContain('l_embedding_input := TO_CLOB(l_passage_prefix || pending.content)')
-    expect(sql).toContain('l_query_prefix || p_question')
+    expect(sql).toContain('l_query_prefix || p_search')
     const prefixes = sql.slice(
       sql.indexOf('PROCEDURE model_prefixes(', sql.indexOf('PACKAGE BODY')),
       sql.indexOf('END model_prefixes;'),

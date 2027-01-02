@@ -7487,7 +7487,7 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    question?: string;
+                    search?: string;
                     collectionId?: string;
                     documentId?: string;
                 };

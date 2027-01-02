@@ -84,10 +84,10 @@ export function readSearchSettings(body: ProcedureBody, rankingMethod: PlsqlRefe
   return { retrievalLimit, perDocument, mode, vectorLimit, textLimit, rrfK }
 }
 
-/** Turn the question into a bounded Oracle Text `{term} OR {term}` query. */
+/** Turn the search text into a bounded Oracle Text `{term} OR {term}` query. */
 export function buildTextQuery(
   body: ProcedureBody,
-  { question, mode }: { question: PlsqlReference; mode: PlsqlReference },
+  { searchText, mode }: { searchText: PlsqlReference; mode: PlsqlReference },
 ) {
   const { textQuery, textToken, textPosition, textEnabled } = body.variables({
     textQuery: odbType.string(4000),
@@ -96,14 +96,14 @@ export function buildTextQuery(
     textEnabled: odbType.integer(),
   })
   const nextToken = () =>
-    odbOracle.regexpSubstr(question, odbLiteral('[[:alnum:]][[:alnum:]_-]*'), {
+    odbOracle.regexpSubstr(searchText, odbLiteral('[[:alnum:]][[:alnum:]_-]*'), {
       position: 1,
       occurrence: textPosition,
     })
   body.set(textEnabled, 0)
   body.set(textQuery, 'knobatextplaceholder')
   body.ifThen(cond.ne(mode, 'SEMANTIC'), (text) => {
-    text.ifThen(cond.gt(odbOracle.lengthb(question), 3900), (invalid) =>
+    text.ifThen(cond.gt(odbOracle.lengthb(searchText), 3900), (invalid) =>
       invalid.invalid('KNOBA_TEXT_QUERY_TOO_LONG'),
     )
     text.set(textQuery, null)
@@ -140,7 +140,7 @@ export function buildTextQuery(
   return { textQuery, textEnabled }
 }
 
-/** Resolve the active model and embed the question, unless the mode is keyword-only. */
+/** Resolve the active model and embed the search text, unless the mode is keyword-only. */
 export function prepareQueryEmbedding(
   body: ProcedureBody,
   {
@@ -152,7 +152,7 @@ export function prepareQueryEmbedding(
     modelObject,
     requireInstalledModel,
   }: ReturnType<typeof registerModelHelpers>,
-  { question, mode }: { question: PlsqlReference; mode: PlsqlReference },
+  { searchText, mode }: { searchText: PlsqlReference; mode: PlsqlReference },
 ) {
   const {
     model,
@@ -249,14 +249,14 @@ export function prepareQueryEmbedding(
     semantic.call(modelPrefixes.invoke(model, passagePrefix, queryPrefix))
     semantic.call(modelInputLimit.invoke(model, maxInputBytes))
     semantic.ifThen(
-      cond.gt(odbOracle.lengthb(plsqlExpr.concat(queryPrefix, question)), maxInputBytes),
+      cond.gt(odbOracle.lengthb(plsqlExpr.concat(queryPrefix, searchText)), maxInputBytes),
       (invalid) => invalid.invalid('KNOBA_QUERY_TOO_LONG'),
     )
     semantic.call(modelTokenizer.invoke(model, vocabularyName, maxInputTokens))
     semantic.ifThen(cond.isNotNull(vocabularyName), (tokenized) => {
       tokenized.call(
         tokenBudget.invoke(
-          plsqlExpr.concat(queryPrefix, question),
+          plsqlExpr.concat(queryPrefix, searchText),
           vocabularyName,
           plsqlExpr.subtract(maxInputTokens, 32),
           tokensFit,
@@ -269,7 +269,7 @@ export function prepareQueryEmbedding(
     semantic.call(
       odbAIModels.embed(
         model,
-        odbOracle.toClob(plsqlExpr.concat(queryPrefix, question)),
+        odbOracle.toClob(plsqlExpr.concat(queryPrefix, searchText)),
         embedding,
       ),
     )

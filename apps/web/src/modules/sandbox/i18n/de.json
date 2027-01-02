@@ -1,7 +1,7 @@
 {
   "sandbox.knobaLaboratory": "Knoba KI-Labor",
   "sandbox.knobaDescription": "Fuehren Sie eine Live-Abrufpruefung gegen indizierte Dokumentstellen aus.",
-  "sandbox.knobaQuestion": "Frage",
+  "sandbox.knobaSearchText": "In Dokumenten suchen",
   "sandbox.knobaRunSearch": "Suche starten",
   "sandbox.knobaNoResults": "Keine indizierten Textstellen gefunden.",
   "sandbox.capability.ai-models.title": "KI-Modelle",

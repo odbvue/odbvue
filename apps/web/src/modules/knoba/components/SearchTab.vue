@@ -5,16 +5,16 @@
   <v-card variant="flat">
     <v-card-text>
       <v-textarea
-        v-model="question"
-        :label="t('knoba.question')"
+        v-model="searchText"
+        :label="t('knoba.searchInDocuments')"
         rows="3"
         auto-grow
         :disabled="searching"
       />
     </v-card-text>
     <v-card-actions>
-      <v-btn color="primary" :loading="searching" @click="search(question)">
-        {{ t('knoba.ask') }}
+      <v-btn color="primary" :loading="searching" @click="search(searchText)">
+        {{ t('knoba.search') }}
       </v-btn>
       <v-spacer />
     </v-card-actions>
@@ -66,7 +66,7 @@ const emit = defineEmits<{ refreshStatus: [] }>()
 const { t } = useI18n()
 const auth = useAuth()
 const ui = useUi()
-const question = ref('')
+const searchText = ref('')
 const collectionFilter = useCollectionFilter()
 const { previewDocument, downloadDocument, preview, showPreview } = useDocumentActions()
 const {
@@ -122,7 +122,7 @@ const tableOptions = computed<OvTableOptions>(() => ({
     { name: 'collectionName', label: 'knoba.collection' },
     {
       name: 'position',
-      label: 'knoba.relevance',
+      label: 'knoba.rank',
       format: [
         { rules: { type: 'equals', params: '1' }, text: '★★★★★' },
         { rules: { type: 'equals', params: '2' }, text: '★★★★☆' },

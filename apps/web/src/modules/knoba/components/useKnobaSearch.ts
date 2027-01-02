@@ -4,7 +4,7 @@ import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import type { OvTableFetchRequest } from '@/components/api'
 
-type SearchQuery = { question: string; collectionId?: string }
+type SearchQuery = { search: string; collectionId?: string }
 
 export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: () => void }) {
   const http = useHttp()
@@ -28,7 +28,7 @@ export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: 
     const terms =
       rankingMethod.value === 'SEMANTIC_RANK'
         ? []
-        : (resultsSearch.value?.question.match(/[\p{L}\p{N}][\p{L}\p{N}_-]*/gu) ?? [])
+        : (resultsSearch.value?.search.match(/[\p{L}\p{N}][\p{L}\p{N}_-]*/gu) ?? [])
     const pattern = terms.length
       ? new RegExp(
           `(${terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
@@ -50,13 +50,13 @@ export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: 
     options.onQueryChange()
   }
 
-  function search(question: string) {
-    const term = question.trim()
+  function search(text: string) {
+    const term = text.trim()
     if (!term) return
     queryChanged()
     emptyResults.value = false
     resultsSearch.value = undefined
-    activeSearch.value = { question: term, collectionId: activeSearch.value?.collectionId }
+    activeSearch.value = { search: term, collectionId: activeSearch.value?.collectionId }
     searchKey.value++
   }
 

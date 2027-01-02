@@ -361,7 +361,7 @@ describe('Knoba indexing feedback', () => {
     const wrapper = await setup()
     await wrapper.find('textarea').setValue('find the error')
     post.mockResolvedValueOnce(response({ items: [] }))
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     const options = searchTable(wrapper).props('options') as OvTableOptions
     const filter = options.filter?.fields.find((field) => field.name === 'collectionId')
     if (filter?.type !== 'autocomplete' || !('fetchItems' in filter) || !filter.fetchItems)
@@ -383,15 +383,15 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenCalledWith(
       '/knoba/search',
-      { question: 'find the error', collectionId: 'ops' },
+      { search: 'find the error', collectionId: 'ops' },
       expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
     )
-    await wrapper.find('textarea').setValue('another question')
+    await wrapper.find('textarea').setValue('another search')
     post.mockResolvedValueOnce(response({ items: [] }))
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { question: 'another question', collectionId: 'ops' },
+      { search: 'another search', collectionId: 'ops' },
       expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
     )
     post.mockResolvedValueOnce(response({ items: [] }))
@@ -404,7 +404,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { question: 'another question', collectionId: undefined },
+      { search: 'another search', collectionId: undefined },
       expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
     )
     await click(wrapper, 'sources-tab')
@@ -591,13 +591,13 @@ describe('Knoba indexing feedback', () => {
       await wrapper.find('textarea').setValue('question')
       post.mockResolvedValueOnce(response({ items: [] }))
       get.mockResolvedValueOnce(response({ ...ready, unindexedCount: 1 }))
-      await click(wrapper, messages[locale]['knoba.ask'])
+      await click(wrapper, messages[locale]['knoba.search'])
       expect(wrapper.text()).toContain(messages[locale]['knoba.unindexedNotice'])
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noIndexedDocuments'])
       expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
       expect(post).toHaveBeenCalledWith(
         '/knoba/search',
-        { question: 'question', collectionId: undefined },
+        { search: 'question', collectionId: undefined },
         expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
       )
       get.mockResolvedValueOnce(response(ready))
@@ -637,7 +637,7 @@ describe('Knoba indexing feedback', () => {
       }
       post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
       await wrapper.find('textarea').setValue('question')
-      await click(wrapper, messages[locale]['knoba.ask'])
+      await click(wrapper, messages[locale]['knoba.search'])
       get.mockResolvedValueOnce(response({ items: [{ text: 'Extracted source' }] }))
       searchTable(wrapper).vm.$emit('action', 'knoba.preview', [], document)
       await flushPromises()
@@ -652,7 +652,7 @@ describe('Knoba indexing feedback', () => {
     const wrapper = await setup()
     post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'KEYWORD_RANK' }))
     await wrapper.find('textarea').setValue('question')
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     const options = searchTable(wrapper).props('options') as OvTableOptions
     expect(JSON.stringify(options)).not.toContain('knoba.preview')
     expect(JSON.stringify(options)).not.toContain('knoba.downloadDocument')
@@ -679,7 +679,7 @@ describe('Knoba indexing feedback', () => {
     }
     post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
     await wrapper.find('textarea').setValue('matched')
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     const options = searchTable(wrapper).props('options') as OvTableOptions
     const relevance = options.columns.find((column) => column.name === 'position')!
     expect(
@@ -693,7 +693,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { question: 'matched', collectionId: undefined },
+      { search: 'matched', collectionId: undefined },
       { query: { cursor: 'opaque-input', limit: 5 }, signal },
     )
     expect(complete).toHaveBeenCalledExactlyOnceWith(page)
@@ -702,7 +702,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { question: 'matched', collectionId: undefined, documentId: 'document' },
+      { search: 'matched', collectionId: undefined, documentId: 'document' },
       { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
     expect(wrapper.get('mark').text()).toBe('Matched')
@@ -712,7 +712,7 @@ describe('Knoba indexing feedback', () => {
     const wrapper = await setup()
     post.mockResolvedValueOnce(response({ items: [] }))
     await wrapper.find('textarea').setValue('question')
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     const pending = Promise.withResolvers<HttpResponse<never>>()
     post.mockReturnValueOnce(pending.promise)
     searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], {
@@ -725,7 +725,7 @@ describe('Knoba indexing feedback', () => {
     const signal = post.mock.lastCall![2]!.signal!
     expect(signal.aborted).toBe(false)
     post.mockResolvedValueOnce(response({ items: [] }))
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     expect(signal.aborted).toBe(true)
     pending.resolve({ data: null, error: null, status: null, headers: null })
     await flushPromises()
@@ -751,7 +751,7 @@ describe('Knoba indexing feedback', () => {
     }
     post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'KEYWORD_RANK' }))
     await wrapper.find('textarea').setValue('result')
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
     searchTable(wrapper).vm.$emit('fetch', {
       limit: 5,
@@ -773,7 +773,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { question: 'result', collectionId: 'ops', documentId: 'document' },
+      { search: 'result', collectionId: 'ops', documentId: 'document' },
       { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
   })
@@ -782,7 +782,7 @@ describe('Knoba indexing feedback', () => {
     const wrapper = await setup()
     post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'SEMANTIC_RANK' }))
     await wrapper.find('textarea').setValue('question')
-    await click(wrapper, en['knoba.ask'])
+    await click(wrapper, en['knoba.search'])
     searchTable(wrapper).vm.$emit('action', 'knoba.downloadDocument', [], {
       documentId: 'document',
       fileName: 'source.pdf',
@@ -853,13 +853,13 @@ describe('Knoba indexing feedback', () => {
       }
       post.mockResolvedValueOnce(response({ items: [previous] }))
       await wrapper.find('textarea').setValue('first question')
-      await click(wrapper, messages[locale]['knoba.ask'])
+      await click(wrapper, messages[locale]['knoba.search'])
       expect(wrapper.text()).toContain(previous.fileName)
 
       const pending = Promise.withResolvers<HttpResponse<never>>()
       post.mockReturnValueOnce(pending.promise)
       await wrapper.find('textarea').setValue('second question')
-      await click(wrapper, messages[locale]['knoba.ask'])
+      await click(wrapper, messages[locale]['knoba.search'])
       expect(wrapper.text()).not.toContain(previous.fileName)
       expect(wrapper.text()).not.toContain(messages[locale]['knoba.noResults'])
       const error = Object.assign(new Error('Search failed'), {
@@ -884,7 +884,7 @@ describe('Knoba indexing feedback', () => {
       post.mockResolvedValueOnce(
         response({ items: [{ ...previous, id: 'current', fileName: 'current.txt' }] }),
       )
-      await click(wrapper, messages[locale]['knoba.ask'])
+      await click(wrapper, messages[locale]['knoba.search'])
       expect(wrapper.text()).toContain('current.txt')
       expect(wrapper.text()).not.toContain(previous.fileName)
       expect(notify).toHaveBeenCalledOnce()

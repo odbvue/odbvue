@@ -4,7 +4,7 @@
     <p class="text-medium-emphasis">{{ t('sandbox.knobaDescription') }}</p>
     <v-card class="mt-4">
       <v-card-text>
-        <v-textarea v-model="question" :label="t('sandbox.knobaQuestion')" rows="3" />
+        <v-textarea v-model="searchText" :label="t('sandbox.knobaSearchText')" rows="3" />
         <v-btn color="primary" :loading="running" @click="runSearch">
           {{ t('sandbox.knobaRunSearch') }}
         </v-btn>
@@ -44,7 +44,7 @@ type SearchRow = {
 const { t } = useI18n()
 const http = useHttp()
 const ui = useUi()
-const question = ref('Oracle vector search')
+const searchText = ref('Oracle vector search')
 const running = ref(false)
 const ran = ref(false)
 const results = ref<SearchRow[]>([])
@@ -54,7 +54,7 @@ async function runSearch() {
   ran.value = false
   await ui.action('sandbox.knoba.search', async () => {
     const response = await http.post<{ items: SearchRow[] }>('/knoba/search', {
-      question: question.value,
+      search: searchText.value,
       limit: 5,
     })
     results.value = response.error ? [] : (response.data?.items ?? [])

@@ -34,7 +34,7 @@ export function registerRetrieval(
     {
       in: {
         actorId: odbType.guid(),
-        question: odbType.string(4000),
+        search: odbType.string(4000),
         collectionId: odbType.guid(),
         documentId: odbType.guid(),
         after: odbType.json(),
@@ -43,20 +43,29 @@ export function registerRetrieval(
       out: { items: odbType.resultset(), rankingMethod: odbType.string(16) },
     },
     ({
-      params: { actorId, question, collectionId, documentId, after, limit, items, rankingMethod },
+      params: {
+        actorId,
+        search: searchText,
+        collectionId,
+        documentId,
+        after,
+        limit,
+        items,
+        rankingMethod,
+      },
       body,
     }) => {
       const { resultCount, auditAttributes } = body.variables({
         resultCount: odbType.integer(),
         auditAttributes: odbJson.object,
       })
-      body.ifThen(cond.isNull(odbOracle.trim(question)), (invalid) =>
+      body.ifThen(cond.isNull(odbOracle.trim(searchText)), (invalid) =>
         invalid.invalid('KNOBA_SEARCH_INVALID'),
       )
       const { retrievalLimit, perDocument, mode, vectorLimit, textLimit, rrfK } =
         readSearchSettings(body, rankingMethod)
-      const textSearch = buildTextQuery(body, { question, mode })
-      const queryEmbedding = prepareQueryEmbedding(body, helpers, { question, mode })
+      const textSearch = buildTextQuery(body, { searchText, mode })
+      const queryEmbedding = prepareQueryEmbedding(body, helpers, { searchText, mode })
 
       const access = { actorId, collectionId, mode }
       const selected = buildDocumentResults({
@@ -146,9 +155,10 @@ export function registerRetrieval(
           'user.id': actorId,
           'event.name': odbLiteral('knoba.search'),
           'event.outcome': odbLiteral(outcome),
-          'search.query': question,
+          'search.query': searchText,
           'search.mode': mode,
           'search.collection.id': collectionId,
+          'search.document.id': documentId,
           'search.result_count': resultCount,
           'search.ranking_method': rankingMethod,
         })) {
@@ -179,7 +189,7 @@ export function registerRetrieval(
     basePath: '/knoba',
     context: { userId: search.parameters.actorId },
     body: {
-      question: search.parameters.question,
+      search: search.parameters.search,
       collectionId: search.parameters.collectionId,
       documentId: search.parameters.documentId,
     },

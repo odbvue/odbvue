@@ -40,7 +40,7 @@ export function buildVectorCandidates({
       odbDbmsVector.toVector(embedding),
       metric,
     )
-  // Vectors are comparable only when they were produced the same way as the question's.
+  // Vectors are comparable only when they were produced the same way as the search text's.
   const compatible = [
     cond.eq(documents.embeddingDimensions, queryDimensions),
     cond.eq(documents.modelObjectId, currentModelObjectId),

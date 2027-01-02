@@ -147,6 +147,7 @@ const documentTableOptions = computed<OvTableOptions>(() => ({
     {
       name: 'actions',
       label: 'knoba.actions',
+      align: 'right',
       actions: [
         {
           name: 'knoba.documentCollections',
