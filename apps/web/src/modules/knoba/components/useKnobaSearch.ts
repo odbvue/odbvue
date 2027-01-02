@@ -83,6 +83,7 @@ export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: 
         if (error || !data) throw error ?? new Error('knoba.searchError')
         return data
       })
+      if (signal.aborted || current !== searchRequest) return
       if (result.ok && result.data) {
         resultsSearch.value = query
         rankingMethod.value = result.data.rankingMethod ?? ''

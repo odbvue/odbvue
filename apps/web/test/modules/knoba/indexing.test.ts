@@ -25,16 +25,19 @@ import {
 import type { components } from '@/api/openapi.generated'
 import type { HttpClient, HttpResponse } from '@/capabilities/http'
 
-const { get, post, put, remove, download, notify, success, roles } = vi.hoisted(() => ({
-  get: vi.fn<HttpClient['get']>(),
-  post: vi.fn<HttpClient['post']>(),
-  put: vi.fn<HttpClient['put']>(),
-  remove: vi.fn<HttpClient['delete']>(),
-  download: vi.fn<HttpClient['download']>(),
-  notify: vi.fn<(error: unknown) => void>(),
-  success: vi.fn<(message: string) => void>(),
-  roles: new Set<string>(),
-}))
+const { get, post, put, remove, download, notify, success, actionFinished, roles } = vi.hoisted(
+  () => ({
+    get: vi.fn<HttpClient['get']>(),
+    post: vi.fn<HttpClient['post']>(),
+    put: vi.fn<HttpClient['put']>(),
+    remove: vi.fn<HttpClient['delete']>(),
+    download: vi.fn<HttpClient['download']>(),
+    notify: vi.fn<(error: unknown) => void>(),
+    success: vi.fn<(message: string) => void>(),
+    actionFinished: vi.fn<() => void>(),
+    roles: new Set<string>(),
+  }),
+)
 vi.mock('@/capabilities/auth', () => ({
   useAuth: () => ({ authenticated: ref(true), hasRole: (role: string) => roles.has(role) }),
 }))
@@ -47,7 +50,9 @@ vi.mock('@/capabilities/ui', () => ({
     error: notify,
     action: async (_key: string, run: () => Promise<unknown>) => {
       try {
-        return { ok: true, data: await run() }
+        const data = await run()
+        actionFinished()
+        return { ok: true, data }
       } catch (error) {
         notify(error)
         return { ok: false }
@@ -238,6 +243,7 @@ beforeEach(() => {
   refetch.mockReset().mockResolvedValue(true)
   notify.mockReset()
   success.mockReset()
+  actionFinished.mockReset()
 })
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
@@ -809,6 +815,82 @@ describe('Knoba indexing feedback', () => {
       { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
     expect(wrapper.get('mark').text()).toBe('Matched')
+  })
+
+  it('ignores a superseded search even if its signal was not aborted', async () => {
+    const wrapper = await setup()
+    post.mockResolvedValueOnce(response({ items: [] }))
+    await wrapper.find('textarea').setValue('matched')
+    await click(wrapper, en['knoba.search'])
+
+    const pending = Promise.withResolvers<HttpResponse<unknown>>()
+    const oldComplete = vi.fn<OvTableFetchRequest['complete']>()
+    post.mockReturnValueOnce(pending.promise)
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      signal: new AbortController().signal,
+      complete: oldComplete,
+    })
+    wrapper.getComponent(CollectionPicker).vm.$emit('update:modelValue', {
+      id: 'ops',
+      collectionName: 'Operations',
+    })
+    const document = {
+      id: 'chunk',
+      documentId: 'document',
+      content: 'Matched passage',
+      chunkIndex: 0,
+      fileName: 'source.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 10,
+    }
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    const latestComplete = vi.fn<OvTableFetchRequest['complete']>()
+    searchTable(wrapper).vm.$emit('fetch', {
+      limit: 5,
+      signal: new AbortController().signal,
+      complete: latestComplete,
+    })
+    await flushPromises()
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], document)
+    await flushPromises()
+    expect(wrapper.get('mark').text()).toBe('Matched')
+
+    pending.resolve(response({ items: [], rankingMethod: 'SEMANTIC_RANK' }))
+    await flushPromises()
+
+    expect(latestComplete).toHaveBeenCalledOnce()
+    expect(oldComplete).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain(en['knoba.noResults'])
+    expect(wrapper.get('mark').text()).toBe('Matched')
+    post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
+    searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], document)
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      '/knoba/search',
+      { search: 'matched', collectionId: 'ops', documentId: 'document' },
+      { query: { limit: 100 }, signal: expect.any(AbortSignal) },
+    )
+    expect(wrapper.get('mark').text()).toBe('Matched')
+  })
+
+  it('ignores a search cancelled after the HTTP response but before the action returns', async () => {
+    const wrapper = await setup()
+    post.mockResolvedValueOnce(response({ items: [{ id: 'chunk' }] }))
+    await wrapper.find('textarea').setValue('question')
+    await click(wrapper, en['knoba.search'])
+
+    const controller = new AbortController()
+    const complete = vi.fn<OvTableFetchRequest['complete']>()
+    actionFinished.mockImplementationOnce(() => controller.abort())
+    post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'SEMANTIC_RANK' }))
+    searchTable(wrapper).vm.$emit('fetch', { limit: 5, signal: controller.signal, complete })
+    await flushPromises()
+
+    expect(controller.signal.aborted).toBe(true)
+    expect(complete).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain(en['knoba.noResults'])
   })
 
   it('aborts an obsolete passage request without reporting its failure', async () => {
