@@ -1108,11 +1108,23 @@ describe('app-owned ORDS migrations', () => {
     expect(search).toContain("'search.ranking_method'")
     expect(search).toContain("'success'")
     expect(search).toContain("'failure'")
+    // Ranking runs once: the page is stored, counted, then returned from temporary storage.
+    expect(search.match(/FULL OUTER JOIN/g)).toHaveLength(1)
+    expect(search).toMatch(
+      /DELETE FROM knb_search_results;\s+INSERT INTO knb_search_results \(id, document_id, [^)]*position\) SELECT [\s\S]*FETCH FIRST NVL\(p_limit, 25\) \+ 1 ROWS ONLY;\s+l_result_count := SQL%ROWCOUNT;/,
+    )
+    expect(search).toMatch(/OPEN p_items FOR SELECT [^;]* FROM knb_search_results WHERE/)
+    expect(search.indexOf('l_result_count := SQL%ROWCOUNT')).toBeLessThan(
+      search.indexOf('OPEN p_items FOR'),
+    )
     expect(
       search.match(/collection_permissions\.permission = 'knoba\.collection\.read\.'/g)?.length,
     ).toBeGreaterThanOrEqual(2)
     const statements = migration.compile().up().join('\n')
     expect(statements).toContain('CREATE INDEX ODBVUE.KNB_CHUNKS_TEXT_IDX')
+    expect(statements).toMatch(
+      /CREATE GLOBAL TEMPORARY TABLE ODBVUE\.knb_search_results \([\s\S]*?\) ON COMMIT DELETE ROWS/i,
+    )
     expect(statements).toContain('KNOBA_TEXT_SYNC_JOB')
     expect(sql).toContain("CTXSYS.CTX_DDL.SYNC_INDEX(idx_name => 'ODBVUE.KNB_CHUNKS_TEXT_IDX')")
   })

@@ -115,6 +115,11 @@ export const odbOracle = {
     return call('RAW', 'HEXTORAW', [value])
   },
 
+  /** `SQL%ROWCOUNT`: rows affected by the most recent SQL statement in PL/SQL. */
+  rowCount(): PlsqlExpression<'PLS_INTEGER'> {
+    return new PlsqlExpression('PLS_INTEGER', 'SQL%ROWCOUNT')
+  },
+
   /** `SYS_GUID()` -> RAW */
   sysGuid(): PlsqlExpression<'RAW'> {
     return new PlsqlExpression('RAW', 'SYS_GUID()')

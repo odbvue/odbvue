@@ -23,6 +23,7 @@ import {
   knbDocuments,
   knbDocumentCollections,
   knbChunks,
+  knbSearchResults,
   knbJobs,
   knbVectorStorage,
   modelGrants,
@@ -71,6 +72,7 @@ export const migration = defineMigration('00000000000004_knoba', {
   .install(knbModelInstalls)
   .install(knbCatalogSetup)
   .install(knbVectorStorage)
+  .install(knbSearchResults)
   .install(knobaPackage)
   .install(
     odbAuth.role.seed({

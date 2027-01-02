@@ -115,6 +115,24 @@ export const knbChunks = odbTable('knb_chunks', (table) => ({
     (columns) => [columns.id],
   )
 
+/** One search result page, so ranking runs once for both the audit count and the response. */
+export const knbSearchResults = odbTable('knb_search_results', (table) => ({
+  id: table.guid().primaryKey(),
+  documentId: table.guid().notNull(),
+  collectionId: table.guid().notNull(),
+  collectionName: table.string(200).notNull(),
+  chunkIndex: table.number().notNull(),
+  sourceOffset: table.number().notNull(),
+  sourceLength: table.number().notNull(),
+  content: table.clob().notNull(),
+  fileName: table.string(255).notNull(),
+  mimeType: table.string(200).notNull(),
+  fileSize: table.number().notNull(),
+  distance: table.number(),
+  score: table.number().notNull(),
+  position: table.number().notNull(),
+})).globalTemporary('delete')
+
 export const knbJobs = odbTable('knb_index_jobs', (table) => ({
   id: table.guid().primaryKey(),
   parentId: table.guid(),
