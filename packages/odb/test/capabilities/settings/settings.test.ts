@@ -5,6 +5,121 @@ import {
   settingsStore,
 } from '../../../src/capabilities/settings/settings.js'
 import * as settings from '../../../src/capabilities/settings/index.js'
+import { cond, odbLiteral } from '../../../src/schema/attribute.js'
+import { odbBlock, odbType, type ProcedureBody } from '../../../src/schema/package.js'
+import { odbQuery } from '../../../src/query/index.js'
+import { odbDbmsLob, odbOracle } from '../../../src/oracle/index.js'
+
+describe('Typed settings readers', () => {
+  const fail = (body: ProcedureBody) =>
+    body.raiseApplicationError(-20001, odbLiteral('Invalid setting'))
+
+  it.each([{ min: 1, max: 100 }, { min: 0 }, { max: 86400 }, {}])(
+    'preserves integer lookup, bounds and caller errors for %j',
+    (bounds) => {
+      const actual = odbBlock((body) => {
+        const { value } = body.variables({ value: odbType.number() })
+        odbSettings.readInteger(body, { id: "APP'LIMIT", into: value, ...bounds, onInvalid: fail })
+      })
+      const previous = odbBlock((body) => {
+        const { value } = body.variables({ value: odbType.number() })
+        body.query(
+          odbQuery()
+            .selectFrom(settingsStore)
+            .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
+            .into(value)
+            .where(cond.eq(settingsStore.id, "APP'LIMIT")),
+        )
+        body.ifThen(
+          cond.or([
+            cond.isNull(value),
+            ...(bounds.min === undefined ? [] : [cond.lt(value, bounds.min)]),
+            ...(bounds.max === undefined ? [] : [cond.gt(value, bounds.max)]),
+            cond.ne(value, odbOracle.trunc(value)),
+          ]),
+          fail,
+        )
+      })
+      expect(actual).toBe(previous)
+      expect(actual).toContain("WHERE id = 'APP''LIMIT'")
+      expect(actual).not.toContain('EXCEPTION')
+    },
+  )
+
+  it('preserves dynamic IDs, CLOBs, string transformation and deferred numeric validation', () => {
+    const build = (shared: boolean) =>
+      odbBlock((body) => {
+        const { id, stored, text, number } = body.variables({
+          id: odbType.string(128),
+          stored: odbType.clob(),
+          text: odbType.string(16),
+          number: odbType.number(),
+        })
+        if (shared) {
+          odbSettings.readStoredValue(body, { id, into: stored })
+          odbSettings.readString(body, {
+            id,
+            into: text,
+            length: 16,
+            transform: (value) => odbOracle.upper(odbOracle.trim(value)),
+          })
+          odbSettings.readNumber(body, { id, into: number })
+        } else {
+          for (const [value, target] of [
+            [settingsStore.value, stored],
+            [odbOracle.upper(odbOracle.trim(odbDbmsLob.substr(settingsStore.value, 16, 1))), text],
+            [odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)), number],
+          ] as const) {
+            body.query(
+              odbQuery()
+                .selectFrom(settingsStore)
+                .select(value)
+                .into(target)
+                .where(cond.eq(settingsStore.id, id)),
+            )
+          }
+        }
+      })
+    const actual = build(true)
+    expect(actual).toBe(build(false))
+    expect(actual).toContain('WHERE id = l_id')
+    expect(actual).not.toContain('IF ')
+    expect(actual).not.toContain('EXCEPTION')
+  })
+
+  it('preserves untransformed bounded strings', () => {
+    const sql = odbBlock((body) => {
+      const { value } = body.variables({ value: odbType.string(128) })
+      odbSettings.readString(body, { id: 'ACTIVE_MODEL', into: value, length: 128 })
+    })
+    expect(sql).toContain(
+      "SELECT DBMS_LOB.SUBSTR(value, 128, 1) INTO l_value FROM odb_settings_store WHERE id = 'ACTIVE_MODEL'",
+    )
+  })
+
+  it.each([{ min: NaN }, { max: Infinity }, { min: 100, max: 1 }])(
+    'rejects invalid bounds before adding statements: %j',
+    (bounds) => {
+      odbBlock((body) => {
+        const { value } = body.variables({ value: odbType.number() })
+        expect(() =>
+          odbSettings.readInteger(body, { id: 'LIMIT', into: value, ...bounds, onInvalid: fail }),
+        ).toThrow('bounds must be finite and ordered')
+        expect(body.toNode().statements).toEqual([])
+      })
+    },
+  )
+
+  it.each([0, -1, 1.5, 32768, NaN, Infinity])('rejects invalid string length %s', (length) => {
+    odbBlock((body) => {
+      const { value } = body.variables({ value: odbType.string(128) })
+      expect(() => odbSettings.readString(body, { id: 'MODEL', into: value, length })).toThrow(
+        'length must be an integer from 1 to 32767',
+      )
+      expect(body.toNode().statements).toEqual([])
+    })
+  })
+})
 
 describe('Settings', () => {
   const sql = odbSettings.toSQLUp({ schema: 'APP' })

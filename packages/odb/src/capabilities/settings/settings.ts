@@ -2,7 +2,16 @@
 // both defined in TypeScript. The package owns the CRUD logic and raises transport-independent
 // ODB errors; ORDS exposure, HTTP status mapping and authorization belong to the application package.
 
-import type { PlsqlRenderable } from '../../schema/attribute.js'
+import {
+  cond,
+  type PlsqlReference,
+  type PlsqlRenderable,
+  type PlsqlType,
+  type PlsqlValue,
+} from '../../schema/attribute.js'
+import type { ProcedureBody } from '../../schema/package.js'
+import { odbQuery } from '../../query/index.js'
+import { odbDbmsLob, odbOracle } from '../../oracle/index.js'
 import { plsqlBlock, qualify } from '../../schema/ddl.js'
 import { PACKAGE_NAME } from './constants.js'
 import { odbSettingsPackage } from './package.js'
@@ -12,6 +21,32 @@ import { settingsTypes, type SettingMeta } from './types.js'
 export { odbSettingsPackage } from './package.js'
 export { settingsStore } from './tables.js'
 export type { SettingMeta } from './types.js'
+
+export interface SettingReadOptions<T extends PlsqlType> {
+  /** Strings are literal IDs; typed values can supply a dynamic ID. */
+  id: string | PlsqlValue<'VARCHAR2'>
+  into: PlsqlReference<T>
+}
+
+export interface IntegerSettingReadOptions extends SettingReadOptions<'NUMBER'> {
+  min?: number
+  max?: number
+  onInvalid: (body: ProcedureBody) => void
+}
+
+function readStoredSetting<T extends PlsqlType>(
+  body: ProcedureBody,
+  options: SettingReadOptions<T>,
+  value: PlsqlRenderable,
+): ProcedureBody {
+  return body.query(
+    odbQuery()
+      .selectFrom(settingsStore)
+      .select(value)
+      .into(options.into)
+      .where(cond.eq(settingsStore.id, options.id)),
+  )
+}
 
 function lit(text: string): string {
   return `'${text.replace(/'/g, "''")}'`
@@ -38,6 +73,57 @@ export const odbSettings = {
   /** `odb_settings.read(<id>, <value>, <meta>)` with OUT `value` and `meta`. */
   read(id: PlsqlRenderable, value: PlsqlRenderable, meta: PlsqlRenderable) {
     return odbSettingsPackage.read(id, value, meta)
+  },
+
+  /** Reads the stored CLOB without decryption; preserves native SELECT INTO errors. */
+  readStoredValue(body: ProcedureBody, options: SettingReadOptions<'CLOB'>): ProcedureBody {
+    return readStoredSetting(body, options, settingsStore.value)
+  },
+
+  /** Reads a bounded stored string, optionally transforming it before assignment. */
+  readString(
+    body: ProcedureBody,
+    options: SettingReadOptions<'VARCHAR2'> & {
+      length: number
+      transform?: (value: PlsqlValue<'VARCHAR2'>) => PlsqlValue<'VARCHAR2'>
+    },
+  ): ProcedureBody {
+    if (!Number.isInteger(options.length) || options.length < 1 || options.length > 32767) {
+      throw new Error('odbSettings.readString(): length must be an integer from 1 to 32767.')
+    }
+    const value = odbDbmsLob.substr(settingsStore.value, options.length, 1)
+    return readStoredSetting(body, options, options.transform ? options.transform(value) : value)
+  },
+
+  /** Converts the first 2000 stored characters with Oracle TO_NUMBER; errors propagate. */
+  readNumber(body: ProcedureBody, options: SettingReadOptions<'NUMBER'>): ProcedureBody {
+    return readStoredSetting(
+      body,
+      options,
+      odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)),
+    )
+  },
+
+  /** Rejects null, fractional and out-of-range values using the caller's error behavior. */
+  readInteger(body: ProcedureBody, options: IntegerSettingReadOptions): ProcedureBody {
+    const { into, min, max, onInvalid } = options
+    if (
+      (min !== undefined && !Number.isFinite(min)) ||
+      (max !== undefined && !Number.isFinite(max)) ||
+      (min !== undefined && max !== undefined && min > max)
+    ) {
+      throw new Error('odbSettings.readInteger(): bounds must be finite and ordered.')
+    }
+    odbSettings.readNumber(body, options)
+    return body.ifThen(
+      cond.or([
+        cond.isNull(into),
+        ...(min === undefined ? [] : [cond.lt(into, min)]),
+        ...(max === undefined ? [] : [cond.gt(into, max)]),
+        cond.ne(into, odbOracle.trunc(into)),
+      ]),
+      onInvalid,
+    )
   },
 
   /** Reads for presentation without decrypting secrets or loading the master key. */

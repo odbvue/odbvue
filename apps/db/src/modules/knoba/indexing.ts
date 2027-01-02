@@ -12,6 +12,7 @@ import {
   odbOracle,
   odbOracleText,
   odbQuery,
+  odbSettings,
   odbStorage,
   odbType,
   plsqlExpr,
@@ -522,23 +523,14 @@ export function registerIndexWorkers(
       deadline: odbType.timestamp(),
       foundWork: odbType.boolean(),
     })
-    body.query(
-      odbQuery()
-        .selectFrom(settingsStore)
-        .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-        .into(budgetSeconds)
-        .where(cond.eq(settingsStore.id, 'KNOBA_INDEX_BUDGET_SECONDS')),
-    )
-    body.ifThen(
-      cond.or([
-        cond.isNull(budgetSeconds),
-        cond.lt(budgetSeconds, 1),
-        cond.gt(budgetSeconds, 86400),
-        cond.ne(budgetSeconds, odbOracle.trunc(budgetSeconds)),
-      ]),
-      (invalid) =>
+    odbSettings.readInteger(body, {
+      id: 'KNOBA_INDEX_BUDGET_SECONDS',
+      into: budgetSeconds,
+      min: 1,
+      max: 86400,
+      onInvalid: (invalid) =>
         invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba indexing time budget')),
-    )
+    })
     body.set(
       deadline,
       plsqlExpr.add(odbOracle.utcNow(), plsqlExpr.interval(budgetSeconds, 'SECOND')),
@@ -748,28 +740,14 @@ export function registerIndexWorkers(
                         ['KNOBA_MAX_CHUNKS_PER_DOCUMENT', maxChunks],
                         ['KNOBA_EMBEDDING_BATCH_SIZE', batchSize],
                       ] as const) {
-                        prepare.query(
-                          odbQuery()
-                            .selectFrom(settingsStore)
-                            .select(
-                              odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)),
-                            )
-                            .into(target)
-                            .where(cond.eq(settingsStore.id, id)),
-                        )
+                        odbSettings.readNumber(prepare, { id, into: target })
                       }
                       for (const [id, target] of [
                         ['KNOBA_CHUNK_BY', chunkBy],
                         ['KNOBA_CHUNK_SPLIT', chunkSplit],
                         ['KNOBA_CHUNK_NORMALIZE', chunkNormalize],
                       ] as const) {
-                        prepare.query(
-                          odbQuery()
-                            .selectFrom(settingsStore)
-                            .select(odbDbmsLob.substr(settingsStore.value, 32, 1))
-                            .into(target)
-                            .where(cond.eq(settingsStore.id, id)),
-                        )
+                        odbSettings.readString(prepare, { id, into: target, length: 32 })
                       }
                       prepare.ifThen(cond.eq(chunkBy, 'auto'), (automatic) =>
                         automatic.ifThen(

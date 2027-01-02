@@ -493,13 +493,7 @@ export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
         )
         lookup.when('NO_DATA_FOUND', (missing) => missing.set(passage, null).set(query, null))
       })
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(settingsStore.value)
-          .into(configured)
-          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_PREFIXES')),
-      )
+      odbSettings.readStoredValue(body, { id: 'KNOBA_MODEL_PREFIXES', into: configured })
       body.set(values, odbJson.parse(configured))
       body.call(odbJson.onError(values, odbLiteral(1)))
       body.ifThen(cond.eq(odbJson.has(values, modelName), true), (override) => {
@@ -583,13 +577,7 @@ export function registerModelHelpers(pkg: Pick<Package, 'proc'>): {
         maxInputTokens: odbType.number(),
         sourceKind: odbType.string(16),
       })
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(settingsStore.value)
-          .into(configured)
-          .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_MAX_INPUT_BYTES')),
-      )
+      odbSettings.readStoredValue(body, { id: 'KNOBA_MODEL_MAX_INPUT_BYTES', into: configured })
       body.set(values, odbJson.parse(configured))
       body.call(odbJson.onError(values, odbLiteral(1)))
       body.set(maxBytes, null)
@@ -729,13 +717,7 @@ export function registerModelServices(
       out: { items: odbType.resultset(), activeModel: odbType.string(128) },
     },
     ({ params: { after, limit, items, activeModel }, body }) => {
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
-          .into(activeModel)
-          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
-      )
+      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: activeModel, length: 128 })
       const models = aiModelCatalog.as('m')
       const installs = knbModelInstalls.as('i')
       const jobs = knbJobs.as('j')

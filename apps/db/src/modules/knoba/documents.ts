@@ -7,6 +7,7 @@ import {
   odbLiteral,
   odbOracle,
   odbQuery,
+  odbSettings,
   resultField,
   odbStorage,
   odbType,
@@ -65,13 +66,7 @@ export function registerDocuments(
         ]),
         (admin) => admin.set(adminFlag, 1),
       )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
-          .into(model)
-          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
-      )
+      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
       body.block((lookup) => {
         lookup.query(
           odbQuery()
@@ -194,13 +189,7 @@ export function registerDocuments(
         passagePrefix: odbType.string(64),
         queryPrefix: odbType.string(64),
       })
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbDbmsLob.substr(settingsStore.value, 128, 1))
-          .into(model)
-          .where(cond.eq(settingsStore.id, 'KNOBA_ACTIVE_MODEL')),
-      )
+      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
       body.block((lookup) => {
         lookup.query(
           odbQuery()
@@ -342,22 +331,13 @@ export function registerDocuments(
         ]),
         (invalid) => invalid.invalid('KNOBA_FILE_SIZE_MISMATCH'),
       )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-          .into(maxFileSizeMb)
-          .where(cond.eq(settingsStore.id, 'KNOBA_MAX_FILE_SIZE_MB')),
-      )
-      body.ifThen(
-        cond.or([
-          cond.isNull(maxFileSizeMb),
-          cond.lt(maxFileSizeMb, 1),
-          cond.ne(maxFileSizeMb, odbOracle.trunc(maxFileSizeMb)),
-        ]),
-        (invalid) =>
+      odbSettings.readInteger(body, {
+        id: 'KNOBA_MAX_FILE_SIZE_MB',
+        into: maxFileSizeMb,
+        min: 1,
+        onInvalid: (invalid) =>
           invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba file size limit')),
-      )
+      })
       body.ifThen(cond.gt(fileSize, plsqlExpr.multiply(maxFileSizeMb, 1024 * 1024)), (invalid) =>
         invalid.invalid('KNOBA_FILE_TOO_LARGE'),
       )

@@ -16,7 +16,6 @@ import {
   odbTable,
   odbType,
   plsqlExpr,
-  settingsStore,
   type Package,
   type ProcedureBody,
 } from '@odbvue/odb'
@@ -126,47 +125,28 @@ export function registerRetrieval(
       body.ifThen(cond.isNull(odbOracle.trim(question)), (invalid) =>
         invalid.invalid('KNOBA_SEARCH_INVALID'),
       )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-          .into(retrievalLimit)
-          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_LIMIT')),
-      )
-      body.ifThen(
-        cond.or([
-          cond.isNull(retrievalLimit),
-          cond.lt(retrievalLimit, 1),
-          cond.gt(retrievalLimit, 100),
-          cond.ne(retrievalLimit, odbOracle.trunc(retrievalLimit)),
-        ]),
-        (invalid) =>
+      odbSettings.readInteger(body, {
+        id: 'KNOBA_RETRIEVAL_LIMIT',
+        into: retrievalLimit,
+        min: 1,
+        max: 100,
+        onInvalid: (invalid) =>
           invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba retrieval limit')),
-      )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-          .into(perDocument)
-          .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT')),
-      )
-      body.ifThen(
-        cond.or([
-          cond.isNull(perDocument),
-          cond.lt(perDocument, 1),
-          cond.gt(perDocument, 100),
-          cond.ne(perDocument, odbOracle.trunc(perDocument)),
-        ]),
-        (invalid) =>
+      })
+      odbSettings.readInteger(body, {
+        id: 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT',
+        into: perDocument,
+        min: 1,
+        max: 100,
+        onInvalid: (invalid) =>
           invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba per-document limit')),
-      )
-      body.query(
-        odbQuery()
-          .selectFrom(settingsStore)
-          .select(odbOracle.upper(odbOracle.trim(odbDbmsLob.substr(settingsStore.value, 16, 1))))
-          .into(mode)
-          .where(cond.eq(settingsStore.id, 'KNOBA_SEARCH_MODE')),
-      )
+      })
+      odbSettings.readString(body, {
+        id: 'KNOBA_SEARCH_MODE',
+        into: mode,
+        length: 16,
+        transform: (value) => odbOracle.upper(odbOracle.trim(value)),
+      })
       body.ifThen(
         cond.or([
           cond.isNull(mode),
@@ -193,22 +173,14 @@ export function registerRetrieval(
         ['KNOBA_TEXT_CANDIDATE_LIMIT', textLimit, 1000],
         ['KNOBA_RRF_K', rrfK, 10000],
       ] as const) {
-        body.query(
-          odbQuery()
-            .selectFrom(settingsStore)
-            .select(odbOracle.toNumber(odbDbmsLob.substr(settingsStore.value, 2000, 1)))
-            .into(value)
-            .where(cond.eq(settingsStore.id, setting)),
-        )
-        body.ifThen(
-          cond.or([
-            cond.isNull(value),
-            cond.lt(value, 1),
-            cond.gt(value, maximum),
-            cond.ne(value, odbOracle.trunc(value)),
-          ]),
-          (invalid) => invalid.raiseApplicationError(-20001, odbLiteral(`Invalid ${setting}`)),
-        )
+        odbSettings.readInteger(body, {
+          id: setting,
+          into: value,
+          min: 1,
+          max: maximum,
+          onInvalid: (invalid) =>
+            invalid.raiseApplicationError(-20001, odbLiteral(`Invalid ${setting}`)),
+        })
       }
       body.set(textEnabled, 0)
       body.set(textQuery, 'knobatextplaceholder')
@@ -274,13 +246,10 @@ export function registerRetrieval(
           )
           lookup.when('NO_DATA_FOUND', (custom) => custom.set(distanceMetric, 'COSINE'))
         })
-        semantic.query(
-          odbQuery()
-            .selectFrom(settingsStore)
-            .select(settingsStore.value)
-            .into(metricsJson)
-            .where(cond.eq(settingsStore.id, 'KNOBA_MODEL_DISTANCE_METRICS')),
-        )
+        odbSettings.readStoredValue(semantic, {
+          id: 'KNOBA_MODEL_DISTANCE_METRICS',
+          into: metricsJson,
+        })
         semantic.set(metrics, odbJson.parse(metricsJson))
         semantic.call(odbJson.onError(metrics, odbLiteral(1)))
         semantic.ifThen(cond.eq(odbJson.has(metrics, model), true), (configured) =>
@@ -297,13 +266,10 @@ export function registerRetrieval(
               odbLiteral('Invalid Knoba model distance metric'),
             ),
         )
-        semantic.query(
-          odbQuery()
-            .selectFrom(settingsStore)
-            .select(settingsStore.value)
-            .into(thresholdJson)
-            .where(cond.eq(settingsStore.id, 'KNOBA_RETRIEVAL_MAX_DISTANCE')),
-        )
+        odbSettings.readStoredValue(semantic, {
+          id: 'KNOBA_RETRIEVAL_MAX_DISTANCE',
+          into: thresholdJson,
+        })
         semantic.set(thresholds, odbJson.parse(thresholdJson))
         semantic.call(odbJson.onError(thresholds, odbLiteral(1)))
         semantic.set(maxDistance, null)
