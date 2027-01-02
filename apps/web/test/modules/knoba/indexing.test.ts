@@ -750,7 +750,9 @@ describe('Knoba indexing feedback', () => {
       get.mockResolvedValueOnce(response({ items: [{ text: 'Extracted source' }] }))
       searchTable(wrapper).vm.$emit('action', 'knoba.preview', [], document)
       await flushPromises()
-      expect(get).toHaveBeenCalledWith('/knoba/documents/document/text')
+      expect(get).toHaveBeenCalledWith('/knoba/documents/document/text', {
+        signal: expect.any(AbortSignal),
+      })
       expect(wrapper.find('.dialog').text()).toContain('Extracted source')
     },
   )

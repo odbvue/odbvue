@@ -32,7 +32,7 @@ function clear() {
 
 watch(
   [open, () => props.document],
-  async ([visible, document]) => {
+  async ([visible, document], _previous, onCleanup) => {
     const current = ++request
     clear()
     if (!visible || !document) {
@@ -41,22 +41,31 @@ watch(
     }
 
     loading.value = true
+    const controller = new AbortController()
+    const { signal } = controller
+    onCleanup(() => controller.abort())
     const result = await ui.action('knoba.preview', async () => {
       const url = `/knoba/documents/${encodeURIComponent(document.id)}`
       const mimeType = document.mimeType.toLowerCase().split(';', 1)[0]?.trim()
       const textType = ['text/plain', 'text/markdown', 'text/csv'].includes(mimeType ?? '')
       if (textType || (mimeType === 'application/pdf' && navigator.pdfViewerEnabled)) {
-        const { data, error } = await http.get<Blob>(`${url}/download`, { responseType: 'blob' })
+        const { data, error } = await http.get<Blob>(`${url}/download`, {
+          responseType: 'blob',
+          signal,
+        })
+        if (signal.aborted) return
         if (error || !data) throw error ?? new Error('knoba.previewFailed')
         return { blob: new Blob([data], { type: textType ? 'text/plain' : mimeType }) }
       }
       const { data, error } = await http.get<components['schemas']['KnobaPreviewDocumentResponse']>(
         `${url}/text`,
+        { signal },
       )
+      if (signal.aborted) return
       if (error || !data) throw error ?? new Error('knoba.previewFailed')
       return { text: data.items[0]?.text || t('knoba.noExtractedText') }
     })
-    if (current !== request) return
+    if (signal.aborted || current !== request) return
     loading.value = false
     if (!result.ok || !result.data) {
       open.value = false

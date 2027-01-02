@@ -9,7 +9,7 @@ const { get, error } = vi.hoisted(() => ({
   get: vi.fn<
     (
       url: string,
-      options?: { responseType: string },
+      options?: { responseType?: string; signal?: AbortSignal },
     ) => Promise<{
       data: unknown
       error: Error | null
@@ -64,7 +64,10 @@ describe('Knoba document preview', () => {
     get.mockResolvedValue({ data: new Blob(['hello']), error: null })
     const wrapper = setup('text/plain')
     await flushPromises()
-    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/download', { responseType: 'blob' })
+    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/download', {
+      responseType: 'blob',
+      signal: expect.any(AbortSignal),
+    })
     expect(create.mock.calls[0]?.[0]).toMatchObject({ type: 'text/plain' })
     expect(wrapper.get('iframe').attributes('src')).toBe('blob:preview')
     expect(wrapper.get('iframe').attributes()).toHaveProperty('sandbox')
@@ -102,7 +105,9 @@ describe('Knoba document preview', () => {
     get.mockResolvedValue({ data: { items: [{ text: 'Extracted' }] }, error: null })
     const wrapper = setup('application/msword')
     await flushPromises()
-    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/text')
+    expect(get).toHaveBeenCalledWith('/knoba/documents/doc%2F1/text', {
+      signal: expect.any(AbortSignal),
+    })
     expect(wrapper.text()).toContain('Extracted')
     expect(wrapper.find('iframe').exists()).toBe(false)
   })
@@ -121,6 +126,54 @@ describe('Knoba document preview', () => {
     await flushPromises()
     expect(create).not.toHaveBeenCalled()
     expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
+  it.each(['text/plain', 'application/msword'])(
+    'aborts a pending %s preview on close without reporting an error',
+    async (mimeType) => {
+      const pending = Promise.withResolvers<{ data: null; error: Error }>()
+      get.mockReturnValue(pending.promise)
+      const wrapper = setup(mimeType)
+      const signal = get.mock.calls[0]![1]!.signal!
+      expect(signal.aborted).toBe(false)
+
+      await wrapper.setProps({ modelValue: false })
+      expect(signal.aborted).toBe(true)
+      pending.resolve({ data: null, error: new Error('Aborted') })
+      await flushPromises()
+      expect(error).not.toHaveBeenCalled()
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    },
+  )
+
+  it('aborts the previous preview when the document changes', async () => {
+    const pending = Promise.withResolvers<{ data: null; error: Error }>()
+    get.mockReturnValueOnce(pending.promise)
+    get.mockResolvedValueOnce({ data: { items: [{ text: 'New document' }] }, error: null })
+    const wrapper = setup('application/msword')
+    const signal = get.mock.calls[0]![1]!.signal!
+
+    await wrapper.setProps({ document: { id: 'new', mimeType: 'application/msword' } })
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ data: null, error: new Error('Aborted') })
+    await flushPromises()
+    expect(wrapper.text()).toContain('New document')
+    expect(error).not.toHaveBeenCalled()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('aborts a pending preview on unmount', async () => {
+    const pending = Promise.withResolvers<{ data: null; error: Error }>()
+    get.mockReturnValue(pending.promise)
+    const wrapper = setup('application/msword')
+    const signal = get.mock.calls[0]![1]!.signal!
+
+    wrapper.unmount()
+    wrappers.pop()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ data: null, error: new Error('Aborted') })
+    await flushPromises()
+    expect(error).not.toHaveBeenCalled()
   })
 
   it('reports preview failures and closes the dialog', async () => {
