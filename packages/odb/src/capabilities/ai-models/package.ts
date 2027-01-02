@@ -68,7 +68,7 @@ export const odbAIModels = odbPackage('pck_ai_models', (pkg) => {
       in: { after: odbType.json(), limit: odbType.integer() },
       out: { items: odbType.resultset() },
     },
-    ({ params: { after: _after, limit, items }, body }) => {
+    ({ params: { after, limit, items }, body }) => {
       body.openFor(
         items,
         odbQuery()
@@ -85,7 +85,7 @@ export const odbAIModels = odbPackage('pck_ai_models', (pkg) => {
           ])
           .orderBy(aiModels.modelLabel, 'asc')
           .orderBy(aiModels.id, 'asc')
-          .limit(limit),
+          .paginate({ cursor: after, limit }),
       )
     },
   )

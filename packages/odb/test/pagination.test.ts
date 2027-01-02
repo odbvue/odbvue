@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { odbAIModels } from '../src/capabilities/ai-models/index.js'
 import { generateApplicationOpenApi } from '../src/application.js'
 import { CURSOR_PAGE_DEFAULTS as sharedDefaults } from '../src/constants.js'
 import { DEFAULT_LIMIT as settingsDefaultLimit } from '../src/capabilities/settings/constants.js'
@@ -59,6 +60,14 @@ function fixture(defaults: OdbPackageOptions = {}, overrides: CursorPageOptions 
 }
 
 describe('query-owned cursor pagination', () => {
+  it('applies the cursor when listing registered AI models', () => {
+    const sql = odbAIModels.toSQLUp()
+    const start = sql.indexOf('PROCEDURE list_registered', sql.indexOf('PACKAGE BODY'))
+    const list = sql.slice(start, sql.indexOf('END list_registered;', start))
+    expect(list).toContain("id > JSON_VALUE(p_after, '$[1]'")
+    expect(list).toContain('ORDER BY name ASC, id ASC FETCH FIRST NVL(p_limit, 25) + 1 ROWS ONLY')
+  })
+
   it('re-exports one immutable shared default without capability-owned pagination dependencies', () => {
     expect(CURSOR_PAGE_DEFAULTS).toBe(sharedDefaults)
     expect(Object.isFrozen(sharedDefaults)).toBe(true)
