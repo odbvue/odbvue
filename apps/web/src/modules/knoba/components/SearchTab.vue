@@ -13,7 +13,7 @@
       />
     </v-card-text>
     <v-card-actions>
-      <v-btn color="primary" :loading="searching" @click="search">
+      <v-btn color="primary" :loading="searching" @click="search(question)">
         {{ t('knoba.ask') }}
       </v-btn>
       <v-spacer />
@@ -34,10 +34,10 @@
     <template #content>
       <v-progress-circular v-if="loadingPassages" indeterminate />
       <template v-else>
-        <div v-for="passage in passages" :key="passage.id" class="mb-3">
+        <div v-for="passage in highlightedPassages" :key="passage.id" class="mb-3">
           <strong>{{ t('knoba.chunk', { index: passage.chunkIndex + 1 }) }}</strong>
           <p>
-            <template v-for="(part, index) in highlight(passage.content)" :key="index">
+            <template v-for="(part, index) in passage.parts" :key="index">
               <mark v-if="part.match">{{ part.text }}</mark
               ><template v-else>{{ part.text }}</template>
             </template>
@@ -50,37 +50,40 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/capabilities/auth'
-import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
-import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
+import type { OvTableOptions } from '@/components/api'
 import DocumentPreview from './DocumentPreview.vue'
 import { useCollectionFilter } from './useCollectionFilter'
 import { documentReference, useDocumentActions } from './useDocumentActions'
+import { useKnobaSearch } from './useKnobaSearch'
 
 const props = defineProps<{ status?: components['schemas']['KnobaReadStatusResponse'] }>()
 const emit = defineEmits<{ refreshStatus: [] }>()
 const { t } = useI18n()
 const auth = useAuth()
-const http = useHttp()
 const ui = useUi()
 const question = ref('')
 const collectionFilter = useCollectionFilter()
-const searching = ref(false)
-let searchRequest = 0
-const emptyResults = ref(false)
-const activeSearch = ref<{ question: string; collectionId?: string }>()
-const resultsSearch = ref<{ question: string; collectionId?: string }>()
-const searchKey = ref(0)
-const rankingMethod = ref('')
-const passages = ref<components['schemas']['KnobaSearchItemsItem'][]>([])
-const showPassages = ref(false)
-const loadingPassages = ref(false)
 const { previewDocument, downloadDocument, preview, showPreview } = useDocumentActions()
-let passageRequest = 0
+const {
+  activeSearch,
+  searchKey,
+  searching,
+  emptyResults,
+  search,
+  fetchResults,
+  showPassages,
+  loadingPassages,
+  highlightedPassages,
+  loadPassages,
+} = useKnobaSearch({
+  onQueryChange: () => (showPreview.value = false),
+  onSettled: () => emit('refreshStatus'),
+})
 const canPreview = computed(
   () => auth.authenticated.value && (auth.hasRole('knowledge-admin') || auth.hasRole('admin')),
 )
@@ -153,57 +156,6 @@ const tableOptions = computed<OvTableOptions>(() => ({
   ],
 }))
 
-function search() {
-  const term = question.value.trim()
-  if (!term) return
-  passageRequest++
-  emptyResults.value = false
-  showPassages.value = false
-  showPreview.value = false
-  resultsSearch.value = undefined
-  activeSearch.value = { question: term, collectionId: activeSearch.value?.collectionId }
-  searchKey.value++
-}
-
-async function fetchResults({ cursor, limit, filter, signal, complete }: OvTableFetchRequest) {
-  const previous = activeSearch.value
-  if (!previous) return complete()
-  const query = { ...previous, collectionId: filter?.collectionId?.[0] || undefined }
-  if (query.collectionId !== previous.collectionId) {
-    passageRequest++
-    showPassages.value = false
-    showPreview.value = false
-  }
-  activeSearch.value = query
-  const current = ++searchRequest
-  searching.value = true
-  try {
-    const result = await ui.action('knoba.search', async () => {
-      const { data, error } = await http.post<components['schemas']['KnobaSearchResponse']>(
-        '/knoba/search',
-        query,
-        { query: { cursor, limit }, signal },
-      )
-      if (signal.aborted) return
-      if (error || !data) throw error ?? new Error('knoba.searchError')
-      return data
-    })
-    if (result.ok && result.data) {
-      resultsSearch.value = query
-      rankingMethod.value = result.data.rankingMethod ?? ''
-      if (!cursor) emptyResults.value = result.data.items.length === 0
-      complete(result.data)
-    } else {
-      complete()
-    }
-  } finally {
-    if (current === searchRequest) {
-      searching.value = false
-      if (!signal.aborted) emit('refreshStatus')
-    }
-  }
-}
-
 function resultAction(action: string, _rows: unknown, row?: unknown) {
   const document = documentReference(row, 'documentId')
   if (!document || document.mimeType === undefined) {
@@ -218,54 +170,4 @@ function resultAction(action: string, _rows: unknown, row?: unknown) {
     void downloadDocument(document)
   }
 }
-
-async function loadPassages(documentId: string) {
-  const query = resultsSearch.value
-  if (!query) return
-  const current = ++passageRequest
-  passages.value = []
-  loadingPassages.value = true
-  showPassages.value = true
-  const result = await ui.action('knoba.matchingPassages', async () => {
-    const { data, error } = await http.post<components['schemas']['KnobaSearchResponse']>(
-      '/knoba/search',
-      { ...query, documentId },
-      { query: { limit: 100 } },
-    )
-    if (error || !data) throw error ?? new Error('knoba.searchError')
-    return data
-  })
-  if (current !== passageRequest) return
-  loadingPassages.value = false
-  if (result.ok && result.data) {
-    rankingMethod.value = result.data.rankingMethod ?? ''
-    passages.value = result.data.items
-  } else {
-    showPassages.value = false
-  }
-}
-
-function highlight(content: string): { text: string; match: boolean }[] {
-  if (rankingMethod.value === 'SEMANTIC_RANK') return [{ text: content, match: false }]
-  const terms = resultsSearch.value?.question.match(/[\p{L}\p{N}][\p{L}\p{N}_-]*/gu) ?? []
-  if (!terms.length) return [{ text: content, match: false }]
-  const pattern = new RegExp(
-    `(${terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
-    'giu',
-  )
-  const lowered = new Set(terms.map((term) => term.toLocaleLowerCase()))
-  return content
-    .split(pattern)
-    .map((text) => ({ text, match: lowered.has(text.toLocaleLowerCase()) }))
-}
-
-onBeforeUnmount(() => {
-  passageRequest++
-})
-watch(showPassages, (open) => {
-  if (!open) {
-    passageRequest++
-    loadingPassages.value = false
-  }
-})
 </script>

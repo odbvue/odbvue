@@ -703,9 +703,33 @@ describe('Knoba indexing feedback', () => {
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
       { question: 'matched', collectionId: undefined, documentId: 'document' },
-      { query: { limit: 100 } },
+      { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
     expect(wrapper.get('mark').text()).toBe('Matched')
+  })
+
+  it('aborts an obsolete passage request without reporting its failure', async () => {
+    const wrapper = await setup()
+    post.mockResolvedValueOnce(response({ items: [] }))
+    await wrapper.find('textarea').setValue('question')
+    await click(wrapper, en['knoba.ask'])
+    const pending = Promise.withResolvers<HttpResponse<never>>()
+    post.mockReturnValueOnce(pending.promise)
+    searchTable(wrapper).vm.$emit('action', 'knoba.matchingPassages', [], {
+      documentId: 'document',
+      fileName: 'source.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 10,
+    })
+    await flushPromises()
+    const signal = post.mock.lastCall![2]!.signal!
+    expect(signal.aborted).toBe(false)
+    post.mockResolvedValueOnce(response({ items: [] }))
+    await click(wrapper, en['knoba.ask'])
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ data: null, error: null, status: null, headers: null })
+    await flushPromises()
+    expect(notify).not.toHaveBeenCalled()
   })
 
   it('uses the displayed result collection for passages after a filter request fails', async () => {
@@ -750,7 +774,7 @@ describe('Knoba indexing feedback', () => {
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
       { question: 'result', collectionId: 'ops', documentId: 'document' },
-      { query: { limit: 100 } },
+      { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
   })
 
