@@ -146,7 +146,7 @@ Use these TypeScript helpers inside a procedure body to reuse direct settings
 queries without changing their error behavior:
 
 ```ts
-odbSettings.readInteger(body, {
+odbSettings.readStoredInteger(body, {
   id: 'KNOBA_RETRIEVAL_LIMIT',
   into: retrievalLimit,
   min: 1,
@@ -158,15 +158,15 @@ odbSettings.readInteger(body, {
 
 Declare `retrievalLimit` with `odbType.number()`, not `odbType.integer()`, so
 fractional values are rejected before integer assignment can round them.
-`readInteger` rejects null and fractional values; optional `min` and `max` are
+`readStoredInteger` rejects null and fractional values; optional `min` and `max` are
 inclusive. The required `onInvalid` callback preserves the caller's error code,
 message and handling. Missing rows still raise native `NO_DATA_FOUND`, and
 `TO_NUMBER` conversion errors propagate before validation.
 
-- `readNumber(body, { id, into })` converts the first 2000 stored characters
+- `readStoredNumber(body, { id, into })` converts the first 2000 stored characters
   with Oracle `TO_NUMBER`. Use it when validation is deferred or depends on
   several settings, such as chunk size and overlap.
-- `readString(body, { id, into, length })` reads a bounded `DBMS_LOB.SUBSTR`
+- `readStoredString(body, { id, into, length })` reads a bounded `DBMS_LOB.SUBSTR`
   (1–32767 characters). An optional typed `transform` callback, for example
   `(value) => odbOracle.upper(odbOracle.trim(value))`, runs in the query before
   assignment.

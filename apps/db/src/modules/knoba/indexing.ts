@@ -701,14 +701,14 @@ export function registerIndexWorkers(
               ['KNOBA_MAX_CHUNKS_PER_DOCUMENT', maxChunks],
               ['KNOBA_EMBEDDING_BATCH_SIZE', batchSize],
             ] as const) {
-              odbSettings.readNumber(prepare, { id, into: target })
+              odbSettings.readStoredNumber(prepare, { id, into: target })
             }
             for (const [id, target] of [
               ['KNOBA_CHUNK_BY', chunkBy],
               ['KNOBA_CHUNK_SPLIT', chunkSplit],
               ['KNOBA_CHUNK_NORMALIZE', chunkNormalize],
             ] as const) {
-              odbSettings.readString(prepare, { id, into: target, length: 32 })
+              odbSettings.readStoredString(prepare, { id, into: target, length: 32 })
             }
             prepare.ifThen(cond.eq(chunkBy, 'auto'), (automatic) =>
               automatic.ifThen(
@@ -1405,7 +1405,7 @@ export function registerIndexWorkers(
       }
     }
 
-    odbSettings.readInteger(body, {
+    odbSettings.readStoredInteger(body, {
       id: 'KNOBA_INDEX_BUDGET_SECONDS',
       into: budgetSeconds,
       min: 1,

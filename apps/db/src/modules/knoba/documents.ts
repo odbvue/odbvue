@@ -66,7 +66,7 @@ export function registerDocuments(
         ]),
         (admin) => admin.set(adminFlag, 1),
       )
-      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
+      odbSettings.readStoredString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
       body.block((lookup) => {
         lookup.query(
           odbQuery()
@@ -189,7 +189,7 @@ export function registerDocuments(
         passagePrefix: odbType.string(64),
         queryPrefix: odbType.string(64),
       })
-      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
+      odbSettings.readStoredString(body, { id: 'KNOBA_ACTIVE_MODEL', into: model, length: 128 })
       body.block((lookup) => {
         lookup.query(
           odbQuery()
@@ -331,7 +331,7 @@ export function registerDocuments(
         ]),
         (invalid) => invalid.invalid('KNOBA_FILE_SIZE_MISMATCH'),
       )
-      odbSettings.readInteger(body, {
+      odbSettings.readStoredInteger(body, {
         id: 'KNOBA_MAX_FILE_SIZE_MB',
         into: maxFileSizeMb,
         min: 1,

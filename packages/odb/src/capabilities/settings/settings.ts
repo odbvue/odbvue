@@ -80,8 +80,8 @@ export const odbSettings = {
     return readStoredSetting(body, options, settingsStore.value)
   },
 
-  /** Reads a bounded stored string, optionally transforming it before assignment. */
-  readString(
+  /** Reads a bounded stored string without decryption, optionally transforming it before assignment. */
+  readStoredString(
     body: ProcedureBody,
     options: SettingReadOptions<'VARCHAR2'> & {
       length: number
@@ -89,14 +89,14 @@ export const odbSettings = {
     },
   ): ProcedureBody {
     if (!Number.isInteger(options.length) || options.length < 1 || options.length > 32767) {
-      throw new Error('odbSettings.readString(): length must be an integer from 1 to 32767.')
+      throw new Error('odbSettings.readStoredString(): length must be an integer from 1 to 32767.')
     }
     const value = odbDbmsLob.substr(settingsStore.value, options.length, 1)
     return readStoredSetting(body, options, options.transform ? options.transform(value) : value)
   },
 
-  /** Converts the first 2000 stored characters with Oracle TO_NUMBER; errors propagate. */
-  readNumber(body: ProcedureBody, options: SettingReadOptions<'NUMBER'>): ProcedureBody {
+  /** Converts the first 2000 stored characters without decryption using Oracle TO_NUMBER. */
+  readStoredNumber(body: ProcedureBody, options: SettingReadOptions<'NUMBER'>): ProcedureBody {
     return readStoredSetting(
       body,
       options,
@@ -104,17 +104,17 @@ export const odbSettings = {
     )
   },
 
-  /** Rejects null, fractional and out-of-range values using the caller's error behavior. */
-  readInteger(body: ProcedureBody, options: IntegerSettingReadOptions): ProcedureBody {
+  /** Reads without decryption and rejects null, fractional and out-of-range values. */
+  readStoredInteger(body: ProcedureBody, options: IntegerSettingReadOptions): ProcedureBody {
     const { into, min, max, onInvalid } = options
     if (
       (min !== undefined && !Number.isFinite(min)) ||
       (max !== undefined && !Number.isFinite(max)) ||
       (min !== undefined && max !== undefined && min > max)
     ) {
-      throw new Error('odbSettings.readInteger(): bounds must be finite and ordered.')
+      throw new Error('odbSettings.readStoredInteger(): bounds must be finite and ordered.')
     }
-    odbSettings.readNumber(body, options)
+    odbSettings.readStoredNumber(body, options)
     return body.ifThen(
       cond.or([
         cond.isNull(into),

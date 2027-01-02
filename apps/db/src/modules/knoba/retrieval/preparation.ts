@@ -24,7 +24,7 @@ export function readSearchSettings(body: ProcedureBody, rankingMethod: PlsqlRefe
     textLimit: odbType.number(),
     rrfK: odbType.number(),
   })
-  odbSettings.readInteger(body, {
+  odbSettings.readStoredInteger(body, {
     id: 'KNOBA_RETRIEVAL_LIMIT',
     into: retrievalLimit,
     min: 1,
@@ -32,7 +32,7 @@ export function readSearchSettings(body: ProcedureBody, rankingMethod: PlsqlRefe
     onInvalid: (invalid) =>
       invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba retrieval limit')),
   })
-  odbSettings.readInteger(body, {
+  odbSettings.readStoredInteger(body, {
     id: 'KNOBA_RETRIEVAL_MAX_PER_DOCUMENT',
     into: perDocument,
     min: 1,
@@ -40,7 +40,7 @@ export function readSearchSettings(body: ProcedureBody, rankingMethod: PlsqlRefe
     onInvalid: (invalid) =>
       invalid.raiseApplicationError(-20001, odbLiteral('Invalid Knoba per-document limit')),
   })
-  odbSettings.readString(body, {
+  odbSettings.readStoredString(body, {
     id: 'KNOBA_SEARCH_MODE',
     into: mode,
     length: 16,
@@ -72,7 +72,7 @@ export function readSearchSettings(body: ProcedureBody, rankingMethod: PlsqlRefe
     ['KNOBA_TEXT_CANDIDATE_LIMIT', textLimit, 1000],
     ['KNOBA_RRF_K', rrfK, 10000],
   ] as const) {
-    odbSettings.readInteger(body, {
+    odbSettings.readStoredInteger(body, {
       id: setting,
       into: value,
       min: 1,

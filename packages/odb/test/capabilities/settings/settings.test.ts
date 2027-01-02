@@ -19,7 +19,12 @@ describe('Typed settings readers', () => {
     (bounds) => {
       const actual = odbBlock((body) => {
         const { value } = body.variables({ value: odbType.number() })
-        odbSettings.readInteger(body, { id: "APP'LIMIT", into: value, ...bounds, onInvalid: fail })
+        odbSettings.readStoredInteger(body, {
+          id: "APP'LIMIT",
+          into: value,
+          ...bounds,
+          onInvalid: fail,
+        })
       })
       const previous = odbBlock((body) => {
         const { value } = body.variables({ value: odbType.number() })
@@ -57,13 +62,13 @@ describe('Typed settings readers', () => {
         })
         if (shared) {
           odbSettings.readStoredValue(body, { id, into: stored })
-          odbSettings.readString(body, {
+          odbSettings.readStoredString(body, {
             id,
             into: text,
             length: 16,
             transform: (value) => odbOracle.upper(odbOracle.trim(value)),
           })
-          odbSettings.readNumber(body, { id, into: number })
+          odbSettings.readStoredNumber(body, { id, into: number })
         } else {
           for (const [value, target] of [
             [settingsStore.value, stored],
@@ -90,7 +95,7 @@ describe('Typed settings readers', () => {
   it('preserves untransformed bounded strings', () => {
     const sql = odbBlock((body) => {
       const { value } = body.variables({ value: odbType.string(128) })
-      odbSettings.readString(body, { id: 'ACTIVE_MODEL', into: value, length: 128 })
+      odbSettings.readStoredString(body, { id: 'ACTIVE_MODEL', into: value, length: 128 })
     })
     expect(sql).toContain(
       "SELECT DBMS_LOB.SUBSTR(value, 128, 1) INTO l_value FROM odb_settings_store WHERE id = 'ACTIVE_MODEL'",
@@ -103,7 +108,12 @@ describe('Typed settings readers', () => {
       odbBlock((body) => {
         const { value } = body.variables({ value: odbType.number() })
         expect(() =>
-          odbSettings.readInteger(body, { id: 'LIMIT', into: value, ...bounds, onInvalid: fail }),
+          odbSettings.readStoredInteger(body, {
+            id: 'LIMIT',
+            into: value,
+            ...bounds,
+            onInvalid: fail,
+          }),
         ).toThrow('bounds must be finite and ordered')
         expect(body.toNode().statements).toEqual([])
       })
@@ -113,9 +123,9 @@ describe('Typed settings readers', () => {
   it.each([0, -1, 1.5, 32768, NaN, Infinity])('rejects invalid string length %s', (length) => {
     odbBlock((body) => {
       const { value } = body.variables({ value: odbType.string(128) })
-      expect(() => odbSettings.readString(body, { id: 'MODEL', into: value, length })).toThrow(
-        'length must be an integer from 1 to 32767',
-      )
+      expect(() =>
+        odbSettings.readStoredString(body, { id: 'MODEL', into: value, length }),
+      ).toThrow('length must be an integer from 1 to 32767')
       expect(body.toNode().statements).toEqual([])
     })
   })

@@ -49,7 +49,11 @@ export function registerModelCatalog(pkg: Pick<Package, 'proc'>): {
       out: { items: odbType.resultset(), activeModel: odbType.string(128) },
     },
     ({ params: { after, limit, items, activeModel }, body }) => {
-      odbSettings.readString(body, { id: 'KNOBA_ACTIVE_MODEL', into: activeModel, length: 128 })
+      odbSettings.readStoredString(body, {
+        id: 'KNOBA_ACTIVE_MODEL',
+        into: activeModel,
+        length: 128,
+      })
       const models = aiModelCatalog.as('m')
       const installs = knbModelInstalls.as('i')
       const jobs = knbJobs.as('j')
