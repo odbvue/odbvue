@@ -771,6 +771,38 @@ describe('Knoba indexing feedback', () => {
     })
   })
 
+  it('validates document actions and keeps Sources busy during a download', async () => {
+    const wrapper = await setup()
+    await click(wrapper, 'sources-tab')
+    const documents = wrapper.getComponent(SourcesTab).getComponent(table)
+    documents.vm.$emit('action', 'knoba.preview', [], { id: 'doc', fileName: 'a', fileSize: 1 })
+    await flushPromises()
+    expect(notify).toHaveBeenCalledWith('knoba.previewFailed')
+    documents.vm.$emit('action', 'knoba.downloadDocument', [], {
+      id: 1,
+      fileName: 'a',
+      fileSize: 1,
+    })
+    await flushPromises()
+    expect(notify).toHaveBeenCalledWith('knoba.documentsError')
+    expect(download).not.toHaveBeenCalled()
+
+    const pending = Promise.withResolvers<void>()
+    download.mockReturnValueOnce(pending.promise)
+    const document = { id: 'doc/1', fileName: 'a', fileSize: 1 }
+    documents.vm.$emit('action', 'knoba.downloadDocument', [], document)
+    documents.vm.$emit('action', 'knoba.downloadDocument', [], document)
+    expect(download).toHaveBeenCalledOnce()
+    expect(download).toHaveBeenCalledWith('/knoba/documents/doc%2F1/download', 'a', {
+      expectedSize: 1,
+    })
+    pending.resolve()
+    await flushPromises()
+    documents.vm.$emit('action', 'knoba.downloadDocument', [], document)
+    await flushPromises()
+    expect(download).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['en', 'response'],
     ['de', 'missing-data'],

@@ -60,6 +60,11 @@ const components = [
   },
   { title: 'sandbox.component.pad', icon: '$mdiDraw', to: '/sandbox/capabilities/components/pad' },
   {
+    title: 'sandbox.component.preview',
+    icon: '$mdiEye',
+    to: '/sandbox/capabilities/components/preview',
+  },
+  {
     title: 'sandbox.component.share',
     icon: '$mdiShareVariant',
     to: '/sandbox/capabilities/components/share',

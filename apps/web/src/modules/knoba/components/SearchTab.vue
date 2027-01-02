@@ -59,6 +59,7 @@ import type { components } from '@/api/openapi.generated'
 import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 import DocumentPreview from './DocumentPreview.vue'
 import { useCollectionFilter } from './useCollectionFilter'
+import { documentReference, useDocumentActions } from './useDocumentActions'
 
 const props = defineProps<{ status?: components['schemas']['KnobaReadStatusResponse'] }>()
 const emit = defineEmits<{ refreshStatus: [] }>()
@@ -78,8 +79,7 @@ const rankingMethod = ref('')
 const passages = ref<components['schemas']['KnobaSearchItemsItem'][]>([])
 const showPassages = ref(false)
 const loadingPassages = ref(false)
-const showPreview = ref(false)
-const preview = ref<{ id: string; mimeType: string }>()
+const { previewDocument, downloadDocument, preview, showPreview } = useDocumentActions()
 let passageRequest = 0
 const canPreview = computed(
   () => auth.authenticated.value && (auth.hasRole('knowledge-admin') || auth.hasRole('admin')),
@@ -205,35 +205,17 @@ async function fetchResults({ cursor, limit, filter, signal, complete }: OvTable
 }
 
 function resultAction(action: string, _rows: unknown, row?: unknown) {
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    !('documentId' in row) ||
-    typeof row.documentId !== 'string' ||
-    !('fileName' in row) ||
-    typeof row.fileName !== 'string' ||
-    !('mimeType' in row) ||
-    typeof row.mimeType !== 'string' ||
-    !('fileSize' in row) ||
-    typeof row.fileSize !== 'number'
-  ) {
+  const document = documentReference(row, 'documentId')
+  if (!document || document.mimeType === undefined) {
     ui.error('knoba.searchError')
     return
   }
   if (action === 'knoba.matchingPassages') {
-    void loadPassages(row.documentId)
+    void loadPassages(document.id)
   } else if (canPreview.value && action === 'knoba.preview') {
-    preview.value = { id: row.documentId, mimeType: row.mimeType }
-    showPreview.value = true
+    previewDocument(document)
   } else if (canPreview.value && action === 'knoba.downloadDocument') {
-    const id = row.documentId
-    const fileName = row.fileName
-    const fileSize = row.fileSize
-    void ui.action('knoba.downloadDocument', () =>
-      http.download(`/knoba/documents/${encodeURIComponent(id)}/download`, fileName, {
-        expectedSize: fileSize,
-      }),
-    )
+    void downloadDocument(document)
   }
 }
 

@@ -76,6 +76,7 @@ import CollectionPicker from './CollectionPicker.vue'
 import CollectionsSection from './CollectionsSection.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import { useCollectionFilter } from './useCollectionFilter'
+import { documentReference, useDocumentActions, type DocumentReference } from './useDocumentActions'
 
 defineProps<{ active: boolean }>()
 const { t } = useI18n()
@@ -94,10 +95,9 @@ const documentsTable = useTemplateRef('documentsTable')
 const membershipsTable = useTemplateRef('membershipsTable')
 const showDocumentError = ref(false)
 const documentError = ref('')
-const showPreview = ref(false)
-const preview = ref<{ id: string; mimeType: string }>()
+const { previewDocument, downloadDocument, preview, showPreview } = useDocumentActions()
 const confirmDelete = ref(false)
-const selectedDocument = ref<{ id: string; fileName: string; fileSize: number }>()
+const selectedDocument = ref<DocumentReference>()
 const working = ref(false)
 const documentTableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
@@ -249,20 +249,11 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
     showDocumentError.value = true
     return
   }
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    !('id' in row) ||
-    typeof row.id !== 'string' ||
-    !('fileName' in row) ||
-    typeof row.fileName !== 'string' ||
-    !('fileSize' in row) ||
-    typeof row.fileSize !== 'number'
-  ) {
+  const document = documentReference(row, 'id')
+  if (!document) {
     ui.error('knoba.documentsError')
     return
   }
-  const document = { id: row.id, fileName: row.fileName, fileSize: row.fileSize }
   if (action === 'knoba.deleteDocument') {
     selectedDocument.value = document
     confirmDelete.value = true
@@ -270,14 +261,9 @@ function documentAction(action: string, _rows: unknown, row?: unknown) {
     selectedDocument.value = document
     showMemberships.value = true
   } else if (action === 'knoba.downloadDocument') {
-    void downloadDocument(document)
+    void downloadSelectedDocument(document)
   } else if (action === 'knoba.preview') {
-    if (!('mimeType' in row) || typeof row.mimeType !== 'string') {
-      ui.error('knoba.previewFailed')
-      return
-    }
-    preview.value = { id: document.id, mimeType: row.mimeType }
-    showPreview.value = true
+    previewDocument(document)
   } else if (action === 'knoba.retryDocument') {
     void retryDocument(document.id)
   }
@@ -348,18 +334,10 @@ async function membershipAction(action: string, _rows: unknown, row?: unknown) {
   }
 }
 
-async function downloadDocument(document: { id: string; fileName: string; fileSize: number }) {
+async function downloadSelectedDocument(document: DocumentReference) {
   working.value = true
   try {
-    await ui.action('knoba.downloadDocument', () =>
-      http.download(
-        `/knoba/documents/${encodeURIComponent(document.id)}/download`,
-        document.fileName,
-        {
-          expectedSize: document.fileSize,
-        },
-      ),
-    )
+    await downloadDocument(document)
   } finally {
     working.value = false
   }

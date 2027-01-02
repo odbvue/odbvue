@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import DocumentPreview from '@/modules/knoba/components/DocumentPreview.vue'
+import VOvPreview from '@/components/content/VOvPreview.vue'
 import en from '@/modules/knoba/i18n/en.json'
 
 const { get, error } = vi.hoisted(() => ({
@@ -69,6 +70,32 @@ describe('Knoba document preview', () => {
     expect(wrapper.get('iframe').attributes()).toHaveProperty('sandbox')
     await wrapper.setProps({ modelValue: false })
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:preview')
+  })
+
+  describe('app preview', () => {
+    it('replaces and releases Blob URLs and renders text without interpreting HTML', async () => {
+      let counter = 0
+      const create = vi.fn<(blob: Blob) => string>(() => `blob:${++counter}`)
+      const revoke = vi.fn<(url: string) => void>()
+      vi.stubGlobal('URL', { createObjectURL: create, revokeObjectURL: revoke })
+      const wrapper = mount(VOvPreview, {
+        props: { modelValue: true, title: 'Preview', blob: new Blob(['one']) },
+        global: { stubs: { VOvDialog: dialog, VProgressCircular: true } },
+      })
+      wrappers.push(wrapper)
+      expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
+      await wrapper.setProps({ blob: new Blob(['two']) })
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:1')
+      expect(wrapper.get('iframe').attributes('src')).toBe('blob:2')
+      await wrapper.setProps({ blob: undefined, text: '<img src=x>' })
+      expect(revoke).toHaveBeenLastCalledWith('blob:2')
+      expect(wrapper.get('pre').text()).toBe('<img src=x>')
+      expect(wrapper.find('img').exists()).toBe(false)
+      await wrapper.setProps({ blob: new Blob(['three']) })
+      wrapper.unmount()
+      wrappers.pop()
+      expect(revoke).toHaveBeenCalledTimes(3)
+    })
   })
 
   it('uses extracted text for unsupported formats', async () => {

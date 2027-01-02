@@ -1,17 +1,11 @@
 <template>
-  <v-ov-dialog v-model="open" :title="t('knoba.preview')" closeable scrollable>
-    <template #content>
-      <v-progress-circular v-if="loading" indeterminate />
-      <iframe
-        v-else-if="objectUrl"
-        :src="objectUrl"
-        :title="t('knoba.preview')"
-        sandbox=""
-        class="document-preview"
-      />
-      <pre v-else class="document-preview-text">{{ text }}</pre>
-    </template>
-  </v-ov-dialog>
+  <v-ov-preview
+    v-model="open"
+    :title="t('knoba.preview')"
+    :loading="loading"
+    :blob="blob"
+    :text="text"
+  />
 </template>
 
 <script setup lang="ts">
@@ -27,13 +21,12 @@ const { t } = useI18n()
 const http = useHttp()
 const ui = useUi()
 const loading = ref(false)
-const objectUrl = ref('')
+const blob = ref<Blob>()
 const text = ref('')
 let request = 0
 
 function clear() {
-  if (objectUrl.value) URL.revokeObjectURL(objectUrl.value)
-  objectUrl.value = ''
+  blob.value = undefined
   text.value = ''
 }
 
@@ -68,7 +61,7 @@ watch(
     if (!result.ok || !result.data) {
       open.value = false
     } else if (result.data.blob) {
-      objectUrl.value = URL.createObjectURL(result.data.blob)
+      blob.value = result.data.blob
     } else {
       text.value = result.data.text ?? ''
     }
@@ -81,16 +74,3 @@ onBeforeUnmount(() => {
   clear()
 })
 </script>
-
-<style scoped>
-.document-preview {
-  width: 100%;
-  height: 65vh;
-  border: 0;
-}
-
-.document-preview-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-</style>

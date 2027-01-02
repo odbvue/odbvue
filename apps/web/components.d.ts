@@ -36,6 +36,7 @@ declare module 'vue' {
     VOvMap: typeof import('./src/components/content/VOvMap.vue')['default']
     VOvMedia: typeof import('./src/components/content/VOvMedia.vue')['default']
     VOvPad: typeof import('./src/components/forms/VOvPad.vue')['default']
+    VOvPreview: typeof import('./src/components/content/VOvPreview.vue')['default']
     VOvShare: typeof import('./src/components/content/VOvShare.vue')['default']
     VOvTable: typeof import('./src/components/data/VOvTable.vue')['default']
     VOvView: typeof import('./src/components/data/VOvView.vue')['default']

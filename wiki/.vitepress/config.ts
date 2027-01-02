@@ -134,6 +134,7 @@ export default defineConfig({
                     { text: 'Map', link: '/guide/web/advanced-ui-components/map' },
                     { text: 'Media', link: '/guide/web/advanced-ui-components/media' },
                     { text: 'Pad', link: '/guide/web/advanced-ui-components/pad' },
+                    { text: 'Preview', link: '/guide/web/advanced-ui-components/preview' },
                     { text: 'Share', link: '/guide/web/advanced-ui-components/share' },
                     { text: 'Table', link: '/guide/web/advanced-ui-components/table' },
                     { text: 'View', link: '/guide/web/advanced-ui-components/view' },

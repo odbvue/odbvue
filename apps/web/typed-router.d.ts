@@ -287,6 +287,7 @@ declare module 'vue-router/auto-routes' {
       | '/sandbox/capabilities/components/map'
       | '/sandbox/capabilities/components/media'
       | '/sandbox/capabilities/components/pad'
+      | '/sandbox/capabilities/components/preview'
       | '/sandbox/capabilities/components/share'
       | '/sandbox/capabilities/components/table'
       | '/sandbox/capabilities/components/view'
@@ -336,6 +337,13 @@ declare module 'vue-router/auto-routes' {
     '/sandbox/capabilities/components/pad': RouteRecordInfo<
       '/sandbox/capabilities/components/pad',
       '/sandbox/capabilities/components/pad',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/sandbox/capabilities/components/preview': RouteRecordInfo<
+      '/sandbox/capabilities/components/preview',
+      '/sandbox/capabilities/components/preview',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -793,6 +801,7 @@ declare module 'vue-router/auto-routes' {
         | '/sandbox/capabilities/components/map'
         | '/sandbox/capabilities/components/media'
         | '/sandbox/capabilities/components/pad'
+        | '/sandbox/capabilities/components/preview'
         | '/sandbox/capabilities/components/share'
         | '/sandbox/capabilities/components/table'
         | '/sandbox/capabilities/components/view'
@@ -852,6 +861,14 @@ declare module 'vue-router/auto-routes' {
     'src/modules/sandbox/pages/capabilities/components/pad.vue': {
       routes:
         | '/sandbox/capabilities/components/pad'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/modules/sandbox/pages/capabilities/components/preview.vue': {
+      routes:
+        | '/sandbox/capabilities/components/preview'
       views:
         | never
       pathParamNames:
