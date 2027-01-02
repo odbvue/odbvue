@@ -1,6 +1,7 @@
-import { cond, odbLiteral, plsqlExpr } from '../../schema/attribute.js'
-import { odbType, type PackageImpl } from '../../schema/package.js'
-import { odbDbmsLob, odbOracle, odbUtlHttp, odbUtlRaw } from '../../oracle/index.js'
+import { cond, odbLiteral, plsqlExpr } from '../../../schema/attribute.js'
+import { odbType, type PackageImpl } from '../../../schema/package.js'
+import { odbDbmsLob, odbOracle, odbUtlHttp, odbUtlRaw } from '../../../oracle/index.js'
+import type { InstallationContext } from './installation.js'
 
 export function defineHuggingFaceMetadataRequest(pkg: PackageImpl) {
   return pkg.privateProc('huggingface_metadata', (proc) => {
@@ -165,4 +166,163 @@ export function defineHuggingFaceMetadataRequest(pkg: PackageImpl) {
       })
     })
   })
+}
+
+function downloadArtifact(
+  state: InstallationContext,
+  size: InstallationContext['artifactSize'],
+  artifact: 'artifact' | 'vocabulary',
+) {
+  const {
+    body,
+    fail,
+    request,
+    httpResponse,
+    context,
+    responseOpen,
+    currentUrl,
+    location,
+    blob,
+    piece,
+    bytes,
+    status,
+    attempts,
+    finished,
+  } = state
+  body.while(cond.and([cond.eq(finished, false), cond.lt(attempts, 6)]), (download) => {
+    download.set(attempts, plsqlExpr.add(attempts, 1))
+    download.set(
+      request,
+      odbUtlHttp.beginRequest(currentUrl, odbLiteral('GET'), odbLiteral('HTTP/1.1'), context),
+    )
+    download.call(odbUtlHttp.setFollowRedirect(request, odbLiteral(0)))
+    download.set(httpResponse, odbUtlHttp.getResponse(request))
+    download.set(responseOpen, true)
+    download.set(status, httpResponse.field('status_code', 'NUMBER'))
+    download.ifThen(
+      cond.eq(status, 200),
+      (ok) => {
+        ok.block((read) => {
+          read.while(cond.eq(odbLiteral(1), 1), (part) => {
+            part.call(odbUtlHttp.readRaw(httpResponse, piece, odbLiteral(8192)))
+            part.set(bytes, plsqlExpr.add(bytes, odbUtlRaw.length(piece)))
+            part.ifThen(cond.gt(bytes, size), (tooLarge) =>
+              fail(tooLarge, `Hugging Face ${artifact} exceeded its declared size`),
+            )
+            part.call(odbDbmsLob.writeAppend(blob, odbUtlRaw.length(piece), piece))
+          })
+          read.when(odbUtlHttp.END_OF_BODY, (done) => done.null())
+        })
+        ok.set(finished, true)
+      },
+      (redirect) => {
+        redirect.ifThen(
+          cond.not(
+            cond.or([
+              cond.eq(status, 301),
+              cond.eq(status, 302),
+              cond.eq(status, 303),
+              cond.eq(status, 307),
+              cond.eq(status, 308),
+            ]),
+          ),
+          (failed) => fail(failed, `Hugging Face ${artifact} download failed`),
+        )
+        redirect.call(odbUtlHttp.getHeaderByName(httpResponse, odbLiteral('Location'), location))
+        redirect.ifThen(
+          cond.regexpLike(location, '^/[^/]', 'c'),
+          (relative) =>
+            relative.set(currentUrl, plsqlExpr.concat('https://huggingface.co', location)),
+          (absolute) => {
+            absolute.ifThen(
+              cond.not(
+                cond.regexpLike(
+                  location,
+                  '^https://(huggingface[.]co|us[.]aws[.]cdn[.]hf[.]co|cdn-lfs[.]huggingface[.]co)/[^[:space:]#]+$',
+                  'i',
+                ),
+              ),
+              (invalid) => fail(invalid, `Hugging Face ${artifact} redirect host is not approved`),
+            )
+            absolute.set(currentUrl, location)
+          },
+        )
+      },
+    )
+    download.call(odbUtlHttp.endResponse(httpResponse))
+    download.set(responseOpen, false)
+  })
+}
+
+export function downloadModelArtifact(state: InstallationContext) {
+  const {
+    body,
+    repositoryId,
+    artifactPath,
+    resolvedRevision,
+    artifactSize,
+    context,
+    timeout,
+    timeoutChanged,
+    currentUrl,
+    blob,
+  } = state
+  body.set(
+    currentUrl,
+    plsqlExpr.concat(
+      'https://huggingface.co/',
+      repositoryId,
+      '/resolve/',
+      resolvedRevision,
+      '/',
+      artifactPath,
+    ),
+  )
+  body.call(odbDbmsLob.createTemporary(blob, true, odbDbmsLob.CALL))
+  body.set(context, odbUtlHttp.createRequestContext(false))
+  body.call(odbUtlHttp.getTransferTimeout(timeout))
+  body.call(odbUtlHttp.setTransferTimeout(odbLiteral(60)))
+  body.set(timeoutChanged, true)
+  downloadArtifact(state, artifactSize, 'artifact')
+}
+
+export function downloadVocabularyArtifact(state: InstallationContext) {
+  const {
+    body,
+    vocabularyRepositoryId,
+    vocabularyArtifactPath,
+    resolvedVocabularyRevision,
+    vocabularySize,
+    currentUrl,
+    blob,
+    bytes,
+    attempts,
+    finished,
+  } = state
+  body.set(bytes, 0)
+  body.set(attempts, 0)
+  body.set(finished, false)
+  body.set(
+    currentUrl,
+    plsqlExpr.concat(
+      'https://huggingface.co/',
+      vocabularyRepositoryId,
+      '/resolve/',
+      resolvedVocabularyRevision,
+      '/',
+      vocabularyArtifactPath,
+    ),
+  )
+  body.call(odbDbmsLob.createTemporary(blob, true, odbDbmsLob.CALL))
+  downloadArtifact(state, vocabularySize, 'vocabulary')
+}
+
+export function finishArtifactDownload(state: InstallationContext) {
+  const { body, context, timeout, timeoutChanged, blob } = state
+  body.call(odbDbmsLob.freeTemporary(blob))
+  body.set(blob, null)
+  body.call(odbUtlHttp.setTransferTimeout(timeout))
+  body.set(timeoutChanged, false)
+  body.call(odbUtlHttp.destroyRequestContext(context))
+  body.set(context, null)
 }

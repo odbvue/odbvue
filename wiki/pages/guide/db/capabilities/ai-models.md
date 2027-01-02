@@ -29,3 +29,5 @@ The **AI Models** tab queues installation and optionally reindexing after succes
 Database HTTPS access, network ACLs, TLS trust, and Oracle model and package privileges are required. The Hugging Face endpoint and approved CDN hosts must be reachable. Standard Hugging Face ONNX graphs are not necessarily Oracle-compatible.
 
 Knoba is installed by the consolidated `00000000000004_knoba` migration. Redeploy the database when replacing the previous experimental migrations.
+
+The shared AI Models builder separates Hugging Face discovery, metadata resolution, downloads, integrity checks, and model import under `packages/odb/src/capabilities/ai-models/huggingface`. These stages emit the same database package installed by the Knoba migration.

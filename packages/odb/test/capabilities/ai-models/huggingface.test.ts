@@ -62,6 +62,24 @@ describe('Hugging Face model installation', () => {
     expect(procedure).toContain("p_vocabulary_path := 'vocab.txt'")
   })
 
+  it('bounds and closes each artifact download independently', () => {
+    const sql = odbAIModels.toSQLUp()
+    const start = sql.indexOf('PROCEDURE install_huggingface_from', sql.indexOf('PACKAGE BODY'))
+    const procedure = sql.slice(start, sql.indexOf('END install_huggingface_from;', start))
+
+    for (const [label, size] of [
+      ['artifact', 'p_artifact_size'],
+      ['vocabulary', 'p_vocabulary_size'],
+    ]) {
+      expect(procedure).toContain(`l_bytes > ${size}`)
+      expect(procedure).toContain(`Hugging Face ${label} exceeded its declared size`)
+      expect(procedure).toContain(`Hugging Face ${label} redirect host is not approved`)
+    }
+    expect(procedure.match(/UTL_HTTP\.END_RESPONSE\(l_http_response\)/g)).toHaveLength(3)
+    expect(procedure).toContain('UTL_HTTP.SET_TRANSFER_TIMEOUT(l_timeout)')
+    expect(procedure).toContain('UTL_HTTP.DESTROY_REQUEST_CONTEXT(l_context)')
+  })
+
   it('allows an ONNX artifact without an external vocabulary or LFS checksum', () => {
     const sql = odbAIModels.toSQLUp()
     const start = sql.indexOf('PROCEDURE install_huggingface_from', sql.indexOf('PACKAGE BODY'))
