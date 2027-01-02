@@ -1,18 +1,17 @@
 <template>
   <div>
-    <div class="d-flex align-center ga-2">
-      <span>
-        {{ label }}:
-        {{
-          modelValue?.collectionName ??
-          t(placeholder ?? (allowAll ? 'knoba.allCollections' : 'knoba.chooseCollection'))
-        }}
-      </span>
-      <v-btn :disabled="disabled" size="small" @click="open = true">
-        {{ t('knoba.selectCollection') }}
-      </v-btn>
-      <v-btn v-if="allowAll && modelValue" :disabled="disabled" size="small" @click="clear">
-        {{ t(placeholder ?? 'knoba.allCollections') }}
+    <div class="d-flex align-center justify-center flex-wrap ga-2">
+      <span>{{ label }}:</span>
+      <v-btn
+        class="collection-picker-button"
+        :disabled="disabled"
+        :aria-label="`${t('knoba.selectCollection')}: ${collectionName}`"
+        color="primary"
+        prepend-icon="$mdiFolder"
+        variant="text"
+        @click="open = true"
+      >
+        <strong>{{ collectionName }}</strong>
       </v-btn>
     </div>
     <v-ov-dialog v-model="open" :title="t('knoba.selectCollection')" closeable scrollable>
@@ -24,7 +23,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useHttp } from '@/capabilities/http'
 import { useUi } from '@/capabilities/ui'
@@ -33,15 +32,17 @@ import type { OvTableFetchRequest, OvTableOptions } from '@/components/api'
 
 type CollectionChoice = { id: string; collectionName: string }
 
-defineProps<{
+const props = defineProps<{
   modelValue?: CollectionChoice
   label: string
-  allowAll?: boolean
   disabled?: boolean
   placeholder?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: CollectionChoice | undefined] }>()
 const { t } = useI18n()
+const collectionName = computed(
+  () => props.modelValue?.collectionName ?? t(props.placeholder ?? 'knoba.chooseCollection'),
+)
 const http = useHttp()
 const ui = useUi()
 const open = ref(false)
@@ -95,8 +96,10 @@ function select(action: string, _rows: unknown, row?: unknown) {
   open.value = false
   emit('update:modelValue', { id: row.id, collectionName: row.collectionName })
 }
-
-function clear() {
-  emit('update:modelValue', undefined)
-}
 </script>
+
+<style scoped>
+.collection-picker-button {
+  font-size: 1rem;
+}
+</style>

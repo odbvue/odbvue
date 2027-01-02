@@ -12,11 +12,24 @@
         :disabled="searching"
       />
     </v-card-text>
-    <v-card-actions>
-      <v-btn color="primary" :loading="searching" @click="search(searchText)">
+    <v-card-actions class="flex-wrap">
+      <v-btn
+        variant="flat"
+        prepend-icon="$mdiMagnify"
+        color="primary"
+        :loading="searching"
+        @click="search(searchText, collectionId)"
+      >
         {{ t('knoba.search') }}
       </v-btn>
       <v-spacer />
+      <CollectionPicker
+        :model-value="searchCollection"
+        :label="t('knoba.collection')"
+        placeholder="knoba.generalCollection"
+        :disabled="searching"
+        @update:model-value="collectionChanged"
+      />
     </v-card-actions>
   </v-card>
   <v-alert v-if="emptyResults" type="info" class="mt-4">
@@ -24,6 +37,7 @@
   </v-alert>
   <v-ov-table
     v-if="activeSearch"
+    ref="resultsTable"
     :key="searchKey"
     class="mt-4"
     :options="tableOptions"
@@ -50,14 +64,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/capabilities/auth'
 import { useUi } from '@/capabilities/ui'
 import type { components } from '@/api/openapi.generated'
 import type { OvTableOptions } from '@/components/api'
+import CollectionPicker from './CollectionPicker.vue'
 import DocumentPreview from './DocumentPreview.vue'
-import { useCollectionFilter } from './useCollectionFilter'
 import { documentReference, useDocumentActions } from './useDocumentActions'
 import { useKnobaSearch } from './useKnobaSearch'
 
@@ -66,8 +80,12 @@ const emit = defineEmits<{ refreshStatus: [] }>()
 const { t } = useI18n()
 const auth = useAuth()
 const ui = useUi()
+// This is the seeded General collection ID used by the database.
+const generalCollectionId = '00000000000000000000000000000000'
 const searchText = ref('')
-const collectionFilter = useCollectionFilter()
+const searchCollection = ref<{ id: string; collectionName: string }>()
+const collectionId = computed(() => searchCollection.value?.id ?? generalCollectionId)
+const resultsTable = useTemplateRef('resultsTable')
 const { previewDocument, downloadDocument, preview, showPreview } = useDocumentActions()
 const {
   activeSearch,
@@ -75,6 +93,7 @@ const {
   searching,
   emptyResults,
   search,
+  setCollection,
   fetchResults,
   showPassages,
   loadingPassages,
@@ -98,9 +117,6 @@ const searchWarning = computed(() =>
 )
 const tableOptions = computed<OvTableOptions>(() => ({
   key: 'id',
-  filter: {
-    fields: [{ ...collectionFilter.value, value: activeSearch.value?.collectionId }],
-  },
   columns: [
     {
       name: 'fileName',
@@ -155,6 +171,11 @@ const tableOptions = computed<OvTableOptions>(() => ({
     },
   ],
 }))
+
+function collectionChanged(collection: { id: string; collectionName: string } | undefined) {
+  searchCollection.value = collection
+  if (setCollection(collection?.id ?? generalCollectionId)) void resultsTable.value?.fetch('first')
+}
 
 function resultAction(action: string, _rows: unknown, row?: unknown) {
   const document = documentReference(row, 'documentId')

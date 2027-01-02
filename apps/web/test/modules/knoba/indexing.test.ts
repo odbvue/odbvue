@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
-import { VBtn, VSpacer, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
+import { VBtn, VFileUpload, VSpacer, VTab, VTabs, VWindow, VWindowItem } from 'vuetify/components'
 import Knoba from '@/modules/knoba/pages/_parent.vue'
 import KnobaSearch from '@/modules/knoba/pages/index.vue'
 import KnobaSources from '@/modules/knoba/pages/sources.vue'
@@ -65,6 +65,7 @@ const ready: Status = {
   unindexedCount: 0,
   reindexing: 0,
 }
+const generalCollectionId = '00000000000000000000000000000000'
 const response = <T>(data: T): HttpResponse<T> => ({
   data,
   error: null,
@@ -84,12 +85,8 @@ const table = defineComponent({
           column.actions?.some((action) => action.name === 'knoba.matchingPassages'),
         )
       ) {
-        const collectionId = props.options.filter?.fields.find(
-          (field: { name: string }) => field.name === 'collectionId',
-        )?.value
         emit('fetch', {
           limit: 5,
-          filter: collectionId ? { collectionId: [collectionId] } : {},
           signal: new AbortController().signal,
           complete: (page?: { items: { fileName?: string }[] }) => {
             if (page) items.value = page.items
@@ -120,6 +117,11 @@ const textarea = defineComponent({
     '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
 })
 const container = { template: '<div><slot /></div>' }
+const fileUpload = defineComponent({
+  name: 'VFileUpload',
+  emits: ['update:modelValue'],
+  template: '<div><slot name="title" /></div>',
+})
 const messages = { en, de, fr }
 const wrappers: ReturnType<typeof mount>[] = []
 const routes = [
@@ -165,7 +167,8 @@ async function setup(locale: keyof typeof messages = 'en', initial = '/knoba') {
             template:
               '<input :type="type || \'text\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
           },
-          VFileUpload: true,
+          VFileUpload: fileUpload,
+          VIcon: true,
           VProgressCircular: true,
           VBtn: {
             props: ['disabled', 'loading'],
@@ -205,7 +208,7 @@ function searchTable(wrapper: ReturnType<typeof mount>) {
 async function selectUploadCollection(wrapper: ReturnType<typeof mount>) {
   wrapper
     .findAllComponents(CollectionPicker)
-    .find((picker) => picker.props('label') === en['knoba.uploadCollection'])!
+    .find((picker) => picker.props('label') === en['knoba.collection'])!
     .vm.$emit('update:modelValue', { id: 'collection', collectionName: 'General' })
   await flushPromises()
 }
@@ -267,7 +270,7 @@ describe('Knoba indexing feedback', () => {
       },
     })
     wrappers.push(wrapper)
-    await click(wrapper, en['knoba.selectCollection'])
+    await click(wrapper, en['knoba.chooseCollection'])
     const complete = vi.fn<OvTableFetchRequest['complete']>()
     const signal = new AbortController().signal
     const page = { items: [], nextCursor: 'opaque-next' }
@@ -282,6 +285,81 @@ describe('Knoba indexing feedback', () => {
     })
     expect(complete).toHaveBeenCalledWith(page)
   })
+
+  it.each(['en', 'de', 'fr'] as const)(
+    'keeps the upload destination inside the dropzone without opening the file browser in %s',
+    async (locale) => {
+      const wrapper = mount(SourcesTab, {
+        props: { active: true },
+        global: {
+          plugins: [
+            createI18n({ legacy: false, locale, messages }),
+            createVuetify({ components: { VFileUpload } }),
+          ],
+          stubs: {
+            VOvDialog: dialog,
+            VOvTable: table,
+            VBtn: {
+              props: ['disabled'],
+              template: '<button :disabled="disabled"><slot /></button>',
+            },
+            VIcon: true,
+            DocumentPreview: true,
+          },
+        },
+      })
+      wrappers.push(wrapper)
+      const dropzone = wrapper.get('.v-file-upload-dropzone')
+      const heading = dropzone.get('.upload-heading')
+      expect(heading.text()).toContain(messages[locale]['knoba.uploadDocuments'])
+      expect(heading.getComponent({ name: 'VIcon' }).attributes('icon')).toBe('$upload')
+      expect(dropzone.get('.upload-destination').element.previousElementSibling).toBe(
+        heading.element,
+      )
+      expect(dropzone.text()).toContain(`${messages[locale]['knoba.collection']}:`)
+      expect(dropzone.get('strong').text()).toBe(messages[locale]['knoba.generalCollection'])
+      const change = dropzone.get(
+        `button[aria-label="${messages[locale]['knoba.selectCollection']}: ${messages[locale]['knoba.generalCollection']}"]`,
+      )
+      expect(change.text()).toBe(messages[locale]['knoba.generalCollection'])
+      const browse = vi
+        .spyOn(wrapper.get<HTMLInputElement>('input[type="file"]').element, 'click')
+        .mockImplementation(() => {})
+      await change.trigger('keydown', { key: 'Enter' })
+      await change.trigger('click')
+      expect(browse).not.toHaveBeenCalled()
+      expect(wrapper.getComponent(CollectionPicker).getComponent(dialog).props('modelValue')).toBe(
+        true,
+      )
+
+      wrapper
+        .getComponent(CollectionPicker)
+        .getComponent(table)
+        .vm.$emit('action', 'knoba.selectCollection', [], {
+          id: 'ops',
+          collectionName: 'Operations',
+        })
+      await flushPromises()
+      expect(dropzone.get('strong').text()).toBe('Operations')
+      expect(change.attributes('aria-label')).toBe(
+        `${messages[locale]['knoba.selectCollection']}: Operations`,
+      )
+      expect(dropzone.findAll('button')).toHaveLength(1)
+      await change.trigger('click')
+      wrapper
+        .getComponent(CollectionPicker)
+        .getComponent(table)
+        .vm.$emit('action', 'knoba.selectCollection', [], {
+          id: 'general',
+          collectionName: 'General',
+        })
+      await flushPromises()
+      expect(dropzone.get('strong').text()).toBe('General')
+      expect(browse).not.toHaveBeenCalled()
+      await dropzone.trigger('click')
+      expect(browse).toHaveBeenCalledOnce()
+    },
+  )
 
   it('creates, edits, deletes and grants access to collections', async () => {
     const wrapper = mount(CollectionsSection, {
@@ -357,26 +435,44 @@ describe('Knoba indexing feedback', () => {
     expect(refetch).toHaveBeenCalledExactlyOnceWith('first')
   })
 
+  it.each(['en', 'de', 'fr'] as const)(
+    'selects a search collection before the first search in %s',
+    async (locale) => {
+      const wrapper = await setup(locale)
+      const picker = wrapper.getComponent(CollectionPicker)
+      expect(picker.text()).toContain(messages[locale]['knoba.generalCollection'])
+      await click(wrapper, messages[locale]['knoba.generalCollection'])
+      picker.getComponent(table).vm.$emit('action', 'knoba.selectCollection', [], {
+        id: 'ops',
+        collectionName: 'Operations',
+      })
+      await flushPromises()
+      expect(refetch).not.toHaveBeenCalled()
+      await wrapper.find('textarea').setValue('question')
+      post.mockResolvedValueOnce(response({ items: [] }))
+      await click(wrapper, messages[locale]['knoba.search'])
+      expect(post).toHaveBeenCalledWith(
+        '/knoba/search',
+        { search: 'question', collectionId: 'ops' },
+        expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
+      )
+    },
+  )
+
   it('searches a selected collection and manages multiple document labels', async () => {
     const wrapper = await setup()
     await wrapper.find('textarea').setValue('find the error')
     post.mockResolvedValueOnce(response({ items: [] }))
     await click(wrapper, en['knoba.search'])
     const options = searchTable(wrapper).props('options') as OvTableOptions
-    const filter = options.filter?.fields.find((field) => field.name === 'collectionId')
-    if (filter?.type !== 'autocomplete' || !('fetchItems' in filter) || !filter.fetchItems)
-      throw new Error('Missing filter')
-    get.mockResolvedValueOnce(
-      response({ items: [{ id: 'ops', collectionName: 'Operations' }], nextCursor: 'next' }),
-    )
-    expect(await filter.fetchItems(' ops ')).toEqual([{ title: 'Operations', value: 'ops' }])
-    expect(get).toHaveBeenLastCalledWith('/knoba/collections', {
-      query: { search: 'ops', limit: 25, activeOnly: 1 },
-    })
+    expect(options.filter).toBeUndefined()
+    const picker = wrapper.getComponent(CollectionPicker)
+    picker.vm.$emit('update:modelValue', { id: 'ops', collectionName: 'Operations' })
+    await flushPromises()
+    expect(refetch).toHaveBeenCalledWith('first')
     post.mockResolvedValueOnce(response({ items: [] }))
     searchTable(wrapper).vm.$emit('fetch', {
       limit: 5,
-      filter: { collectionId: ['ops'] },
       signal: new AbortController().signal,
       complete: vi.fn<OvTableFetchRequest['complete']>(),
     })
@@ -395,18 +491,24 @@ describe('Knoba indexing feedback', () => {
       expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
     )
     post.mockResolvedValueOnce(response({ items: [] }))
+    await click(wrapper, 'Operations')
+    picker.getComponent(table).vm.$emit('action', 'knoba.selectCollection', [], {
+      id: generalCollectionId,
+      collectionName: 'General',
+    })
+    await flushPromises()
     searchTable(wrapper).vm.$emit('fetch', {
       limit: 5,
-      filter: {},
       signal: new AbortController().signal,
       complete: vi.fn<OvTableFetchRequest['complete']>(),
     })
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { search: 'another search', collectionId: undefined },
+      { search: 'another search', collectionId: generalCollectionId },
       expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
     )
+    refetch.mockClear()
     await click(wrapper, 'sources-tab')
     const documents = wrapper.getComponent(SourcesTab).getComponent(table)
     documents.vm.$emit('action', 'knoba.documentCollections', undefined, {
@@ -522,7 +624,8 @@ describe('Knoba indexing feedback', () => {
             VCardActions: container,
             VAlert: container,
             VTextarea: true,
-            VFileUpload: true,
+            VFileUpload: fileUpload,
+            VIcon: true,
             VProgressCircular: true,
             VOvTable: table,
             VOvDialog: true,
@@ -556,7 +659,7 @@ describe('Knoba indexing feedback', () => {
       await flushPromises()
       wrapper
         .findAllComponents(CollectionPicker)
-        .find((picker) => picker.props('label') === en['knoba.uploadCollection'])!
+        .find((picker) => picker.props('label') === en['knoba.collection'])!
         .vm.$emit('update:modelValue', {
           id: 'collection',
           collectionName: 'General',
@@ -597,7 +700,7 @@ describe('Knoba indexing feedback', () => {
       expect(wrapper.text()).toContain(messages[locale]['knoba.noResults'])
       expect(post).toHaveBeenCalledWith(
         '/knoba/search',
-        { search: 'question', collectionId: undefined },
+        { search: 'question', collectionId: generalCollectionId },
         expect.objectContaining({ query: { cursor: undefined, limit: 5 } }),
       )
       get.mockResolvedValueOnce(response(ready))
@@ -693,7 +796,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { search: 'matched', collectionId: undefined },
+      { search: 'matched', collectionId: generalCollectionId },
       { query: { cursor: 'opaque-input', limit: 5 }, signal },
     )
     expect(complete).toHaveBeenCalledExactlyOnceWith(page)
@@ -702,7 +805,7 @@ describe('Knoba indexing feedback', () => {
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith(
       '/knoba/search',
-      { search: 'matched', collectionId: undefined, documentId: 'document' },
+      { search: 'matched', collectionId: generalCollectionId, documentId: 'document' },
       { query: { limit: 100 }, signal: expect.any(AbortSignal) },
     )
     expect(wrapper.get('mark').text()).toBe('Matched')
@@ -752,18 +855,21 @@ describe('Knoba indexing feedback', () => {
     post.mockResolvedValueOnce(response({ items: [], rankingMethod: 'KEYWORD_RANK' }))
     await wrapper.find('textarea').setValue('result')
     await click(wrapper, en['knoba.search'])
+    const picker = wrapper.getComponent(CollectionPicker)
+    picker.vm.$emit('update:modelValue', { id: 'ops', collectionName: 'Operations' })
+    await flushPromises()
     post.mockResolvedValueOnce(response({ items: [document], rankingMethod: 'KEYWORD_RANK' }))
     searchTable(wrapper).vm.$emit('fetch', {
       limit: 5,
-      filter: { collectionId: ['ops'] },
       signal: new AbortController().signal,
       complete: vi.fn<OvTableFetchRequest['complete']>(),
     })
     await flushPromises()
+    picker.vm.$emit('update:modelValue', undefined)
+    await flushPromises()
     post.mockRejectedValueOnce(new Error('Search failed'))
     searchTable(wrapper).vm.$emit('fetch', {
       limit: 5,
-      filter: {},
       signal: new AbortController().signal,
       complete: vi.fn<OvTableFetchRequest['complete']>(),
     })

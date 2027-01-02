@@ -50,22 +50,26 @@ export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: 
     options.onQueryChange()
   }
 
-  function search(text: string) {
+  function search(text: string, collectionId?: string) {
     const term = text.trim()
     if (!term) return
     queryChanged()
     emptyResults.value = false
     resultsSearch.value = undefined
-    activeSearch.value = { search: term, collectionId: activeSearch.value?.collectionId }
+    activeSearch.value = { search: term, collectionId }
     searchKey.value++
   }
 
-  async function fetchResults({ cursor, limit, filter, signal, complete }: OvTableFetchRequest) {
-    const previous = activeSearch.value
-    if (!previous) return complete()
-    const query = { ...previous, collectionId: filter?.collectionId?.[0] || undefined }
-    if (query.collectionId !== previous.collectionId) queryChanged()
-    activeSearch.value = query
+  function setCollection(collectionId?: string) {
+    if (!activeSearch.value || activeSearch.value.collectionId === collectionId) return false
+    queryChanged()
+    activeSearch.value = { ...activeSearch.value, collectionId }
+    return true
+  }
+
+  async function fetchResults({ cursor, limit, signal, complete }: OvTableFetchRequest) {
+    const query = activeSearch.value
+    if (!query) return complete()
     const current = ++searchRequest
     searching.value = true
     try {
@@ -144,6 +148,7 @@ export function useKnobaSearch(options: { onQueryChange: () => void; onSettled: 
     searching,
     emptyResults,
     search,
+    setCollection,
     fetchResults,
     showPassages,
     loadingPassages,

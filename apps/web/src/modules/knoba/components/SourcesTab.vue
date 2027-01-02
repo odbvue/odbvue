@@ -1,23 +1,31 @@
 <template>
   <template v-if="active">
-    <CollectionPicker
-      v-model="uploadCollection"
-      class="mb-3"
-      :label="t('knoba.uploadCollection')"
-      placeholder="knoba.generalCollection"
-      allow-all
-      :disabled="uploading"
-    />
     <v-file-upload
       v-model="files"
       :title="t('knoba.uploadDocuments')"
+      icon=""
       density="compact"
       multiple
       show-size
       :disabled="uploading"
       accept=".txt,.md,.csv,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.htm,.rtf"
       @update:model-value="upload"
-    />
+    >
+      <template #title>
+        <div class="upload-heading d-flex align-center justify-center ga-4">
+          <v-icon class="upload-icon" icon="$upload" size="32" aria-hidden="true" />
+          <span>{{ t('knoba.uploadDocuments') }}</span>
+        </div>
+        <div class="upload-destination mt-2" @click.stop @keydown.stop>
+          <CollectionPicker
+            v-model="uploadCollection"
+            :label="t('knoba.collection')"
+            placeholder="knoba.generalCollection"
+            :disabled="uploading"
+          />
+        </div>
+      </template>
+    </v-file-upload>
     <v-ov-table
       ref="documentsTable"
       class="mt-4"
@@ -409,3 +417,15 @@ async function upload(selectedFiles: File[]) {
   if (uploaded) await documentsTable.value?.fetch('first')
 }
 </script>
+
+<style scoped>
+.upload-icon {
+  opacity: var(--v-medium-emphasis-opacity);
+}
+
+.upload-destination {
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.25rem;
+}
+</style>
